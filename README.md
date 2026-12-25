@@ -101,9 +101,17 @@ ZRLE 在支持 Worker 和 OffscreenCanvas 的浏览器上尝试并行解码，�
 
 在 Windows Chrome 或 Edge 上，Win 默认发送 Command，Ctrl 继续发送 Control。「⌘」按钮可用于下一次按键，「发送组合键」可直接发送 ⌘ Tab、⌘ 空格等。可选的「捕获按键」需要全屏和浏览器授权。Windows 保留的系统操作仍然可能无法拦截。遇到键码不匹配时，可以切换 Win 键对应的 Meta 或 Alt 键码。窗口失去焦点时自动释放修饰键。
 
+### 输入、鼠标与动画
+
+顶栏只保留常用操作。右侧「选项」可以调整鼠标、键盘、传输质量、缩放与滚轮。原生鼠标模式由浏览器绘制，优先根据 Mac 返回的光标形状或控件角色选择相应样式，必要时依据 VNC 光标轮廓判断。部分应用会隐藏或自绘光标，自动识别不一定准确。可以改用系统箭头或 VNC 原始光标。
+
+Windows 上的「快速轻触」把普通字母与数字的按下和释放合成一条消息，持续按键有问题时切回「原始按键」。需要持续键入一段文字时，推荐用「快速输入」或 Ctrl+Shift+Enter 在浏览器中直接编辑。Enter 发送，Shift+Enter 换行。不要在本地输入框中填写密码。没有直接输入权限、多行或超过 4 KiB 时，会提示改为手动剪贴板粘贴。
+
+动画使用浏览器原生解压流和后台线程。仍由屏幕共享服务决定发送多少增量矩形，解码性能不等同于屏幕帧率。
+
 ### 中文标点和可选剪贴板
 
-中文标点模式会把英文键盘中的常见标点转换成中文字符，通过 VNC Unicode 键码发送。需要输入英文时切回「跟随 Mac」。特定服务器若忽略 Unicode 键码，可在剪贴板面板点选中文标点，或在当次会话选择「标点快捷粘贴」。后者需要确认，会把标点写入 Mac 剪贴板再发送 ⌘V。
+「跟随 Mac」在安装直接输入助手后会按远端输入法处理常见标点。也可选择「中文标点」「全角字符」或「半角直通」。全角字符会转换英文键盘的可打印 ASCII，包括字母、数字、空格和标点。特定应用可能忽略 Unicode 事件。遇到此情况可以用剪贴板面板，或选择「标点粘贴」。后者需要确认，会把标点写入 Mac 剪贴板再发送 ⌘V。
 
 剪贴板桥接默认关闭。启用后，已登录的管理中心 root 在自己的桌面 WebSocket 连接期间可按需读写当前 macOS 登录用户的文本剪贴板。此能力由管理会话授权，没有二次验证 Mac 密码的机制。只应在可信的单用户部署启用。桥接进程不监听网络，不持续读取剪贴板。临时请求和响应使用独立密钥加密，本地 IPC 目录和密钥不进 Git。
 
@@ -114,6 +122,12 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 ```
 
 长期使用时把合并后的 `COMPOSE_FILE` 配入 `.env`。停用时从列表中移除剪贴板覆盖文件并重建 API，执行 `launchctl bootout gui/$(id -u)/dev.local.mini-console-pasteboard` 并移走对应的用户 LaunchAgent 文件。工具栏的「复制」把 Mac 选区复制到本机，「粘贴」把本机文字发到 Mac。快捷键为 Ctrl+Shift+C 和 Ctrl+Shift+V。系统或浏览器可能保留快捷键，禁止自动读取时可用「剪贴板」文本框。仅支持单次最多 64 KiB 的纯文本。
+
+### 可选的 Mac 原生文本输入
+
+已有手动剪贴板助手时，可在 Mac 上执行 `./host/install-input.sh`，用 Mini NAS Input 替换原助手。需在「系统设置 → 隐私与安全性 → 辅助功能」单独授权 `~/Applications/Mini NAS Input.app`。只在可信部署启用。授权之后，已登录且持有活动远程桌面连接的管理中心 root 可将单行文本直接输入 Mac 前台应用。此操作与剪贴板操作使用同一条经过认证的本地通信通道。助手不记录键盘活动、不监听网络、不读取控件文字。自动光标模式按需识别指针形状，系统不提供光标图像时仅读取指针下的控件角色，向浏览器返回形状名称。
+
+在工具栏「选项」底部检查授权结果。要停用直接输入，可关闭辅助功能授权，重新执行 `./host/install-clipboard.sh` 恢复只处理剪贴板的启动方式。如需完全停用，请同时移除剪贴板覆盖文件并停用启动项。
 
 ### 存储与共享
 
@@ -137,7 +151,7 @@ Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，
 
 ## 验证与依赖
 
-运行 `node --test test/*.test.mjs` 检查操作策略、分组、共享校验和缓存预算。运行 `docker compose --env-file .env.example config -q` 检查示例配置。
+运行 `node --test test/*.test.mjs` 检查操作策略、分组、共享校验和缓存预算。可另运行 `node scripts/check-animation.mjs` 对比两种解码路径下连续合成图像的像素与耗时。运行 `docker compose --env-file .env.example config -q` 检查示例配置。
 
 可选的浏览器回归测试需要 Chrome 和 playwright-core 1.66.1。安装应用依赖后，在仓库根目录运行 `npm install --no-save --package-lock=false playwright-core@1.66.1` 和 `node scripts/check-desktop.mjs`。脚本只使用合成帧和模拟输入，检查连续 ZRLE 解码、画面一致性、Windows 修饰键及滚轮事件，不使用正式账号或连接真实桌面。
 

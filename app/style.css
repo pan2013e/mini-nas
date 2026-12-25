@@ -1640,77 +1640,6 @@ textarea {
     grid-column: 1/-1;
   }
 }
-#streamStats {
-  font-size: 12px;
-  color: #c6d2db;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-@media (max-width: 760px) {
-  #streamStats {
-    order: 9;
-    width: 100%;
-    text-align: center;
-    font-size: 11px;
-  }
-  .tools button,
-  .tools select {
-    padding: 5px 7px;
-  }
-}
-.inputTools {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.inputTools select {
-  width: auto;
-  max-width: 122px;
-  text-overflow: ellipsis;
-}
-.inputTools button[aria-pressed="true"] {
-  background: #dc5a24;
-  color: white;
-}
-.inputTools button:first-of-type {
-  font-size: 16px;
-  padding: 3px 10px;
-}
-.tools {
-  gap: 7px;
-}
-.tools button,
-.tools select {
-  white-space: nowrap;
-}
-@media (max-width: 760px) {
-  .tools {
-    gap: 3px;
-  }
-  .inputTools {
-    flex-basis: 100%;
-    order: 3;
-  }
-  .inputTools select {
-    max-width: 95px;
-  }
-  #streamStats {
-    order: 5;
-  }
-}
-.inputTools {
-  display: contents;
-}
-.tools .inputTools select,
-.tools .inputTools button {
-  font-size: 12px;
-  padding: 6px 7px;
-}
-.tools .inputTools button[aria-pressed] {
-  font-size: 14px;
-}
 .textBridge {
   width: min(530px, 94vw);
   max-height: 90vh;
@@ -1737,20 +1666,6 @@ textarea {
   font-size: 16px;
   padding: 4px 9px;
 }
-@media (max-width: 760px) {
-  .tools {
-    gap: 4px;
-  }
-  .tools .inputTools select,
-  .tools .inputTools button {
-    max-width: 99px;
-    font-size: 12px;
-    padding: 4px;
-  }
-  .tools b {
-    display: none;
-  }
-}
 #viewer dialog {
   color: #23252a;
   background: #fff;
@@ -1765,4 +1680,249 @@ textarea {
 }
 #viewer .textBridge .punctuation button {
   min-width: 33px;
+}
+
+#viewer .tools {
+  background: #181a20;
+  display: flex;
+  gap: 12px;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  flex: none;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid #34373d;
+  position: relative;
+  z-index: 2;
+  color: #eef0f3;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.deskTitle,
+.deskActions,
+.deskEnd,
+.deskHeading,
+#deskExtras,
+#deskClipboard {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.deskTitle,
+.deskEnd {
+  flex: 1;
+}
+.deskEnd {
+  justify-content: flex-end;
+}
+.deskActions {
+  flex: none;
+}
+.deskTitle b {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+#signal {
+  background: #39bf88;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  margin: 0 4px;
+}
+#state {
+  color: #aeb7c6;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#viewer .tools .ico {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+}
+#viewer .tools button,
+#viewer .tools select {
+  background: #2b2e36;
+  font-size: 13px;
+  white-space: nowrap;
+  padding: 5px 10px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  min-width: 0;
+  gap: 5px;
+  color: inherit;
+  margin: 0;
+  transition: background 0.12s;
+}
+#viewer .tools button:hover,
+#viewer .tools button[aria-expanded="true"] {
+  background: #3c404c;
+  color: white;
+}
+#viewer .tools button[aria-pressed="true"] {
+  background: #dc5a24;
+  color: white;
+}
+#viewer .tools #leave {
+  color: #ffad99;
+}
+#viewer .tools #cmdLatch {
+  font-size: 17px;
+}
+#viewer .tools #widthMode {
+  background: #382b24;
+  color: #ffb486;
+  max-width: 124px;
+}
+#deskMenu {
+  position: absolute;
+  right: 10px;
+  top: calc(100% + 6px);
+  width: min(330px, calc(100vw - 20px));
+  max-height: calc(100dvh - 62px);
+  overflow: auto;
+  box-shadow: 0 12px 50px #0006;
+  background: #202329;
+  border: 1px solid #40444c;
+  border-radius: 12px;
+  padding: 12px 15px;
+}
+.deskHeading {
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 14px;
+}
+#deskMenu label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 12px 0;
+  font-size: 13px;
+  color: #c7cdd6;
+}
+#viewer #deskMenu select {
+  width: 63%;
+  font-size: 13px;
+  background: #343843;
+  color: white;
+}
+#deskExtras,
+#deskClipboard {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+#deskMenu button {
+  flex: auto;
+}
+#streamStats {
+  display: block;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #40464f;
+  font-variant-numeric: tabular-nums;
+  color: #afbac8;
+  font-size: 12px;
+}
+#viewer .quickType {
+  width: min(600px, 94vw);
+  padding: 18px 20px;
+  max-height: 85vh;
+  overflow: auto;
+}
+.quickType .row {
+  margin: 0;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.quickType textarea {
+  font: 17px/1.6 system-ui;
+  resize: vertical;
+  margin: 14px 0 10px;
+}
+.quickType small {
+  display: block;
+  margin: 8px 0 14px;
+}
+.quickType select {
+  max-width: 145px;
+}
+@media (max-width: 850px) {
+  #state,
+  .deskEnd button span {
+    display: none;
+  }
+  .deskTitle {
+    max-width: 100px;
+  }
+  .deskEnd {
+    flex: none;
+  }
+}
+@media (max-width: 610px) {
+  #viewer .tools {
+    height: 41px;
+    gap: 3px;
+    padding: 0 5px;
+  }
+  .deskTitle {
+    display: none;
+  }
+  .deskActions,
+  .deskEnd {
+    gap: 3px;
+  }
+  #viewer .tools button,
+  #viewer .tools select {
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+  #viewer .tools #widthMode {
+    max-width: 87px;
+  }
+  .deskActions {
+    flex: 1;
+  }
+  #viewer #deskMenu select {
+    max-width: none;
+  }
+}
+@media (max-width: 390px) {
+  #viewer .tools #cmdLatch {
+    display: none;
+  }
+  #viewer .tools button,
+  #viewer .tools select {
+    padding-inline: 5px;
+  }
+  #viewer .tools #widthMode {
+    max-width: 74px;
+  }
+}
+#viewer .tools #closeOptions {
+  flex: 0 0 30px;
+  padding: 4px;
+  background: transparent;
+}
+#viewer .tools #closeOptions:hover {
+  background: #383d47;
+}
+.statusInput {
+  display: block;
+  font-size: 12px;
+  color: #bec9d7;
+  margin: 12px 0 0;
+}
+#deskMenu .deskHeading {
+  padding-bottom: 8px;
+  border-bottom: 1px solid #393e46;
+}
+#deskMenu .deskHeading + label {
+  margin-top: 14px;
 }

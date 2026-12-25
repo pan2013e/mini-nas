@@ -1385,24 +1385,48 @@ SOFTWARE.
     </dialog>
     <div id="viewer" hidden>
       <div class="tools">
-        <b
-          ><svg class="ico" aria-hidden="true"><use href="#i-monitor" /></svg>
-          <span class="machineName">Mac</span></b
-        ><span id="state">连接中…</span><small id="streamStats"></small
-        ><select id="quality" aria-label="桌面传输模式">
-          <option value="auto" selected>自动调节</option>
-          <option value="9">清晰优先</option>
-          <option value="6">均衡</option>
-          <option value="3">流畅优先</option>
-          <option value="compat">兼容模式</option></select
-        ><button id="scale">原始尺寸</button
-        ><button id="full">
-          <svg class="ico" aria-hidden="true"><use href="#i-expand" /></svg>
-          全屏</button
-        ><button id="leave">
-          <svg class="ico" aria-hidden="true"><use href="#i-log-out" /></svg>
-          断开
-        </button>
+        <div class="deskTitle">
+          <span id="signal"></span><b><span class="machineName">Mac</span></b
+          ><span id="state">连接中…</span>
+        </div>
+        <div class="deskActions" id="deskActions"></div>
+        <div class="deskEnd">
+          <button
+            id="deskOptions"
+            title="远程桌面设置"
+            aria-label="远程桌面设置"
+            aria-expanded="false"
+            aria-controls="deskMenu"
+          >
+            <svg class="ico"><use href="#i-settings-2" /></svg><span>选项</span>
+          </button>
+          <button id="full" aria-label="切换全屏" title="切换全屏">
+            <svg class="ico"><use href="#i-expand" /></svg>
+          </button>
+          <button id="leave" aria-label="断开" title="断开">
+            <svg class="ico"><use href="#i-log-out" /></svg><span>断开</span>
+          </button>
+        </div>
+        <section id="deskMenu" hidden aria-label="远程桌面选项">
+          <div class="deskHeading">
+            画面与输入<button id="closeOptions" title="收起" aria-label="收起">
+              <svg class="ico"><use href="#i-x" /></svg>
+            </button>
+          </div>
+          <label
+            >画质<select id="quality" aria-label="桌面传输模式">
+              <option value="auto" selected>自动调节</option>
+              <option value="9">清晰优先</option>
+              <option value="6">均衡</option>
+              <option value="3">流畅优先</option>
+              <option value="compat">兼容模式</option>
+            </select></label
+          >
+          <div id="deskFields"></div>
+          <div id="deskExtras"><button id="scale">原始尺寸</button></div>
+          <div id="deskClipboard"></div>
+          <small id="streamStats"></small>
+        </section>
       </div>
       <div id="screen"></div>
       <dialog id="auth">

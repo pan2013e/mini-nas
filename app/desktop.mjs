@@ -127,6 +127,13 @@ export class Desktop extends RFB {
       navigator.userAgentData?.platform || navigator.platform,
     );
     this.winHeld = new Set();
+    this.inputEpoch = 0;
+    this.pendingKeys = 0;
+    this.inputQueue = Promise.resolve();
+    this.fastKeys = new Set();
+    this.cursorMode = localStorage.getItem("mini-cursor") || "auto";
+    this.fastTyping = localStorage.getItem("mini-fast-typing") !== "off";
+
     this.commandLatched = false;
     const key = Number(localStorage.getItem("mini-command"));
     this.command = [0xffeb, 0xffe7, 0xffe9].includes(key) ? key : 0xffeb;
@@ -239,7 +246,119 @@ export class Desktop extends RFB {
     if (ev.type === "mousedown" || ev.type === "mouseup") this.stopWheel();
     super._handleMouse(ev);
   }
+  _refreshCursor() {
+    if (!this._canvas || !this._cursor?._target) return;
+    const image = this._cursorImage;
+    const mode = this.cursorMode || "auto";
+    if (
+      mode === "remote" &&
+      image?.w &&
+      image.h &&
+      !this._shouldShowDotCursor()
+    ) {
+      super._refreshCursor();
+      return;
+    }
+    if (this._cursor._canvas?.width) this._cursor.clear();
+    this._canvas.style.cursor =
+      mode === "local"
+        ? "default"
+        : this.shapeHint || this.remoteShape || "default";
+  }
+  _updateCursor(rgba, hx, hy, w, h) {
+    // For standard VNC cursor updates classify common shapes using their
+    // masks, then let the browser paint a high-DPI pointer with a native hotspot.
+    let l = w,
+      t = h,
+      right = -1,
+      bottom = -1;
+    for (let i = 0; i < w * h; i++) {
+      if (rgba[i * 4 + 3] < 96) continue;
+      const x = i % w,
+        y = Math.floor(i / w);
+      l = Math.min(l, x);
+      t = Math.min(t, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+    const width = right - l + 1,
+      height = bottom - t + 1;
+    this.remoteShape = "default";
+    if (width > 0 && height > 0) {
+      const dx = (hx - l) / width,
+        dy = (hy - t) / height;
+      if (dx > 0.2 && dx < 0.8 && dy > 0.2 && dy < 0.8) {
+        if (width < height * 0.62) this.remoteShape = "text";
+        else if (width > height * 1.5) this.remoteShape = "ew-resize";
+        else this.remoteShape = "crosshair";
+      } else if (dx > 0.22 && dx < 0.76 && dy < 0.23)
+        this.remoteShape = "pointer";
+    }
+    this.shapeHint = null;
+    super._updateCursor(rgba, hx, hy, w, h);
+  }
+  // Physical keys are kept on RFB. Only ordinary unmodified typing
+  // is sent as down/up pairs; chords, held keys and navigation keep their timing.
+  typeTap(sym) {
+    if (this._rfbConnectionState !== "connected" || this._viewOnly) return;
+    for (const state of [1, 0]) {
+      this._sock.sQpush8(4);
+      this._sock.sQpush8(state);
+      this._sock.sQpush16(0);
+      this._sock.sQpush32(sym);
+    }
+    this._sock.flush();
+  }
+  queueInput(action) {
+    const epoch = this.inputEpoch;
+    this.pendingKeys++;
+    const run = async () => {
+      if (epoch === this.inputEpoch && this._rfbConnectionState === "connected")
+        await action();
+    };
+    this.inputQueue = this.inputQueue
+      .then(run)
+      .catch(() => {
+        this.inputWarning?.("发送失败，请重试");
+      })
+      .finally(() => {
+        this.pendingKeys--;
+      });
+  }
+  cancelInput() {
+    this.inputEpoch++;
+    this.fastKeys.clear();
+    this.releaseKeys();
+  }
+
   _handleKeyEvent(sym, code, down, num, caps) {
+    if (!down && this.fastKeys.delete(code)) return;
+    if (
+      this.fastTyping &&
+      this.windows &&
+      !this._qemuExtKeyEventSupported &&
+      down &&
+      /^(Key[A-Z]|Digit[0-9])$/.test(code) &&
+      sym >= 32 &&
+      sym <= 126 &&
+      !this.commandLatched &&
+      !this.winHeld.size &&
+      !Object.keys(this._keyboard._keyDownList).some((k) =>
+        /^(Shift|Control|Alt|Meta|OS)/.test(k),
+      )
+    ) {
+      this.fastKeys.add(code);
+      if (this.pendingKeys) this.queueInput(() => this.typeTap(sym));
+      else this.typeTap(sym);
+      return;
+    }
+    if (this.pendingKeys && !this.releasing) {
+      this.queueInput(() => this.ordinaryKey(sym, code, down, num, caps));
+      return;
+    }
+    this.ordinaryKey(sym, code, down, num, caps);
+  }
+  ordinaryKey(sym, code, down, num, caps) {
     if (this.windows) {
       // Normalize both Windows keys to the selected macOS Command keysym.
       // Keep Ctrl as Ctrl, including terminal shortcuts.
@@ -266,7 +385,9 @@ export class Desktop extends RFB {
   }
   releaseKeys() {
     this.stopWheel();
+    this.releasing = true;
     this._keyboard._allKeysUp();
+    this.releasing = false;
     this.winHeld.clear();
     this.latch(false);
   }
@@ -332,6 +453,14 @@ export class Desktop extends RFB {
 // No local clipboard polling, automatic browser writes, or system-wide handlers.
 function textTools(r, button, choice) {
   const call = r.clipboardRequest;
+  r.hasInputAPI = false;
+  if (call)
+    call({ op: "inputStatus" })
+      .then((v) => {
+        r.hasInputAPI = typeof v.authorized === "boolean";
+      })
+      .catch(() => {});
+
   let disposed = false,
     busy = false,
     quote = false,
@@ -464,25 +593,24 @@ function textTools(r, button, choice) {
   const modes = [
     ["native", "跟随 Mac"],
     ["unicode", "中文标点"],
+    ["full", "全角字符"],
+    ["plain", "半角直通"],
   ];
-  if (call) modes.push(["paste", "标点快捷粘贴"]);
-  let mode =
-    localStorage.getItem("mini-punctuation") === "unicode"
-      ? "unicode"
-      : "native";
-  const dropdown = choice("Windows 英文键盘输入中文标点", modes, mode, (v) => {
+  if (call) modes.push(["paste", "标点粘贴"]);
+  let mode = localStorage.getItem("mini-punctuation");
+  if (!modes.some(([k]) => k === mode) || mode === "paste") mode = "native";
+  const dropdown = choice("标点与全角输入", modes, mode, (v) => {
     if (
       v === "paste" &&
-      !confirm(
-        "将常用标点键作为粘贴快捷键，每次只把对应的中文标点写入 Mac 剪贴板并粘贴。会覆盖 Mac 剪贴板，仅在本次连接启用。",
-      )
+      !confirm("将标点键作为粘贴快捷键，替换 Mac 剪贴板，仅本次连接生效。")
     ) {
       dropdown.value = mode;
       return;
     }
     mode = v;
-    if (mode !== "paste") localStorage.setItem("mini-punctuation", mode);
+    if (v !== "paste") localStorage.setItem("mini-punctuation", v);
   });
+  dropdown.id = "widthMode";
   const marks = {
     ",": "，",
     ".": "。",
@@ -498,7 +626,120 @@ function textTools(r, button, choice) {
     ">": "》",
     "\\": "、",
     $: "￥",
+    "^": "……",
+    _: "——",
   };
+  const full = (c) =>
+    c === " "
+      ? "　"
+      : /^[!-~]$/.test(c)
+        ? String.fromCharCode(c.charCodeAt(0) + 0xfee0)
+        : c;
+  function convert(c, style) {
+    if (style === "full") return full(c);
+    if (style === "plain") return c;
+    if (c === '"') {
+      quote = !quote;
+      return quote ? "“" : "”";
+    }
+    if (c === "'") {
+      single = !single;
+      return single ? "‘" : "’";
+    }
+    return Object.hasOwn(marks, c) ? marks[c] : c;
+  }
+  const panel = document.createElement("dialog");
+  panel.className = "quickType";
+  panel.innerHTML = `<div class="row"><h2>快速输入</h2><button type="button" aria-label="取消输入">取消</button></div>
+  <textarea autocomplete="off" spellcheck="false" rows="4" aria-label="本地输入" placeholder="先在这里输入或选字，再一次发送到 Mac"></textarea>
+  <div class="row"><select aria-label="快速输入格式"><option value="plain">保留原文</option><option value="unicode">中文标点</option><option value="full">全角字符</option></select><button type="button" class="sendText primary">发送到 Mac</button></div>
+  <small role="status"></small>`;
+  document.getElementById("viewer").append(panel);
+  const draft = panel.querySelector("textarea"),
+    format = panel.querySelector("select"),
+    feedback = panel.querySelector("small"),
+    send = panel.querySelector(".sendText");
+  function compose() {
+    if (panel.open) return;
+    format.value =
+      mode === "full" ? "full" : mode === "unicode" ? "unicode" : "plain";
+    feedback.textContent =
+      "本地即时输入，Enter 发送，Shift+Enter 换行。请勿输入密码。";
+    send.textContent = "发送到 Mac";
+    panel.showModal();
+    draft.focus();
+  }
+  panel.querySelector("button").onclick = () => panel.close();
+  panel.onclose = () => {
+    draft.value = "";
+    if (!disposed) r.focus();
+  };
+  let pasteInstead = false;
+  const resetSend = () => {
+    pasteInstead = false;
+    send.textContent = "发送到 Mac";
+  };
+  draft.oninput = format.onchange = resetSend;
+  async function commit() {
+    if (!draft.value || send.disabled || !call) return;
+    const save = [quote, single];
+    quote = false;
+    single = false;
+    const text = Array.from(draft.value, (c) => convert(c, format.value)).join(
+      "",
+    );
+    [quote, single] = save;
+    send.disabled = true;
+    draft.readOnly = true;
+    try {
+      if (!pasteInstead) {
+        if (
+          !r.hasInputAPI ||
+          /[\r\n\t]/.test(text) ||
+          new TextEncoder().encode(text).length > 4096
+        ) {
+          pasteInstead = true;
+        } else {
+          const result = await call({ op: "type", text });
+          if (disposed || !panel.open) return;
+          if (result.authorized) {
+            panel.close();
+            return;
+          }
+          pasteInstead = true;
+        }
+        send.textContent = "确认粘贴";
+        feedback.textContent =
+          "多行、长文本或未获辅助功能权限时需要通过 Mac 剪贴板发送。再次点击会覆盖远端剪贴板。";
+        return;
+      }
+      await insert(text);
+      panel.close();
+    } catch (e) {
+      feedback.textContent = e.message;
+    } finally {
+      draft.readOnly = false;
+      send.disabled = false;
+    }
+  }
+  send.onclick = commit;
+  draft.onkeydown = (e) => {
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.isComposing &&
+      e.keyCode !== 229
+    ) {
+      e.preventDefault();
+      if (!e.repeat && !pasteInstead) commit();
+    }
+  };
+  if (call)
+    button("输入", "本地快速输入 · Ctrl+Shift+Enter", () => {
+      resetSend();
+      compose();
+    });
+  r.inputWarning = flash;
   const handled = new Set();
   const keydown = (e) => {
     if (!e.isTrusted || e.isComposing) return;
@@ -508,20 +749,23 @@ function textTools(r, button, choice) {
       e.shiftKey &&
       !e.altKey &&
       !e.metaKey &&
-      ["KeyC", "KeyV"].includes(e.code)
+      ["KeyC", "KeyV", "Enter"].includes(e.code)
     ) {
       e.preventDefault();
       e.stopImmediatePropagation();
       handled.add(e.code);
       if (!e.repeat) {
         r.releaseKeys();
-        if (e.code === "KeyC") fromMac();
+        if (e.code === "Enter") {
+          resetSend();
+          compose();
+        } else if (e.code === "KeyC") fromMac();
         else toMac();
       }
       return;
     }
     if (
-      mode === "native" ||
+      mode === "plain" ||
       e.ctrlKey ||
       e.altKey ||
       e.metaKey ||
@@ -530,25 +774,41 @@ function textTools(r, button, choice) {
       e.code.startsWith("Numpad")
     )
       return;
-    let ch = marks[e.key];
-    if (e.key === '"') {
-      quote = !quote;
-      ch = quote ? "“" : "”";
-    }
-    if (e.key === "'") {
-      single = !single;
-      ch = single ? "‘" : "’";
-    }
-    if (!ch) return;
+    if (mode === "native" && (!call || !r.hasInputAPI)) return;
+    const original = e.key;
+    const ch = convert(original, mode);
+    if (ch === original || original.length !== 1) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     handled.add(e.code);
-    // Don't pass a held Shift through to a Unicode symbol or to Command-V.
-    r.releaseKeys();
-    if (mode === "paste") {
-      if (!busy) guarded(() => insert(ch));
-      else flash("粘贴中，请稍后再按");
-    } else r.sendKey(0x01000000 | ch.codePointAt(0), "Unidentified");
+    const captured = mode;
+    if (e.shiftKey) r.releaseKeys();
+    if (!call || (!r.hasInputAPI && captured !== "paste")) {
+      for (const c of ch) r.typeTap(0x01000000 | c.codePointAt(0));
+      return;
+    }
+    r.queueInput(async () => {
+      if (disposed) return;
+      if (captured === "paste") {
+        await call({ op: "write", text: ch });
+        if (!disposed) {
+          r.shortcut(118, "KeyV");
+          await delay(60);
+        }
+        return;
+      }
+      const result = await call({
+        op: captured === "native" ? "punctuation" : "type",
+        text: ch,
+      });
+      if (disposed) return;
+      if (captured === "native" && result.chinese === false)
+        r.typeTap(original.charCodeAt(0));
+      else if (!result.authorized) {
+        flash("请授权辅助功能");
+        for (const c of ch) r.typeTap(0x01000000 | c.codePointAt(0));
+      }
+    });
   };
   const keyup = (e) => {
     if (handled.delete(e.code)) {
@@ -563,37 +823,119 @@ function textTools(r, button, choice) {
     clearTimeout(note);
     field.value = "";
     controls.remove();
+    draft.value = "";
+    panel.remove();
+    r.inputWarning = null;
     r._canvas.removeEventListener("keydown", keydown, true);
     r._canvas.removeEventListener("keyup", keyup, true);
   };
 }
 
 function controls(r, anchor) {
-  const bar = document.createElement("span");
-  bar.className = "inputTools";
-  anchor.after(bar);
+  const row = document.getElementById("deskActions");
+  const bar = document.getElementById("deskFields");
+  const extras = document.getElementById("deskExtras");
+  const copies = document.getElementById("deskClipboard");
+  const menu = document.getElementById("deskMenu");
+  const openButton = document.getElementById("deskOptions");
+  const inserted = [];
+  const put = (parent, el) => {
+    parent.append(el);
+    inserted.push(el);
+    return el;
+  };
+  const hide = () => {
+    menu.hidden = true;
+    openButton.setAttribute("aria-expanded", "false");
+  };
+  function dismiss(e) {
+    if (
+      !menu.hidden &&
+      !menu.contains(e.target) &&
+      !openButton.contains(e.target)
+    )
+      hide();
+  }
+  const escape = (e) => {
+    if (e.key === "Escape" && !menu.hidden) {
+      hide();
+      r.focus();
+    }
+  };
+  document.addEventListener("pointerdown", dismiss, true);
+  document.addEventListener("keydown", escape, true);
+  openButton.onclick = () => {
+    if (!menu.hidden) {
+      hide();
+      r.focus();
+      return;
+    }
+    menu.hidden = false;
+    openButton.setAttribute("aria-expanded", "true");
+    if (r.clipboardRequest) {
+      r.clipboardRequest({ op: "inputStatus" })
+        .then((v) => {
+          r.hasInputAPI = typeof v.authorized === "boolean";
+          status.textContent = v.authorized
+            ? "Mac 直接输入已授权"
+            : "Mac 直接输入未授权";
+        })
+        .catch(() => (status.textContent = "输入助手不可用"));
+    }
+  };
+  document.getElementById("closeOptions").onclick = () => {
+    hide();
+    r.focus();
+  };
+  const status = put(menu, document.createElement("small"));
+  status.className = "statusInput";
   function button(label, title, fn) {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
     b.title = title;
     b.onmousedown = (e) => e.preventDefault();
-    b.onclick = fn;
-    bar.append(b);
+    b.onclick = () => {
+      hide();
+      fn();
+    };
+    if (label === "⌘") b.id = "cmdLatch";
+    if (label === "输入") {
+      b.id = "quickInput";
+      b.textContent = "快速输入";
+    }
+    if (label === "剪贴板") b.id = "clipboardMenu";
+    const parent = ["⌘", "输入", "剪贴板"].includes(label)
+      ? row
+      : label === "捕获按键"
+        ? extras
+        : copies;
+    put(parent, b);
     return b;
   }
   function choice(title, options, value, fn) {
-    const select = document.createElement("select");
-    select.title = title;
-    select.setAttribute("aria-label", title);
-    for (const [id, label] of options) select.add(new Option(label, id));
-    select.value = String(value);
-    select.onchange = () => {
-      fn(select.value);
+    const s = document.createElement("select");
+    s.title = title;
+    s.setAttribute("aria-label", title);
+    for (const [id, label] of options) s.add(new Option(label, id));
+    s.value = String(value);
+    s.onchange = () => {
+      fn(s.value);
+      hide();
       r.focus();
     };
-    bar.append(select);
-    return select;
+    if (title === "标点与全角输入") put(row, s);
+    else {
+      const label = document.createElement("label");
+      label.textContent = title.startsWith("Windows")
+        ? "Win 键映射"
+        : title === "直接发送快捷键"
+          ? "快捷键"
+          : title;
+      label.append(s);
+      put(bar, label);
+    }
+    return s;
   }
   choice(
     "滚轮速度",
@@ -653,7 +995,91 @@ function controls(r, anchor) {
       },
     );
   const clearText = textTools(r, button, choice);
-  const release = () => r.releaseKeys();
+  choice(
+    "鼠标样式",
+    [
+      ["auto", "自动 · 高清"],
+      ["local", "系统箭头"],
+      ["remote", "VNC 原始光标"],
+    ],
+    r.cursorMode,
+    (v) => {
+      r.cursorMode = v;
+      r.shapeHint = null;
+      r._refreshCursor();
+      localStorage.setItem("mini-cursor", v);
+    },
+  );
+  choice(
+    "打字模式",
+    [
+      ["on", "快速轻触"],
+      ["off", "原始按键"],
+    ],
+    r.fastTyping ? "on" : "off",
+    (v) => {
+      r.cancelInput();
+      r.fastTyping = v === "on";
+      localStorage.setItem("mini-fast-typing", v);
+    },
+  );
+  const release = () => r.cancelInput();
+  let cursorTimer = null,
+    cursorBusy = false,
+    lastProbe = 0;
+  const shapes = new Set([
+    "default",
+    "text",
+    "pointer",
+    "grab",
+    "grabbing",
+    "ew-resize",
+    "ns-resize",
+    "crosshair",
+    "copy",
+    "alias",
+    "not-allowed",
+  ]);
+  async function cursorProbe() {
+    cursorTimer = null;
+    if (
+      disposed ||
+      cursorBusy ||
+      r.cursorMode !== "auto" ||
+      !r.clipboardRequest ||
+      document.hidden
+    )
+      return;
+    cursorBusy = true;
+    lastProbe = performance.now();
+    try {
+      const hint = await r.clipboardRequest({ op: "cursor" });
+      if (!disposed && r.cursorMode === "auto") {
+        r.shapeHint = shapes.has(hint.cursor) ? hint.cursor : null;
+        r._refreshCursor();
+      }
+    } catch {
+    } finally {
+      cursorBusy = false;
+    }
+  }
+  const move = () => {
+    if (
+      !r.hasInputAPI ||
+      !r.clipboardRequest ||
+      r.cursorMode !== "auto" ||
+      cursorTimer !== null
+    )
+      return;
+    cursorTimer = setTimeout(
+      cursorProbe,
+      Math.max(44, 135 - (performance.now() - lastProbe)),
+    );
+  };
+  r._canvas.addEventListener("mousemove", move);
+  r._canvas.addEventListener("mousedown", move);
+  r._refreshCursor();
+
   const visibility = () => {
     if (document.hidden) release();
   };
@@ -741,7 +1167,15 @@ function controls(r, anchor) {
     for (const event of ["keydown", "mousedown"])
       r._canvas.removeEventListener(event, focusKey, true);
     clearText();
-    bar.remove();
+    clearTimeout(cursorTimer);
+    r._canvas.removeEventListener("mousemove", move);
+    r._canvas.removeEventListener("mousedown", move);
+    document.removeEventListener("pointerdown", dismiss, true);
+    document.removeEventListener("keydown", escape, true);
+    openButton.onclick = null;
+    document.getElementById("closeOptions").onclick = null;
+    hide();
+    inserted.forEach((el) => el.remove());
   };
 }
 

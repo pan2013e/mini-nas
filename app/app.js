@@ -777,7 +777,7 @@ $("credentials").onsubmit = (e) => {
 };
 $("quality").onchange = () => {
   if (rfb) {
-    rfb.tune($("quality").value);
+    $("closeOptions").click();rfb.tune($("quality").value);
     localStorage.setItem("mini-desktop-quality", $("quality").value);
     rfb.focus();
   }
@@ -785,7 +785,7 @@ $("quality").onchange = () => {
 $("leave").onclick = $("abort").onclick = $("auth").oncancel = closeViewer;
 $("scale").onclick = () => {
   if (rfb) {
-    rfb.scaleViewport = !rfb.scaleViewport;
+    $("closeOptions").click();rfb.scaleViewport = !rfb.scaleViewport;
     put("scale", rfb.scaleViewport ? "原始尺寸" : "适应窗口");
     rfb.focus();
   }

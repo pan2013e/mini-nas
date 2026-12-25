@@ -4,6 +4,9 @@ import AppKit
 import CryptoKit
 import Foundation
 import Dispatch
+import Carbon.HIToolbox
+import CoreGraphics
+import ApplicationServices
 
 struct Request: Decodable {
     let op: String
@@ -15,6 +18,9 @@ struct Response: Encodable {
     var text: String? = nil
     var change: Int? = nil
     var error: String? = nil
+    var cursor: String? = nil
+    var authorized: Bool? = nil
+    var chinese: Bool? = nil
 }
 enum BridgeError: Error { case invalid }
 
@@ -30,9 +36,127 @@ let pasteboard = testing ? NSPasteboard.withUniqueName() : NSPasteboard.general
 let limit=65536
 let fm=FileManager.default
 umask(0o077)
+// A language hint is queried only on user input. Never inspect field contents.
+let inputEnabled = CommandLine.arguments.contains("--text-input")
+func chineseLayout() -> Bool {
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return false }
+    if let prop = TISGetInputSourceProperty(source,kTISPropertyInputSourceLanguages) {
+        let langs = Unmanaged<CFArray>.fromOpaque(prop).takeUnretainedValue() as NSArray
+        if let first = langs.firstObject as? String, first.lowercased().hasPrefix("zh") { return true }
+    }
+    if let prop = TISGetInputSourceProperty(source,kTISPropertyInputModeID) {
+        let mode = (Unmanaged<CFString>.fromOpaque(prop).takeUnretainedValue() as String).lowercased()
+        return ["pinyin","shuangpin","scim","tcim","zhuyin","wubi"].contains(where:mode.contains)
+    }
+    return false
+}
+func insertText(_ value:String) -> Bool {
+    // No raw key codes, shortcuts or commands can be supplied by the caller.
+    // A single event carries at most 20 UTF-16 units, split on scalar boundaries.
+    var chunks = [[UniChar]]()
+    var units = [UniChar]()
+    for scalar in value.unicodeScalars {
+        let next = Array(String(scalar).utf16)
+        if units.count + next.count > 20 { chunks.append(units); units=[] }
+        units.append(contentsOf:next)
+    }
+    if !units.isEmpty { chunks.append(units) }
+    for piece in chunks {
+        guard let press = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:true),
+              let lift = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:false) else { return false }
+        for e in [press,lift] {
+            e.flags=[]
+            e.keyboardSetUnicodeString(stringLength:piece.count,unicodeString:piece)
+            if testing {
+                var received=[UniChar](repeating:0,count:32)
+                var actual = 0
+                e.keyboardGetUnicodeString(maxStringLength:32,actualStringLength:&actual,unicodeString:&received)
+                guard Array(received.prefix(actual))==piece else {return false}
+            } else {
+                e.post(tap:.cghidEventTap)
+            }
+        }
+    }
+    return true
+}
+
+let prompt = base.appendingPathComponent("bin/request-input-access")
+if inputEnabled && !testing && fm.fileExists(atPath:prompt.path) {
+    try? fm.removeItem(at:prompt)
+    if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
+}
+// Only send a CSS shape identifier; never transmit cursor pixels or screen data.
+func shape(_ cursor:NSCursor) -> [UInt8]? {
+    guard let image=cursor.image.cgImage(forProposedRect:nil,context:nil,hints:nil) else {return nil}
+    let side=24
+    var bytes=[UInt8](repeating:0,count:side*side*4)
+    let ok=bytes.withUnsafeMutableBytes { raw -> Bool in
+        guard let ctx=CGContext(data:raw.baseAddress,width:side,height:side,bitsPerComponent:8,bytesPerRow:side*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else {return false}
+        ctx.interpolationQuality = .high
+        ctx.draw(image,in:CGRect(x:0,y:0,width:side,height:side))
+        return true
+    }
+    return ok ? bytes : nil
+}
+let references:[(String,[UInt8])] = {
+    var candidates:[(String,NSCursor)]=[("default",.arrow),("text",.iBeam),("pointer",.pointingHand),("grab",.openHand),("grabbing",.closedHand),("crosshair",.crosshair),("not-allowed",.operationNotAllowed),("copy",.dragCopy),("alias",.dragLink)]
+    if #available(macOS 15.0, *) {
+        candidates += [("ew-resize",.columnResize),("ns-resize",.rowResize)]
+    }
+    return candidates.compactMap { label,ref in
+        guard let bytes=shape(ref) else {return nil}
+        return (label,bytes)
+    }
+}()
+// On systems without a global cursor image, use only the control role at
+// the system pointer. Do not query labels, values, selections or window names.
+func roleCursor() -> String? {
+    guard inputEnabled, !testing, AXIsProcessTrusted(), let pos = CGEvent(source:nil)?.location else {return nil}
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system,0.035)
+    var item: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(system,Float(pos.x),Float(pos.y),&item) == .success,
+          let control=item else {return nil}
+    AXUIElementSetMessagingTimeout(control,0.035)
+    var value:CFTypeRef?
+    guard AXUIElementCopyAttributeValue(control,kAXRoleAttribute as CFString,&value) == .success else {return nil}
+    switch value as? String {
+    case "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField": return "text"
+    case "AXLink","AXButton","AXCheckBox","AXRadioButton","AXPopUpButton": return "pointer"
+    case "AXSlider","AXScrollBar": return "grab"
+    default: return nil
+    }
+}
+func cursorHint() -> String? {
+    guard let current=NSCursor.currentSystem,let bytes=shape(current) else {return roleCursor()}
+    var best=Int.max
+    var result:String?=nil
+    for (name,ref) in references {
+        var error=0
+        for i in bytes.indices {error += abs(Int(ref[i])-Int(bytes[i]))}
+        if error<best {best=error;result=name}
+    }
+    return best<bytes.count*17 ? result : roleCursor()
+}
+
 func perform(_ req:Request) -> Response {
     guard abs(Date().timeIntervalSince1970-req.time)<5 else {return Response(error:"操作已过期，请重试。")}
     switch req.op {
+    case "cursor":
+        return Response(cursor:cursorHint())
+    case "inputStatus":
+        return Response(authorized:inputEnabled && (testing || CGPreflightPostEventAccess()), chinese:chineseLayout())
+    case "type", "punctuation":
+        let zh = req.op == "punctuation"
+        if zh && !chineseLayout() { return Response(chinese:false) }
+        guard inputEnabled && (testing || CGPreflightPostEventAccess()) else {
+            return Response(authorized:false, chinese:zh)
+        }
+        guard let value=req.text, !value.isEmpty, value.utf8.count<=4096,
+              !value.unicodeScalars.contains(where:{$0.value < 32 || (127...159).contains($0.value) || (0xf700...0xf8ff).contains($0.value) || $0.value == 0x2028 || $0.value == 0x2029})
+        else {return Response(error:"直接输入仅支持单行普通文本。")}
+        guard insertText(value) else {return Response(error:"系统未能发送文本，请检查输入位置。")}
+        return Response(authorized:true, chinese:zh)
     case "stamp":
         return Response(change:pasteboard.changeCount)
     case "write":

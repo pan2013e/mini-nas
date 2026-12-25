@@ -123,15 +123,33 @@ try {
       plan: { shares: [] },
       samples: [],
     };
-    await page.route("**/*", (r) => {
+    const direct = [];
+    let hint = "text";
+    let remoteChinese = true;
+    await page.route("**/*", async (r) => {
       const path = new URL(r.request().url()).pathname;
       if (!r.request().url().startsWith(url)) return r.abort();
+      if (path === "/clipboard") {
+        const message = r.request().postDataJSON();
+        if (message.op === "cursor")
+          return r.fulfill({ json: { cursor: hint } });
+        if (message.op === "inputStatus")
+          return r.fulfill({
+            json: { authorized: true, chinese: remoteChinese },
+          });
+        if (message.op === "punctuation" && !remoteChinese)
+          return r.fulfill({ json: { chinese: false } });
+        assert.equal(["type", "punctuation"].includes(message.op), true);
+        await new Promise((ok) => setTimeout(ok, 22));
+        direct.push(message.text);
+        return r.fulfill({ json: { authorized: true, chinese: true } });
+      }
       if (["/login", "/status", "/ticket", "/health"].includes(path))
         return r.fulfill({
           json: {
             "/login": { id: "test" },
             "/status": status,
-            "/ticket": { t: "demo" },
+            "/ticket": { t: "demo", clipboard: true },
             "/health": { ok: true },
           }[path],
         });
@@ -195,7 +213,9 @@ try {
           if (index === 1) setTimeout(transmit, 300);
           else transmit();
         }
-        if (data[0] === 4) pressed.push([data[1], data.readUInt32BE(4)]);
+        if (data[0] === 4)
+          for (let i = 0; i < data.length; i += 8)
+            pressed.push([data[i + 1], data.readUInt32BE(i + 4)]);
         if (data[0] === 5)
           for (let i = 0; i < data.length; i += 6) wheels.push(data[i + 1]);
       });
@@ -246,7 +266,7 @@ try {
     await page.click("#gate button");
     await page.click("#desktop");
     await page.waitForFunction(() =>
-      document.querySelector("#streamStats").innerText.includes("ZRLE"),
+      document.querySelector("#streamStats").textContent.includes("ZRLE"),
     );
     const hash = await page.evaluate(async () => {
       const c = document.querySelector("#screen canvas");
@@ -283,6 +303,7 @@ try {
       console.log(await page.innerText("#streamStats"));
       assert.match(await page.innerText("#streamStats"), /并行/);
       wheels = [];
+      await page.click("#deskOptions");
       await page.getByLabel("滚轮速度").selectOption("128");
       await canvas.dispatchEvent("wheel", {
         deltaY: -100,
@@ -310,9 +331,10 @@ try {
       pressed = [];
       await page.getByRole("button", { name: "⌘", exact: true }).click();
       await page.keyboard.press("s");
-      await page.locator(".inputTools select").nth(1).selectOption("Tab");
+      await page.click("#deskOptions");
+      await page.getByLabel("直接发送快捷键").selectOption("Tab");
       await page.keyboard.down("Meta");
-      await page.locator("#quality").focus();
+      await page.locator("#deskOptions").focus();
       await page.keyboard.up("Meta");
       await page.waitForTimeout(200);
       console.log("toolbar + blur releases", pressed);
@@ -331,14 +353,72 @@ try {
     }
     if (mode === "auto") {
       pressed = [];
-      await page.locator(".inputTools select").last().selectOption("unicode");
+      const canvas = page.locator("#screen canvas");
+      await canvas.focus();
+      await page.keyboard.press("Comma");
+      await page.keyboard.press("Period");
+      await page.keyboard.type("ping");
+      await page.waitForTimeout(250);
+      assert.deepEqual(direct, ["，", "。"]);
+      assert.deepEqual(
+        pressed,
+        [..."ping"].flatMap((c) => [
+          [1, c.charCodeAt(0)],
+          [0, c.charCodeAt(0)],
+        ]),
+      );
+      await page.selectOption("#widthMode", "full");
+      await page.keyboard.type("ab12, .");
+      await page.waitForTimeout(470);
+      assert.equal(direct.slice(2).join(""), "ａｂ１２，　．");
+      remoteChinese = false;
+      await page.selectOption("#widthMode", "native");
       await page.keyboard.press("Comma");
       await page.waitForTimeout(130);
-      assert.deepEqual(pressed, [
-        [1, 0x0100ff0c],
-        [0, 0x0100ff0c],
+      assert.deepEqual(pressed.slice(-2), [
+        [1, 44],
+        [0, 44],
       ]);
-      console.log("full-width comma received");
+      await page.click("#quickInput");
+      await page.fill(".quickType textarea", "测试中文输入，直接发送。");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".quickType", { state: "hidden" });
+      assert.equal(direct.at(-1), "测试中文输入，直接发送。");
+      await canvas.hover();
+      await page.waitForFunction(
+        () => document.querySelector("#screen canvas").style.cursor === "text",
+      );
+      hint = "pointer";
+      await page.mouse.move(450, 300);
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#screen canvas").style.cursor === "pointer",
+      );
+      console.log(
+        "ordered input, full-width, Chinese/English, quick typing and cursor changes passed",
+      );
+      for (const width of [1440, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: 780 });
+        const bars = await page.evaluate(() => {
+          const bar = document.querySelector(".tools");
+          return [bar.scrollWidth <= bar.clientWidth + 1, bar.offsetHeight];
+        });
+        assert.ok(
+          bars[0] && bars[1] <= 44,
+          "toolbar layout at " + width + "px: " + bars,
+        );
+        if (process.env.PREVIEW_DIR) {
+          await page.screenshot({
+            path: process.env.PREVIEW_DIR + "/remote-" + width + ".png",
+          });
+          await page.click("#deskOptions");
+          await page.screenshot({
+            path: process.env.PREVIEW_DIR + "/menu-" + width + ".png",
+          });
+          await page.click("#closeOptions");
+        }
+      }
+      console.log("single-row toolbar passed");
     }
     await page.close();
   }

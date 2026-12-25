@@ -24,27 +24,33 @@ export function fastZRLE(base) {
       const max = Math.min(128 * 1024 * 1024, w * h * 4 + tiles * 384 + 65536);
       if (!w || !h || w * h > 33554432)
         throw Error("Invalid desktop rectangle");
-      decoder.setInput(input);
-      const z = decoder.strm;
       let total = 0;
-      do {
-        if (total === buffer.length) {
-          if (total >= max) throw Error("ZRLE output exceeds bounds");
-          const bigger = new Uint8Array(Math.min(max, 2 * total));
-          bigger.set(buffer);
-          buffer = bigger;
-        }
-        z.output = buffer;
-        z.next_out = total;
-        z.avail_out = Math.min(max, buffer.length) - total;
-        const before = z.avail_in;
-        const ret = inflate(z, 0);
-        if (ret < 0 || (total === z.next_out && before === z.avail_in))
-          throw Error("Invalid ZRLE stream");
-        total = z.next_out;
-        if (total >= max && z.avail_in) throw Error("Oversized ZRLE stream");
-      } while (z.avail_in);
-      decoder.setInput(null);
+      if (sock.inflated) {
+        buffer = sock.inflated;
+        total = buffer.length;
+      } else {
+        decoder.setInput(input);
+        const z = decoder.strm;
+
+        do {
+          if (total === buffer.length) {
+            if (total >= max) throw Error("ZRLE output exceeds bounds");
+            const bigger = new Uint8Array(Math.min(max, 2 * total));
+            bigger.set(buffer);
+            buffer = bigger;
+          }
+          z.output = buffer;
+          z.next_out = total;
+          z.avail_out = Math.min(max, buffer.length) - total;
+          const before = z.avail_in;
+          const ret = inflate(z, 0);
+          if (ret < 0 || (total === z.next_out && before === z.avail_in))
+            throw Error("Invalid ZRLE stream");
+          total = z.next_out;
+          if (total >= max && z.avail_in) throw Error("Oversized ZRLE stream");
+        } while (z.avail_in);
+        decoder.setInput(null);
+      }
       let pos = 0;
       const byte = () => {
         if (pos >= total) throw Error("Incomplete tile");
@@ -149,12 +155,85 @@ export function fastZRLE(base) {
   };
 }
 
+// The native deflate stream preserves the ZRLE dictionary across rectangles.
+// A write may finish before output reaches the reader. Scan the tile lengths
+// to determine the boundary instead of relying on event loop timing.
+export function nativeStream() {
+  const stream = new DecompressionStream("deflate");
+  const reader = stream.readable.getReader(),
+    writer = stream.writable.getWriter();
+  let bytes = new Uint8Array(131072);
+  return async (data, max, w, h) => {
+    let used = 0,
+      pos = 0;
+    const writing = writer.write(data);
+    writing.catch(() => {});
+    async function more(need) {
+      if (need > max) throw Error("Invalid ZRLE tile length");
+      while (used < need) {
+        const { done, value } = await reader.read();
+        if (done || used + value.length > max) throw Error("Invalid ZRLE data");
+        if (used + value.length > bytes.length) {
+          const next = new Uint8Array(
+            Math.min(max, Math.max(bytes.length * 2, used + value.length)),
+          );
+          next.set(bytes.subarray(0, used));
+          bytes = next;
+        }
+        bytes.set(value, used);
+        used += value.length;
+      }
+    }
+    for (let y = 0; y < h; y += 64)
+      for (let x = 0; x < w; x += 64) {
+        if (pos >= used) await more(pos + 1);
+        const kind = bytes[pos++],
+          tw = Math.min(w - x, 64),
+          th = Math.min(h - y, 64);
+        if (kind === 0) pos += tw * th * 3;
+        else if (kind === 1) pos += 3;
+        else if (kind <= 16)
+          pos +=
+            3 * kind +
+            th * Math.ceil((tw * (kind === 2 ? 1 : kind <= 4 ? 2 : 4)) / 8);
+        else if (kind === 128 || kind >= 130) {
+          pos += 3 * (kind - 128);
+          let left = tw * th;
+          while (left > 0) {
+            if (kind === 128) pos += 3;
+            if (pos >= used) await more(pos + 1);
+            const tag = kind === 128 ? 128 : bytes[pos++];
+            left--;
+            if (tag >= 128) {
+              let n;
+              do {
+                if (pos >= used) await more(pos + 1);
+                n = bytes[pos++];
+                left -= n;
+              } while (n === 255 && left >= 0);
+            }
+          }
+          if (left !== 0) throw Error("Invalid run size");
+        } else throw Error("ZRLE subencoding not supported");
+      }
+    if (pos > used) await more(pos);
+    await writing;
+    if (pos !== used) throw Error("Inconsistent ZRLE length");
+    return bytes.subarray(0, used);
+  };
+}
 // One worker per active session preserves the server's deflate dictionary.
 // Return transferable bitmaps. The noVNC render queue owns paint ordering.
 if (typeof document === "undefined") {
   const decoder = fastZRLE({ _inflator: new Inflate() });
   let canvas, ctx;
-  self.onmessage = ({ data: { id, w, h, buffer } }) => {
+  const decode =
+    typeof DecompressionStream !== "undefined" ? nativeStream() : null;
+  let queue = Promise.resolve();
+  self.onmessage = ({ data }) => {
+    queue = queue.then(() => processRect(data));
+  };
+  async function processRect({ id, w, h, buffer }) {
     try {
       if (w <= 0 || h <= 0 || w * h > 33554432)
         throw Error("Invalid dimensions");
@@ -163,12 +242,34 @@ if (typeof document === "undefined") {
         ctx = canvas.getContext("2d", { alpha: false });
       }
       const payload = new Uint8Array(buffer);
+      const limit = Math.min(
+        128 * 1024 * 1024,
+        4 * w * h + Math.ceil(w / 64) * Math.ceil(h / 64) * 384 + 65536,
+      );
+      let inflated = null;
+      if (decode) {
+        let timeout;
+        try {
+          inflated = await Promise.race([
+            decode(payload, limit, w, h),
+            new Promise((_, reject) => {
+              timeout = setTimeout(
+                () => reject(Error("Incomplete ZRLE block")),
+                6000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
       decoder.decodeRect(
         0,
         0,
         w,
         h,
         {
+          inflated,
           rQwait: () => false,
           rQshift32: () => payload.length,
           rQshiftBytes: () => payload,
@@ -193,6 +294,6 @@ if (typeof document === "undefined") {
     } catch {
       self.postMessage({ id, error: true });
     }
-  };
+  }
   self.postMessage({ ready: true });
 }
