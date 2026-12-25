@@ -1695,3 +1695,45 @@ textarea {
     padding: 5px 7px;
   }
 }
+.inputTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.inputTools select {
+  width: auto;
+  max-width: 122px;
+  text-overflow: ellipsis;
+}
+.inputTools button[aria-pressed="true"] {
+  background: #dc5a24;
+  color: white;
+}
+.inputTools button:first-of-type {
+  font-size: 16px;
+  padding: 3px 10px;
+}
+.tools {
+  gap: 7px;
+}
+.tools button,
+.tools select {
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .tools {
+    gap: 3px;
+  }
+  .inputTools {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .inputTools select {
+    max-width: 95px;
+  }
+  #streamStats {
+    order: 5;
+  }
+}

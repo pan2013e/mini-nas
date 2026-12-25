@@ -1,0 +1,313 @@
+import { chromium } from "playwright-core";
+import fs from "node:fs";
+import zlib from "node:zlib";
+import assert from "node:assert/strict";
+const W = 3072,
+  H = 1728,
+  frames = [];
+const z = zlib.createDeflate({ level: 1 });
+let chunks = [];
+z.on("data", (c) => chunks.push(c));
+for (const [f, w, h] of [
+  [1, W, H],
+  [2, 1087, 529],
+  [3, 391, 135],
+  [4, 673, 561],
+  [5, 1887, 613],
+  [6, 1024, 928],
+]) {
+  const payload = [];
+  function run(n) {
+    let num = n - 1;
+    while (num >= 255) {
+      payload.push(255);
+      num -= 255;
+    }
+    payload.push(num);
+  }
+  for (let y = 0; y < h; y += 64)
+    for (let x = 0; x < w; x += 64) {
+      const tw = Math.min(w - x, 64),
+        th = Math.min(h - y, 64),
+        n = tw * th;
+      const type = [0, 1, 2, 4, 16, 128, 131][(x / 64 + (5 * y) / 64 + f) % 7];
+      payload.push(type);
+      if (type === 0) {
+        for (let i = 0; i < n; i++) payload.push(i % 255, f, 100);
+      }
+      if (type === 1) payload.push(200, f, 10);
+      if ([2, 4, 16].includes(type)) {
+        for (let i = 0; i < type; i++) payload.push(5, i * 15, 200);
+        for (let i = 0; i < Math.ceil((tw * Math.log2(type)) / 8) * th; i++)
+          payload.push(i & 255);
+      }
+      if (type === 128) {
+        for (let i = 0; i < n; i += 13) {
+          payload.push(i % 255, 10, 230);
+          run(Math.min(13, n - i));
+        }
+      }
+      if (type === 131) {
+        payload.push(10, 20, 30, 40, 50, 60, 70, 80, 90);
+        for (let i = 0; i < n;) {
+          if (i % 7 === 0) {
+            payload.push(1);
+            i++;
+          } else {
+            payload.push(130);
+            const k = Math.min(n - i, 27);
+            run(k);
+            i += k;
+          }
+        }
+      }
+    }
+  z.write(Buffer.from(payload));
+  await new Promise((resolve) => z.flush(zlib.constants.Z_SYNC_FLUSH, resolve));
+  const body = Buffer.concat(chunks);
+  chunks = [];
+  const frame = Buffer.alloc(20);
+  frame.writeUInt16BE(1, 2);
+  frame.writeUInt16BE(w, 8);
+  frame.writeUInt16BE(h, 10);
+  frame.writeUInt32BE(16, 12);
+  frame.writeUInt32BE(body.length, 16);
+  frames.push(Buffer.concat([frame, body]));
+}
+z.destroy();
+const browser = await chromium.launch({
+  channel: "chrome",
+  headless: true,
+  args: ["--no-proxy-server", "--disable-background-networking"],
+});
+const url = "https://desktop.test";
+const hashes = [];
+try {
+  for (const mode of ["compat", "auto"]) {
+    const page = await browser.newPage({
+      viewport: { width: 1500, height: 925 },
+    });
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (e) => console.log("error", e.message));
+    page.on("console", (m) => {
+      if (m.type() === "error") console.log("console", m.text().slice(0, 150));
+    });
+    page.on("dialog", (d) => {
+      console.log("dialog", d.message());
+      d.dismiss();
+    });
+    await page.addInitScript((mode) => {
+      Object.defineProperty(navigator, "platform", { get: () => "Win32" });
+      Object.defineProperty(navigator, "userAgentData", {
+        get: () => ({ platform: "Windows" }),
+      });
+      localStorage.setItem("mini-desktop-quality", mode);
+    }, mode);
+    const status = {
+      ui: {
+        desktop: true,
+        refreshSeconds: 4,
+        name: "Demo",
+        timeZone: "UTC",
+        cacheGiB: 32,
+      },
+      host: null,
+      containers: [],
+      smb: false,
+      network: { hosts: [] },
+      up: 1000,
+      disks: [],
+      shortcuts: [],
+      memory: 1000,
+      ram: 2000,
+      plan: { shares: [] },
+      samples: [],
+    };
+    await page.route("**/*", (r) => {
+      const path = new URL(r.request().url()).pathname;
+      if (!r.request().url().startsWith(url)) return r.abort();
+      if (["/login", "/status", "/ticket", "/health"].includes(path))
+        return r.fulfill({
+          json: {
+            "/login": { id: "test" },
+            "/status": status,
+            "/ticket": { t: "demo" },
+            "/health": { ok: true },
+          }[path],
+        });
+      const file =
+        "app/" +
+        (path === "/"
+          ? "index.html"
+          : path.startsWith("/novnc/")
+            ? "node_modules/@novnc" + path
+            : path.slice(1));
+      if (!fs.existsSync(file)) return r.fulfill({ status: 404 });
+      return r.fulfill({
+        body: fs.readFileSync(file),
+        contentType: file.endsWith("js")
+          ? "text/javascript"
+          : file.endsWith("css")
+            ? "text/css"
+            : "text/html; charset=utf-8",
+      });
+    });
+    let pressed = [],
+      wheels = [],
+      times = [];
+    await page.routeWebSocket("wss://desktop.test/vnc/demo", (ws) => {
+      let stage = 0,
+        index = 0,
+        prev = 0;
+      ws.onMessage((chunk) => {
+        if (stage === 0) {
+          stage++;
+          ws.send(Buffer.from([1, 1]));
+          return;
+        }
+        if (stage === 1) {
+          stage++;
+          ws.send(Buffer.alloc(4));
+          return;
+        }
+        if (stage === 2) {
+          stage++;
+          let header = Buffer.alloc(28);
+          header.writeUInt16BE(W);
+          header.writeUInt16BE(H, 2);
+          header.set([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0], 4);
+          header.writeUInt32BE(4, 20);
+          header.write("Test", 24);
+          ws.send(header);
+          return;
+        }
+        const data = Buffer.from(chunk);
+        if (data[0] === 3) {
+          if (prev) times.push(Date.now() - prev);
+          if (index >= frames.length) return;
+          const frame = frames[index++];
+          prev = Date.now();
+          ws.send(frame.subarray(0, 18));
+          ws.send(frame.subarray(18, 45));
+          ws.send(frame.subarray(45));
+        }
+        if (data[0] === 4) pressed.push([data[1], data.readUInt32BE(4)]);
+        if (data[0] === 5)
+          for (let i = 0; i < data.length; i += 6) wheels.push(data[i + 1]);
+      });
+      ws.send(Buffer.from("RFB 003.008\n"));
+    });
+    await page.goto(url);
+    await page.evaluate(() => {
+      // The Playwright WebSocket mock inherits methods from a second prototype.
+      window.WebSocket = new Proxy(WebSocket, {
+        construct(T, args) {
+          const w = new T(...args);
+          for (const k of [
+            "send",
+            "close",
+            "binaryType",
+            "onerror",
+            "onmessage",
+            "onopen",
+            "protocol",
+            "readyState",
+          ]) {
+            if (
+              Object.getOwnPropertyNames(Object.getPrototypeOf(w)).includes(
+                k,
+              ) ||
+              Object.keys(w).includes(k)
+            )
+              continue;
+            const proto = Object.getPrototypeOf(w);
+            Object.defineProperty(w, k, {
+              enumerable: true,
+              configurable: true,
+              get() {
+                return Reflect.get(proto, k, w);
+              },
+              set(v) {
+                const d = Object.getOwnPropertyDescriptor(proto, k);
+                if (d?.set) d.set.call(w, v);
+                else Reflect.set(Object.getPrototypeOf(proto), k, v, w);
+              },
+            });
+          }
+          return w;
+        },
+      });
+    });
+    await page.fill("#secret", "test");
+    await page.click("#gate button");
+    await page.click("#desktop");
+    await page.waitForFunction(() =>
+      document.querySelector("#streamStats").innerText.includes("ZRLE"),
+    );
+    const hash = await page.evaluate(async () => {
+      const c = document.querySelector("#screen canvas");
+      const p = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      return Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", p)),
+      ).join(".");
+    });
+    hashes.push(hash);
+    console.log(mode, "updates", times.length);
+    assert.equal(times.length, 6);
+    if (mode === "auto") {
+      const canvas = page.locator("#screen canvas");
+      await canvas.focus();
+      await canvas.dispatchEvent("wheel", {
+        deltaY: 100,
+        clientX: 100,
+        clientY: 180,
+        deltaMode: 0,
+        buttons: 0,
+      });
+      await page.keyboard.down("Meta");
+      await page.keyboard.press("c");
+      await page.keyboard.up("Meta");
+      await page.keyboard.down("Control");
+      await page.keyboard.press("c");
+      await page.keyboard.up("Control");
+      await page.waitForTimeout(200);
+      console.log("input codes", pressed, "wheel", wheels);
+      assert.deepEqual(wheels, [16, 0, 16, 0, 16, 0, 16, 0]);
+      assert.deepEqual(pressed, [
+        [1, 65515],
+        [1, 99],
+        [0, 99],
+        [0, 65515],
+        [1, 65507],
+        [1, 99],
+        [0, 99],
+        [0, 65507],
+      ]);
+      pressed = [];
+      await page.getByRole("button", { name: "⌘", exact: true }).click();
+      await page.keyboard.press("s");
+      await page.locator(".inputTools select").nth(1).selectOption("Tab");
+      await page.keyboard.down("Meta");
+      await page.locator("#quality").focus();
+      await page.waitForTimeout(200);
+      console.log("toolbar + blur releases", pressed);
+      assert.deepEqual(pressed, [
+        [1, 65515],
+        [1, 115],
+        [0, 115],
+        [0, 65515],
+        [1, 65515],
+        [1, 65289],
+        [0, 65289],
+        [0, 65515],
+        [1, 65515],
+        [0, 65515],
+      ]);
+    }
+    await page.close();
+  }
+  assert.equal(hashes[0], hashes[1]);
+  console.log("full canvas identical");
+} finally {
+  await browser.close();
+}

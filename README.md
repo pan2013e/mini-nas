@@ -97,6 +97,10 @@ broker 挂载 Docker socket，具有高权限。只读挂载本身无法限制 D
 
 浏览器把已到达的 RAW 扫描行合并绘制，用 Blob URL 减少图像转码，并在非连续更新模式下最多提前发出一次增量请求。传输层对较大的重复数据块尝试压缩。遇到兼容性问题时选择「兼容模式」并重新连接，可禁用预取与 WebSocket 压缩。适配器依赖固定版本的 noVNC 内部接口，升级客户端前应回归测试分块、颜色、输入和连续更新。
 
+ZRLE 使用同一条压缩流，按矩形批量解压、分条绘制。兼容模式在重新连接时使用 noVNC 自带的 ZRLE 解码器。工具栏滚轮速度默认为 4×，可在 1× 到 12× 间切换。
+
+在 Windows Chrome 或 Edge 上，Win 默认发送 Command，Ctrl 继续发送 Control。「⌘」按钮可用于下一次按键，「发送组合键」可直接发送 ⌘ Tab、⌘ 空格等。可选的「捕获按键」需要全屏和浏览器授权。Windows 保留的系统操作仍然可能无法拦截。遇到键码不匹配时，可以切换 Win 键对应的 Meta 或 Alt 键码。窗口失去焦点时自动释放修饰键。
+
 ### 存储与共享
 
 ![目录与卷映射示例](docs/folders.png)
@@ -126,5 +130,7 @@ Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，
 ## 验证与依赖
 
 运行 `node --test test/*.test.mjs` 检查操作策略、分组、共享校验和缓存预算。运行 `docker compose --env-file .env.example config -q` 检查示例配置。
+
+可选的浏览器回归测试需要 Chrome 和 playwright-core 1.66.1。安装应用依赖后，在仓库根目录运行 `npm install --no-save --package-lock=false playwright-core@1.66.1` 和 `node scripts/check-desktop.mjs`。脚本只使用合成帧和模拟输入，检查连续 ZRLE 解码、画面一致性、Windows 修饰键及滚轮事件，不使用正式账号或连接真实桌面。
 
 浏览器客户端使用 [noVNC](https://github.com/novnc/noVNC) 和 [ws](https://github.com/websockets/ws)。内联图标来自 [Lucide](https://lucide.dev/) 与 [Simple Icons](https://simpleicons.org/)，许可说明见 HTML 源文件。品牌名称和图标归各自所有者。
