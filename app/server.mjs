@@ -91,10 +91,32 @@ function expire() {
 }
 setInterval(expire, 15000).unref();
 const samples = [];
-let cpu = 0,
-  last = os.cpus();
-setInterval(() => {
+let cpu = null,
+  last = [],
+  sampler;
+// Preserve a live two-minute chart only while dashboards are being viewed.
+let lastViewer = 0;
+function watch() {
+  lastViewer = Date.now();
+  if (!sampler) {
+    last = os.cpus();
+    sampler = setInterval(sample, 2000);
+  }
+}
+function sample() {
+  if (Date.now() - lastViewer > Math.max(ui.refreshSeconds * 1500, 12000)) {
+    clearInterval(sampler);
+    sampler = null;
+    samples.length = 0;
+    last = [];
+    cpu = null;
+    return;
+  }
   const cpus = os.cpus();
+  if (!last.length) {
+    last = cpus;
+    return;
+  }
   let all = 0,
     idle = 0;
   cpus.forEach(({ times }, i) => {
@@ -108,7 +130,7 @@ setInterval(() => {
   last = cpus;
   samples.push([cpu, Math.round((1 - os.freemem() / os.totalmem()) * 100)]);
   if (samples.length > 60) samples.shift();
-}, 2000);
+}
 const probe = (port) =>
   new Promise((resolve) => {
     const c = net.createConnection({
@@ -125,6 +147,7 @@ const probe = (port) =>
       .on("timeout", () => done(false));
   });
 
+let snapshotUntil = 0;
 let pending = null,
   busy = false;
 function broker(path, body = undefined) {
@@ -159,26 +182,38 @@ function broker(path, body = undefined) {
       .end(body ? JSON.stringify(body) : undefined);
   });
 }
-async function status() {
-  const [containers, smb, shortcuts] = await Promise.all([
-    broker("/list").catch(() => null),
-    probe(445),
-    Promise.all(
-      ui.shortcuts.map(async ({ name, icon, port, healthPath }) => {
-        const up = healthPath
-          ? await fetch("http://host.docker.internal:" + port + healthPath, {
-              redirect: "error",
-              signal: AbortSignal.timeout(1800),
-            })
-              .then((r) => {
-                r.body?.cancel().catch(() => {});
-                return r.ok;
+let checkUntil = 0,
+  checks;
+function localChecks() {
+  // Service checks are independent of the faster VM chart.
+  if (!checks || Date.now() >= checkUntil) {
+    checkUntil = Date.now() + 15000;
+    checks = Promise.all([
+      probe(445),
+      Promise.all(
+        ui.shortcuts.map(async ({ name, icon, port, healthPath }) => {
+          const up = healthPath
+            ? await fetch("http://host.docker.internal:" + port + healthPath, {
+                redirect: "error",
+                signal: AbortSignal.timeout(1800),
               })
-              .catch(() => false)
-          : await probe(port);
-        return { name, icon, port, up };
-      }),
-    ),
+                .then((r) => {
+                  r.body?.cancel().catch(() => {});
+                  return r.ok;
+                })
+                .catch(() => false)
+            : await probe(port);
+          return { name, icon, port, up };
+        }),
+      ),
+    ]);
+  }
+  return checks;
+}
+async function status() {
+  const [containers, [smb, shortcuts]] = await Promise.all([
+    broker("/list").catch(() => null),
+    localChecks(),
   ]);
   const disks = [];
   for (const [path, name] of [
@@ -329,6 +364,7 @@ async function handle(req, res) {
       );
       persist(settingsFile, next);
       ui = next;
+      checkUntil = 0;
       pending = null;
       if (!ui.desktop) {
         tickets.clear();
@@ -387,7 +423,14 @@ async function handle(req, res) {
     }
   }
   if (url === "/status") {
-    if (!pending) pending = status().finally(() => (pending = null));
+    watch();
+    if (!pending || lastViewer >= snapshotUntil) {
+      snapshotUntil = Infinity;
+      const request = status().finally(() => {
+        if (pending === request) snapshotUntil = Date.now() + 1500;
+      });
+      pending = request;
+    }
     return send(200, await pending);
   }
   if (ui.desktop && url === "/ticket") {
@@ -410,6 +453,8 @@ async function handle(req, res) {
         error: "操作被拒绝或 Docker 不可用",
       });
     } finally {
+      pending = null;
+      checkUntil = 0;
       busy = false;
     }
   }

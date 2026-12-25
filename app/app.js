@@ -73,8 +73,12 @@ let apps = {},
 let shortcutKey = "";
 function schedule(seconds = 4) {
   clearInterval(timer);
-  timer = setInterval(refresh, seconds * 1000);
+  if (session && !document.hidden) timer = setInterval(refresh, seconds * 1000);
 }
+document.addEventListener("visibilitychange", () => {
+  schedule(settings.refreshSeconds);
+  if (!document.hidden && session) refresh();
+});
 const tools = admin({
   $,
   put,
@@ -341,7 +345,11 @@ function charts(v) {
         b,
         el(
           "strong",
-          i ? gi(v.memory) + " / " + gi(v.ram) + " GiB" : v.cpu + "%",
+          i
+            ? gi(v.memory) + " / " + gi(v.ram) + " GiB"
+            : v.cpu == null
+              ? "采样中"
+              : v.cpu + "%",
         ),
       );
       const canvas = el("canvas", "");
@@ -464,6 +472,7 @@ function shareRows(p, compact) {
 }
 async function refresh() {
   if (
+    document.hidden ||
     busy ||
     loading ||
     !$("usersPage").hidden ||
@@ -475,6 +484,8 @@ async function refresh() {
   loading = true;
   try {
     const v = await api("status");
+    if (settings.refreshSeconds !== v.ui.refreshSeconds)
+      schedule(v.ui.refreshSeconds);
     customize(v);
     $("tailHealth").hidden = !v.health;
     if (v.health) {
@@ -494,7 +505,7 @@ async function refresh() {
         ]);
     }
     current = v.containers || [];
-    machine(v);
+    if (!$("overview").hidden) machine(v);
     put(
       "channel",
       location.hostname.endsWith(".ts.net")
@@ -535,10 +546,12 @@ async function refresh() {
       "budgetMini",
       "缓存预算　" + budget(v.plan) + " / " + settings.cacheGiB + " GiB",
     );
-    charts(v);
-    storage(v);
+    if (!$("overview").hidden) {
+      charts(v);
+      storage(v);
+      shareRows(v.plan, true);
+    }
     services();
-    shareRows(v.plan, true);
   } catch {
     put("stamp", "刷新失败，正在重试");
     put("node", "连接中断");
