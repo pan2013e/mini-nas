@@ -106,7 +106,13 @@ function change(d) {
     create ? !current : !!current,
     create ? "该账号已存在。" : "该账号不存在。",
   );
-  if (create || password) passwordCheck(password);
+  if (create || password) {
+    try {
+      passwordCheck(password);
+    } catch (error) {
+      check(false, error.message);
+    }
+  }
   let user = state.users.find((u) => u.login === login);
   if (!user) {
     check(state.users.length < 256, "已达到账号上限");

@@ -34,12 +34,12 @@ function hash(pass, salt) {
 export function passwordCheck(p) {
   if (
     typeof p !== "string" ||
-    Array.from(p).length < 15 ||
+    Array.from(p).length < 8 ||
     Buffer.byteLength(p) > 128 ||
     /[\x00-\x1f\x7f]/.test(p) ||
     !p.trim()
   )
-    throw Error("密码至少 15 个字符，最多 128 字节，不可包含控制字符。");
+    throw Error("密码至少 8 个字符，最多 128 字节，不可包含控制字符。");
 }
 export async function credential(pass) {
   passwordCheck(pass);

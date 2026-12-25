@@ -45,7 +45,7 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
         : u
           ? "账号名固定。密码留空则沿用原密码。"
           : "账号以小写字母开头，可含数字、短横线和下划线。") +
-        "新密码至少 15 个字符。",
+        "新密码至少 8 个字符。",
     );
     put("identityError", "");
     $("identity").showModal();

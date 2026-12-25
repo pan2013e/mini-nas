@@ -12,12 +12,16 @@ const base = JSON.parse(
   fs.readFileSync(new URL("../console.example.json", import.meta.url)),
 );
 test("Password check and salted scrypt verification", async () => {
-  const pass = "For test purposes only";
+  const pass = "01234567";
   const record = await credential(pass);
   assert.equal(JSON.stringify(record).includes(pass), false);
   assert.ok(await match(pass, record));
   assert.equal(await match("different", record), false);
-  assert.throws(() => passwordCheck("short"));
+  assert.throws(() => passwordCheck("0123456"), /至少 8 个字符/);
+  assert.doesNotThrow(() => passwordCheck("abcdefgh"));
+  assert.doesNotThrow(() => passwordCheck("a12345678"));
+  assert.throws(() => passwordCheck("        "));
+  assert.throws(() => passwordCheck("x".repeat(129)));
   assert.throws(() => passwordCheck("Contains a newline\n"));
 });
 test("Web preferences cannot change Docker ceilings or exceed storage budget", () => {
