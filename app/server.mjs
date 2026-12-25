@@ -2,6 +2,7 @@ import { readConfig, mayRequest } from "./policy.mjs";
 import fs from "node:fs";
 import { load, update } from "./shares.mjs";
 import net from "node:net";
+import { Writable } from "node:stream";
 import os from "node:os";
 import http from "node:http";
 import {
@@ -69,6 +70,30 @@ const wss = new WebSocketServer({
   maxPayload: 2 ** 21,
   perMessageDeflate: false,
 });
+const compactWss = new WebSocketServer({
+  noServer: true,
+  maxPayload: 2 ** 21,
+  perMessageDeflate: {
+    serverNoContextTakeover: true,
+    clientNoContextTakeover: true,
+    threshold: 8192,
+    zlibDeflateOptions: { level: 1 },
+    concurrencyLimit: 4,
+  },
+});
+function* viewers() {
+  yield* wss.clients;
+  yield* compactWss.clients;
+}
+// Only try compressing large, repetitive blocks. Skip small input, handshakes
+// and already-dense image payloads. No screen or credential logging.
+function repetitive(chunk) {
+  if (chunk.length < 8192) return false;
+  let repeats = 0;
+  for (let i = 4; i < chunk.length; i += 127)
+    if (chunk[i] === chunk[i - 4]) repeats++;
+  return repeats * 127 > chunk.length / 5;
+}
 function site(req) {
   const host = req.headers.host?.toLowerCase();
   if (!hosts.includes(host)) return false;
@@ -87,7 +112,7 @@ function expire() {
   const t = Date.now();
   for (const map of [sessions, tickets, limits])
     for (const [k, v] of map) if (v.until < t) map.delete(k);
-  for (const ws of wss.clients) if (!sessions.has(ws.session)) ws.terminate();
+  for (const ws of viewers()) if (!sessions.has(ws.session)) ws.terminate();
 }
 setInterval(expire, 15000).unref();
 const samples = [];
@@ -368,7 +393,7 @@ async function handle(req, res) {
       pending = null;
       if (!ui.desktop) {
         tickets.clear();
-        for (const ws of wss.clients) ws.terminate();
+        for (const ws of viewers()) ws.terminate();
       }
       return send(200, preferences());
     } catch (e) {
@@ -396,11 +421,20 @@ async function handle(req, res) {
         return send(
           200,
           await broker("/preview", {
-            shares: load().shares,
+            shares: load().shares.filter((r) => (r.kind ?? "smb") === "smb"),
             limit: ui.cacheGiB,
           }),
         );
-      const { users } = await broker("/list", {});
+      const { users } =
+        data.kind === "smb" && !data.remove
+          ? await broker("/list", {})
+          : { users: [] };
+      const available =
+        data.kind === "appdata" && data.volumes?.length && !data.remove
+          ? (await broker("/list")).flatMap((c) =>
+              c.volumes.filter((m) => !m.ipc).map((m) => m.name),
+            )
+          : [];
       if (!active(id, req)) return send(401, {});
       pending = null;
       return send(
@@ -409,6 +443,7 @@ async function handle(req, res) {
           data,
           ui.cacheGiB,
           users.map((u) => u.login),
+          available,
         ),
       );
     } catch (e) {
@@ -435,7 +470,11 @@ async function handle(req, res) {
   }
   if (ui.desktop && url === "/ticket") {
     const t = token();
-    tickets.set(t, { id, until: Date.now() + 20000 });
+    tickets.set(t, {
+      id,
+      compact: data.compact === true,
+      until: Date.now() + 20000,
+    });
     return send(200, { t });
   }
   if (
@@ -477,11 +516,12 @@ function attach(s) {
       !ticket ||
       ticket.until < Date.now() ||
       !active(ticket.id, req) ||
-      wss.clients.size >= 4
+      wss.clients.size + compactWss.clients.size >= 4
     )
       return socket.destroy();
     tickets.delete(req.url.slice(5));
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    const server = ticket.compact ? compactWss : wss;
+    server.handleUpgrade(req, socket, head, (ws) => {
       ws.session = ticket.id;
       const rfb = net.connect(5900, "host.docker.internal"),
         pipe = createWebSocketStream(ws);
@@ -494,7 +534,20 @@ function attach(s) {
       rfb.on("error", close).on("close", close);
       pipe.on("error", close).on("close", close);
       ws.on("close", close);
-      pipe.pipe(rfb).pipe(pipe);
+      // The socket remains a byte stream. Never discard RFB rectangles.
+      // Apply backpressure before more than a few chunks accumulate.
+      const output = new Writable({
+        highWaterMark: 128 * 1024,
+        write(chunk, enc, done) {
+          ws.send(
+            chunk,
+            { binary: true, compress: ticket.compact && repetitive(chunk) },
+            done,
+          );
+        },
+      });
+      output.on("error", close);
+      pipe.pipe(rfb).pipe(output);
     });
   });
   return s;

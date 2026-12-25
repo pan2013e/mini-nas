@@ -417,29 +417,149 @@ function storage(v) {
 function budget(p) {
   return p.shares.reduce((a, r) => a + r.size, 0);
 }
+const useName = (r) =>
+  ({ appdata: "Docker 专用", private: "内部目录", smb: "SMB 共享" })[
+    r.kind ?? "smb"
+  ];
+const targetName = (r) =>
+  r.mode === "direct"
+    ? "硬盘 / 阵列"
+    : r.mode === "ssd"
+      ? "仅缓存"
+      : "缓存 → 硬盘";
+function volumeMap(p) {
+  const list = new Map();
+  for (const c of current) {
+    for (const m of c.volumes || []) {
+      if (m.ipc) continue;
+      if (!list.has(m.name)) list.set(m.name, { name: m.name, uses: [] });
+      list.get(m.name).uses.push(c.name + " → " + m.target);
+    }
+  }
+  for (const r of p.shares) {
+    for (const v of r.volumes || []) {
+      if (!list.has(v)) list.set(v, { name: v, uses: [] });
+      list.get(v).folder = r;
+    }
+  }
+  return Array.from(list.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+function inventory() {
+  const volumes = volumeMap(plan);
+  put(
+    "volumeCount",
+    volumes.filter((v) => v.folder).length + " / " + volumes.length + " 已规划",
+  );
+  $("volumeRows").replaceChildren(
+    ...volumes.map((v) => {
+      const line = el("div", "", "volumeLine"),
+        left = el("div", "");
+      left.append(
+        el("b", v.name),
+        el("small", v.uses.join(" · ") || "当前未挂载"),
+      );
+      const dest = el(
+        "span",
+        v.folder
+          ? targetName(v.folder) + " · " + v.folder.name + "/" + v.name
+          : "未规划",
+      );
+      line.append(left, dest);
+      return line;
+    }),
+  );
+  if (!volumes.length) put("volumeRows", "当前未检测到具名数据卷。");
+}
+function mapping(row) {
+  const selected = row.volumes || [];
+  $("volumeChoices").replaceChildren(
+    ...volumeMap(plan).map((v) => {
+      const field = el("label", ""),
+        check = el("input", ""),
+        desc = el("span", v.name);
+      check.type = "checkbox";
+      check.value = v.name;
+      check.checked = selected.includes(v.name);
+      check.disabled = !!v.folder && !check.checked;
+      desc.append(
+        el(
+          "small",
+          check.disabled
+            ? "已分配到 " + v.folder.name
+            : v.uses.join(" · ") || "当前未挂载",
+        ),
+      );
+      field.append(check, desc);
+      return field;
+    }),
+  );
+}
+let memberRequest = 0;
+function selectKind(row = {}) {
+  const kind = $("kind").value,
+    smb = kind === "smb",
+    docker = kind === "appdata";
+  const version = ++memberRequest;
+  $("accessMembers").hidden = !smb;
+  $("mapping").hidden = !docker;
+  $("mode").querySelector("[value=stage]").disabled = docker;
+  if (docker && $("mode").value === "stage") $("mode").value = "ssd";
+  $("mode").onchange();
+  put(
+    "kindHint",
+    smb
+      ? "仅授权的 Samba 用户可访问。"
+      : docker
+        ? "永不导出到 SMB，运行中的卷不能定时搬移。"
+        : "不会生成 Samba 共享项，无需分配用户。",
+  );
+  put("alert", "");
+  $("edit").querySelector(".primary").disabled = smb;
+  if (smb) tools.members(row, () => version === memberRequest);
+  else $("rw").value = $("ro").value = "";
+}
+$("kind").onchange = () => selectKind();
+
 function shareRows(p, compact) {
   const area = $(compact ? "simpleShares" : "policies");
   area.replaceChildren(
     ...p.shares.slice(0, compact ? 4 : 80).map((r, i) => {
       const row = el("button", "", "shareRow"),
         title = el("b", r.name);
-      title.prepend(icon("folder"));
+      title.prepend(
+        icon(
+          r.kind === "appdata"
+            ? "docker"
+            : r.kind === "private"
+              ? "lock"
+              : "folder",
+        ),
+      );
       row.append(
         title,
         el(
           "span",
-          r.mode === "direct"
-            ? "直写外置盘"
-            : r.size +
-                " GiB · " +
-                (r.mode === "ssd" ? "常驻 SSD" : "每日 " + r.hour + ":00 转存"),
+          targetName(r) +
+            (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
+            (r.mode === "stage"
+              ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
+              : ""),
         ),
       );
       if (!compact)
         row.append(
           el(
             "small",
-            "读写  " + (r.rw || "无") + "　 ·　只读  " + (r.ro || "无"),
+            useName(r) +
+              "　·　" +
+              (r.kind === "private"
+                ? "不共享"
+                : r.kind === "appdata"
+                  ? "不共享 · " + r.volumes.length + " 个卷"
+                  : "读写  " +
+                    (r.rw || "无") +
+                    "　 ·　只读  " +
+                    (r.ro || "无")),
           ),
         );
       row.append(icon("chevron-right"));
@@ -456,7 +576,7 @@ function shareRows(p, compact) {
   );
   if (!p.shares.length) {
     const empty = el("div", "", "empty"),
-      btn = el("button", "新建策略");
+      btn = el("button", "新建目录");
     btn.prepend(icon("plus"));
     btn.onclick = () => {
       if (compact) {
@@ -466,7 +586,7 @@ function shareRows(p, compact) {
       }
       edit(-1);
     };
-    empty.append(icon("folder-plus"), el("span", "还没有共享文件夹"), btn);
+    empty.append(icon("folder-plus"), el("span", "还没有存储目录"), btn);
     area.append(empty);
   }
 }
@@ -613,11 +733,20 @@ function draw() {
   put("budget", "缓存预算已分配 " + total + " / " + settings.cacheGiB + " GiB");
   $("allocated").value = total;
   shareRows(plan, false);
+  inventory();
 }
 $("new").onclick = () => edit(-1);
 for (let n = 0; n < 24; n++)
   $("hour").add(new Option(String(n).padStart(2, "0") + ":00", n));
 $("mode").onchange = () => {
+  put(
+    "modeHint",
+    {
+      direct: "直接放在硬盘或阵列上，不占缓存。",
+      ssd: "只保留在 SSD，满时不自动溢出。请另做备份。",
+      stage: "仅规划定时转存。转存程序尚未启用。",
+    }[$("mode").value],
+  );
   $("cap").hidden = $("mode").value === "direct";
   $("schedule").hidden = $("mode").value !== "stage";
 };
@@ -631,10 +760,15 @@ function edit(i) {
   $("mode").value = r.mode || "direct";
   $("mode").onchange();
   $("del").hidden = i < 0;
-  put("heading", i < 0 ? "新建共享策略" : "编辑共享策略");
+  put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
   put("alert", "");
   $("editor").showModal();
-  tools.members(r);
+  $("kind").value = i < 0 ? "private" : (r.kind ?? "smb");
+  $("kind").disabled = i >= 0 && r.kind === "appdata";
+  $("kind").querySelector("[value=smb]").disabled =
+    i >= 0 && ["private", "appdata"].includes(r.kind);
+  mapping(r);
+  selectKind(r);
 }
 $("cancel").onclick = () => $("editor").close();
 $("del").onclick = () => {
@@ -645,10 +779,19 @@ $("edit").onsubmit = (e) => {
   save(false);
 };
 async function save(remove) {
-  const data = { revision: plan.revision, index, remove };
+  const kind = $("kind").value;
+  const volumes =
+    kind === "appdata"
+      ? Array.from(
+          $("volumeChoices").querySelectorAll("input:checked"),
+          (e) => e.value,
+        )
+      : [];
+  const data = { revision: plan.revision, index, remove, kind, volumes };
   for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
     data[id] = $(id).value;
   try {
+    if (kind !== "smb") data.rw = data.ro = "";
     plan = await api("save", data);
     $("editor").close();
     draw();
@@ -661,7 +804,7 @@ $("preview").onclick = async () => {
     const result = await api("preview");
     put(
       "config",
-      "# testparm 校验通过 · 未启用" +
+      "# testparm 校验通过 · 未启用 · 已排除所有内部和 Docker 目录" +
         (result.omitted.length
           ? "\n# 无启用账号，已排除 " + result.omitted.join("、")
           : "") +
@@ -673,7 +816,10 @@ $("preview").onclick = async () => {
   }
   $("config").hidden = false;
 };
+let stopMonitor = null;
 function closeViewer() {
+  stopMonitor?.();
+  stopMonitor = null;
   const old = rfb;
   rfb = null;
   old?.disconnect();
@@ -690,18 +836,18 @@ $("desktop").onclick = async () => {
   $("viewer").hidden = false;
   put("state", "连接中…");
   try {
-    const { default: RFB } = await import("/novnc/core/rfb.js");
-    const { t } = await api("ticket");
+    const { Desktop, monitor } = await import("/desktop.mjs");
+    const saved = localStorage.getItem("mini-desktop-quality");
+    if (["auto", "9", "6", "3", "compat"].includes(saved))
+      $("quality").value = saved;
+    const { t } = await api("ticket", {
+      compact: $("quality").value !== "compat",
+    });
     if ($("viewer").hidden) return;
-    const r = (rfb = new RFB(
-      $("screen"),
-      "wss://" + location.host + "/vnc/" + t,
-      { shared: true },
-    ));
-    r.scaleViewport = true;
+    const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
+    const r = (rfb = new Desktop($("screen"), socket));
     put("scale", "原始尺寸");
-    r.resizeSession = false;
-    $("quality").onchange();
+    r.tune($("quality").value);
     r.addEventListener("credentialsrequired", (e) => {
       const user = e.detail.types.includes("username");
       $("userLabel").hidden = !user;
@@ -711,6 +857,7 @@ $("desktop").onclick = async () => {
     });
     r.addEventListener("connect", () => {
       put("state", "已连接");
+      stopMonitor = monitor(r, $("streamStats"));
       r.focus();
     });
     r.addEventListener("disconnect", () => {
@@ -735,8 +882,8 @@ $("credentials").onsubmit = (e) => {
 };
 $("quality").onchange = () => {
   if (rfb) {
-    rfb.qualityLevel = +$("quality").value;
-    rfb.compressionLevel = rfb.qualityLevel === 9 ? 1 : 3;
+    rfb.tune($("quality").value);
+    localStorage.setItem("mini-desktop-quality", $("quality").value);
     rfb.focus();
   }
 };

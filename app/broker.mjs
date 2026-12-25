@@ -46,6 +46,13 @@ http
             project: c.Labels["com.docker.compose.project"] || "—",
             state: c.State,
             status: c.Status,
+            volumes: (c.Mounts || [])
+              .filter((m) => m.Type === "volume" && m.Name)
+              .map((m) => ({
+                name: m.Name,
+                target: m.Destination,
+                ipc: /^\/(ipc(-api)?|users)$/.test(m.Destination),
+              })),
             manage: canManage(policy, c),
           };
         },

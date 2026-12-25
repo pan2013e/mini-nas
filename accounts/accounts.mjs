@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import { persist, passwordCheck } from "./state.mjs";
-import { render } from "./shares.mjs";
+import { render, folderType } from "./shares.mjs";
 const home = "/var/lib/samba",
   file = home + "/identities.json",
   socket = "/ipc/accounts.sock";
@@ -143,14 +143,16 @@ function change(d) {
 }
 function preview({ shares, limit }) {
   const users = list();
-  const rows = shares.map((r) => {
-    const active = (names) =>
-      names
-        .split(/[,，\s]+/)
-        .filter((n) => users.some((u) => u.enabled && u.login === n))
-        .join(", ");
-    return { ...r, rw: active(r.rw), ro: active(r.ro) };
-  });
+  const rows = shares
+    .filter((r) => folderType(r) === "smb")
+    .map((r) => {
+      const active = (names) =>
+        names
+          .split(/[,，\s]+/)
+          .filter((n) => users.some((u) => u.enabled && u.login === n))
+          .join(", ");
+      return { ...r, rw: active(r.rw), ro: active(r.ro) };
+    });
   const omitted = rows.filter((r) => !r.ro && !r.rw).map((r) => r.name);
   const text = render(
     rows.filter((r) => r.ro || r.rw),

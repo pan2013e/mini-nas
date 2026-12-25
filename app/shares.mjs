@@ -25,7 +25,10 @@ function users(raw) {
   );
   return [...new Set(list)];
 }
+// Before folder types were introduced every saved row was an SMB draft.
+export const folderType = (row) => (row.kind === undefined ? "smb" : row.kind);
 export function validate(rows, limit = 32) {
+  const volumeNames = new Set();
   const names = new Set([
     "global",
     "homes",
@@ -51,12 +54,36 @@ export function validate(rows, limit = 32) {
       "名称重复、过长或保留。请用中英文、数字、空格、下划线和短横线。",
     );
     names.add(name.toLowerCase());
-    const rw = users(r.rw),
-      ro = users(r.ro);
+    const kind = folderType(r);
+    check(["private", "appdata", "smb"].includes(kind), "请指定目录用途。");
+    const volumes = r.volumes === undefined ? [] : r.volumes;
     check(
-      (rw.length || ro.length) && !rw.some((x) => ro.includes(x)),
-      "至少填写一个账号，同一账号不能同时属于两个权限组。",
+      Array.isArray(volumes) &&
+        volumes.length <= 80 &&
+        (kind === "appdata" || !volumes.length),
+      "仅 Docker 专用目录可规划卷。",
     );
+    for (const vol of volumes) {
+      check(
+        typeof vol === "string" &&
+          /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(vol),
+        "无效的 Docker 卷名。",
+      );
+      check(!volumeNames.has(vol.toLowerCase()), "同一卷不能分配给多个目录。");
+      volumeNames.add(vol.toLowerCase());
+    }
+    check(
+      kind !== "appdata" || mode !== "stage",
+      "Docker 运行目录不能定时搬移。",
+    );
+    const rw = users(r.rw ?? ""),
+      ro = users(r.ro ?? "");
+    if (kind === "smb")
+      check(
+        (rw.length || ro.length) && !rw.some((x) => ro.includes(x)),
+        "SMB 共享至少需要一个账号，同一账号不能同时读写和只读。",
+      );
+    else check(!rw.length && !ro.length, "内部目录禁止分配 SMB 权限。");
     check(["direct", "ssd", "stage"].includes(mode), "缓存模式无效");
     const size = mode === "direct" ? 0 : Number(r.size);
     check(
@@ -69,24 +96,62 @@ export function validate(rows, limit = 32) {
     check(sum <= limit, `合计缓存预算超过 ${limit} GiB`);
     const hour = mode === "stage" ? Number(r.hour) : null;
     check(
-      mode !== "stage" || (Number.isInteger(hour) && hour >= 0 && hour <= 23),
+      mode !== "stage" ||
+        (r.hour !== null &&
+          r.hour !== "" &&
+          Number.isInteger(hour) &&
+          hour >= 0 &&
+          hour <= 23),
       "转存时间无效",
     );
-    return { name, rw: rw.join(", "), ro: ro.join(", "), mode, size, hour };
+    return {
+      name,
+      kind,
+      volumes,
+      rw: rw.join(", "),
+      ro: ro.join(", "),
+      mode,
+      size,
+      hour,
+    };
   });
 }
-export function update(data, limit = 32, members = []) {
+export function update(data, limit = 32, members = [], available = []) {
   const obj = load(),
     rows = obj.shares;
   check(obj.revision === data.revision, "策略已在其他页面更新，请刷新页面");
   const i = data.index;
   check(Number.isInteger(i) && i >= -1 && i < rows.length, "编号无效");
+  if (data.remove !== true) {
+    check(data.kind !== undefined, "页面版本过旧，请刷新后再试。");
+    if (i >= 0 && folderType(rows[i]) === "appdata")
+      check(
+        data.kind === "appdata",
+        "Docker 专用目录不可转成共享。请另建目录。",
+      );
+    if (i >= 0 && folderType(rows[i]) !== "smb")
+      check(data.kind !== "smb", "内部目录不能直接改为 SMB 共享。");
+    if (data.kind === "appdata") {
+      check(
+        Array.isArray(data.volumes) &&
+          data.volumes.every(
+            (v) => available.includes(v) || rows[i]?.volumes?.includes(v),
+          ),
+        "卷不存在或属于进程通信。",
+      );
+    }
+  }
   if (data.remove === true) {
     check(i >= 0, "请选择已有策略");
     rows.splice(i, 1);
   } else rows[i === -1 ? rows.length : i] = data;
   const next = { revision: obj.revision + 1, shares: validate(rows, limit) };
   for (const row of next.shares) {
+    if (
+      data.remove === true ||
+      row !== next.shares[i < 0 ? next.shares.length - 1 : i]
+    )
+      continue;
     for (const user of users(row.rw + " " + row.ro))
       check(members.includes(user), "请先创建 SMB 账号，再为它分配共享权限。");
   }
@@ -98,6 +163,7 @@ export function render(rows, limit = 32) {
   return (
     "[global]\n  server role = standalone server\n  server min protocol = SMB3_00\n  server signing = mandatory\n  map to guest = Never\n  invalid users = root\n  restrict anonymous = 2\n  load printers = no\n  usershare allow guests = no\n" +
     validate(rows, limit)
+      .filter((r) => r.kind === "smb")
       .map((r) => {
         const ids = [r.rw, r.ro].filter(Boolean).join(", ");
         return (

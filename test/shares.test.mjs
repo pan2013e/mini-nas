@@ -36,3 +36,26 @@ assert.match(render(rows), /invalid users = root/);
 for (const name of ["ROOT", "root", "Root"])
   for (const field of ["rw", "ro"])
     assert.throws(() => validate([{ ...rows[0], [field]: name }]));
+const disk = { name: "archive", kind: "private", mode: "direct" };
+const local = {
+  name: "appdata",
+  kind: "appdata",
+  mode: "ssd",
+  size: 7,
+  volumes: ["worker_data"],
+};
+const mix = [disk, local, rows[0]];
+assert.equal(validate(mix)[1].hour, null);
+assert.equal(validate(mix)[0].size, 0);
+assert.doesNotMatch(render(mix), /appdata|archive|worker_data/);
+assert.match(render(mix), /\[家人\]/);
+for (const patch of [
+  { rw: "alice" },
+  { mode: "stage", hour: 2 },
+  { kind: "smb", rw: "alice" },
+  { volumes: ["../foo"] },
+  { kind: "typo" },
+])
+  assert.throws(() => validate([{ ...local, ...patch }]));
+assert.throws(() => validate([local, { ...local, name: "other" }]));
+assert.throws(() => validate(mix, 26));

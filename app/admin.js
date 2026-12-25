@@ -135,12 +135,13 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
       message("accountNote", e.message, true);
     }
   };
-  async function members(r) {
+  async function members(r, valid) {
     const dest = $("members");
     dest.replaceChildren();
     $("edit").querySelector(".primary").disabled = true;
     try {
       users = (await api("users")).users;
+      if (!valid()) return;
       const set = () => {
         for (const k of ["rw", "ro"])
           $(k).value = Array.from(dest.querySelectorAll("select"))
@@ -174,7 +175,7 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
       set();
       $("edit").querySelector(".primary").disabled = !users.length;
     } catch (e) {
-      put("alert", e.message);
+      if (valid()) put("alert", e.message);
     }
   }
   const choices = Array.from(
