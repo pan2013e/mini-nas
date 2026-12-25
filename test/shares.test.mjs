@@ -32,3 +32,7 @@ for (let extra of [
 console.log("Policy checks passed");
 assert.throws(() => validate(rows, 16));
 assert.equal(validate(rows, 64).length, 3);
+assert.match(render(rows), /invalid users = root/);
+for (const name of ["ROOT", "root", "Root"])
+  for (const field of ["rw", "ro"])
+    assert.throws(() => validate([{ ...rows[0], [field]: name }]));

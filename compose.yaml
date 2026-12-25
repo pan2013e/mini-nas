@@ -16,14 +16,61 @@ services:
   broker:
     <<: *base
     network_mode: none
-    command: ["node", "broker.mjs"]
+    command: ["sh", "-ec", "chmod 770 /ipc-api && exec node broker.mjs"]
     volumes:
       - ./local:/settings:ro
       - ./app/policy.mjs:/app/policy.mjs:ro
       - ./app/broker.mjs:/app/broker.mjs:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ipc:/ipc
+      - api-ipc:/ipc-api
+  accounts:
+    <<: *base
+    image: mini-console-accounts:local
+    build: ./accounts
+    network_mode: none
+    working_dir: /service
+    read_only: false
+    command: ["node", "/service/accounts.mjs"]
+    volumes:
+      - ./accounts/accounts.mjs:/service/accounts.mjs:ro
+      - ./app/shares.mjs:/service/shares.mjs:ro
+      - ./app/state.mjs:/service/state.mjs:ro
+      - ./app/policy.mjs:/service/policy.mjs:ro
+      - samba:/var/lib/samba
+      - users-ipc:/ipc
   web:
+    <<: *base
+    image: nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
+    working_dir: /tmp
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    user: "${MAC_UID:?set MAC_UID}:0"
+    depends_on: [api]
+    tmpfs: [/tmp]
+    ports:
+      - "${LAN_IP}:10443:10443"
+      - "127.0.0.1:19091:10443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./app/index.html:/public/index.html:ro
+      - ./app/style.css:/public/style.css:ro
+      - ./app/app.js:/public/app.js:ro
+      - ./app/admin.js:/public/admin.js:ro
+      - ./app/projects.mjs:/public/projects.mjs:ro
+      - ./app/node_modules/@novnc/novnc:/public/novnc:ro
+      - ./secrets/lan.crt:/certs/lan.crt:ro
+      - ./secrets/lan.key:/certs/lan.key:ro
+      - api-ipc:/ipc:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:10443/health",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+  api:
     <<: *base
     user: "${MAC_UID:?set MAC_UID}:0"
     environment:
@@ -31,15 +78,19 @@ services:
       LAN_IP: "${LAN_IP:?set LAN_IP}"
       TAIL_IP: "${TAIL_IP:-}"
       CACHE_STATS_ENABLED: "${CACHE_STATS:-./stats}"
-    depends_on: [broker]
-    command: ["node", "server.mjs"]
-    ports:
-      - "${LAN_IP}:10443:10443"
-      - "127.0.0.1:19091:10443"
+    depends_on: [broker, accounts]
+    mem_limit: 384m
+    command:
+      [
+        "sh",
+        "-ec",
+        "until test -w /ipc-api; do sleep 1; done; exec node server.mjs",
+      ]
     volumes:
       - ./app:/app:ro
       - ./local:/settings:ro
-      - ./secrets:/secrets:ro
+      - api-ipc:/ipc-api
+      - users-ipc:/users:ro
       - ./data:/data
       - ./stats:/stats/host:ro
       - type: bind
@@ -49,16 +100,9 @@ services:
         bind:
           create_host_path: false
       - ipc:/ipc:ro
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "require('https').get('https://127.0.0.1:10443/',{rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
-        ]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
+
 volumes:
   ipc:
+  users-ipc:
+  samba:
+  api-ipc:

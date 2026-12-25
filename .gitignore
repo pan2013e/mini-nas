@@ -14,3 +14,5 @@ node_modules/
 __pycache__/
 *.log
 *.bak
+/compose.override.yaml
+/compose.override.yml

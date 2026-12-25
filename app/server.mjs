@@ -1,41 +1,59 @@
 import { readConfig, mayRequest } from "./policy.mjs";
 import fs from "node:fs";
-import { load, update, render } from "./shares.mjs";
+import { load, update } from "./shares.mjs";
 import net from "node:net";
 import os from "node:os";
 import http from "node:http";
-import https from "node:https";
+import {
+  defaults,
+  options,
+  persist,
+  credential,
+  passwordCheck,
+  match,
+} from "./state.mjs";
 import crypto from "node:crypto";
 
 import { WebSocketServer, createWebSocketStream } from "ws";
 const settings = readConfig();
-const { name, desktop, cacheGiB, cacheName, timeZone, icons } = settings;
-const ui = {
-  name,
-  desktop,
-  cacheGiB,
-  cacheName,
-  timeZone,
-  icons,
+const userFile = "/data/root.json",
+  settingsFile = "/data/settings.json";
+const readJson = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
+let root = readJson(userFile);
+let ui = fs.existsSync(settingsFile)
+  ? options(settings, {
+      ...readJson(settingsFile),
+      desktop: settings.desktop && readJson(settingsFile).desktop,
+    })
+  : defaults(settings);
+const publicSettings = () => ({
+  ...ui,
   cacheMounted: process.env.CACHE_STATS_ENABLED !== "./stats",
-};
-process.chdir(import.meta.dirname);
-const read = (f) => fs.readFileSync(f),
-  key = read("/secrets/access.txt").toString().trim();
+});
+let checking = false;
 const hosts = (process.env.CONSOLE_HOSTS || "")
   .split(",")
   .map((h) => h.trim().toLowerCase())
   .filter(Boolean);
-if (
-  !hosts.length ||
-  hosts.some((h) => !/^([a-z0-9.-]+)(:\d{1,5})?$/.test(h)) ||
-  key.length < 24
-)
+if (!hosts.length || hosts.some((h) => !/^([a-z0-9.-]+)(:\d{1,5})?$/.test(h)))
   throw Error("Invalid console configuration");
 const network = { hosts, lan: process.env.LAN_IP, tail: process.env.TAIL_IP };
+function health() {
+  try {
+    const h = readJson("/snapshots/health.json");
+    const at = Date.parse(h.generated_at);
+    return {
+      at,
+      status: Date.now() - at > 120000 ? "stale" : h.status,
+      issues: h.issues.filter((i) => typeof i === "string").slice(0, 30),
+    };
+  } catch {
+    return null;
+  }
+}
 function hostMetrics() {
   try {
-    const data = JSON.parse(read("/stats/host/host.json"));
+    const data = readJson("/stats/host/host.json");
     const age = Date.now() / 1000 - data.at;
     return age >= -5 && age <= 95 ? data : null;
   } catch {
@@ -58,7 +76,12 @@ function site(req) {
 }
 function active(id, req) {
   const s = sessions.get(id);
-  return s && s.host === req.headers.host && s.until > Date.now();
+  return (
+    s &&
+    s.user === "root" &&
+    s.host === req.headers.host &&
+    s.until > Date.now()
+  );
 }
 function expire() {
   const t = Date.now();
@@ -104,17 +127,25 @@ const probe = (port) =>
 
 let pending = null,
   busy = false;
-function broker(path) {
+function broker(path, body = undefined) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { socketPath: "/ipc/broker.sock", path, method: "POST", timeout: 36000 },
+      {
+        socketPath: body ? "/users/accounts.sock" : "/ipc/broker.sock",
+        path,
+        method: "POST",
+        timeout: 36000,
+      },
       (res) => {
         let body = "";
         res.on("data", (chunk) => (body += chunk));
         res.on("end", () => {
           try {
             if (res.statusCode !== 200)
-              throw Object.assign(Error("broker"), { code: res.statusCode });
+              throw Object.assign(
+                Error(body ? JSON.parse(body).error : "服务请求失败"),
+                { code: res.statusCode },
+              );
             resolve(JSON.parse(body));
           } catch (e) {
             reject(e);
@@ -125,7 +156,7 @@ function broker(path) {
     req
       .on("timeout", () => req.destroy())
       .on("error", reject)
-      .end();
+      .end(body ? JSON.stringify(body) : undefined);
   });
 }
 async function status() {
@@ -133,7 +164,7 @@ async function status() {
     broker("/list").catch(() => null),
     probe(445),
     Promise.all(
-      settings.shortcuts.map(async ({ name, icon, port, healthPath }) => {
+      ui.shortcuts.map(async ({ name, icon, port, healthPath }) => {
         const up = healthPath
           ? await fetch("http://host.docker.internal:" + port + healthPath, {
               redirect: "error",
@@ -152,14 +183,14 @@ async function status() {
   const disks = [];
   for (const [path, name] of [
     ["/stats/host", "内置 SSD"],
-    ["/stats/cache", cacheName],
+    ["/stats/cache", ui.cacheName],
   ]) {
     try {
       const m = fs.statfsSync(path);
       if (
         path.endsWith("cache") &&
         (process.env.CACHE_STATS_ENABLED === "./stats" ||
-          m.blocks * m.bsize !== cacheGiB * 1073741824)
+          m.blocks * m.bsize !== settings.cacheGiB * 1073741824)
       )
         continue;
       disks.push({ name, total: m.blocks * m.bsize, free: m.bavail * m.bsize });
@@ -169,6 +200,7 @@ async function status() {
     samples,
     network,
     host: hostMetrics(),
+    health: health(),
     plan: load(),
     cpu,
     memory: os.totalmem() - os.freemem(),
@@ -176,49 +208,38 @@ async function status() {
     up: os.uptime(),
     disks,
     smb,
-    ui,
+    ui: publicSettings(),
     shortcuts,
-    containers,
+    containers:
+      containers?.map((c) => ({
+        ...c,
+        manage: c.manage && !ui.locked.includes(c.name),
+      })) ?? null,
   };
 }
-const assets = {
-  "/projects.mjs": "projects.mjs",
-  "/": "index.html",
-  "/app.js": "app.js",
-  "/style.css": "style.css",
-};
+function preferences() {
+  return {
+    uid: process.getuid(),
+    cachePath: process.env.CACHE_STATS_ENABLED,
+    health: health(),
+    ui: publicSettings(),
+    cap: settings.cacheGiB,
+    desktopAllowed: settings.desktop,
+    network,
+    initial: root.initial,
+    protectedProjects: settings.protectedProjects,
+  };
+}
+let editing = false;
 async function handle(req, res) {
   const send = (code, data) => {
     res.writeHead(code, { "Content-Type": "application/json" });
     res.end(JSON.stringify(data));
   };
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader(
-    "Content-Security-Policy",
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' " +
-      (hosts.includes(req.headers.host) ? "wss://" + req.headers.host : "") +
-      "; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
-  );
   const url = req.url;
-  if (req.method === "GET") {
-    let f = Object.hasOwn(assets, url)
-      ? assets[url]
-      : /^\/novnc\/(core|vendor)\/[a-zA-Z0-9_\/-]+\.js$/.test(url)
-        ? "node_modules/@novnc" + url
-        : null;
-    if (!f || !fs.existsSync(f)) return send(404, {});
-    res.setHeader(
-      "Content-Type",
-      (/\.m?js$/.test(f)
-        ? "text/javascript"
-        : f.endsWith(".css")
-          ? "text/css"
-          : "text/html") + "; charset=utf-8",
-    );
-    return res.end(read(f));
-  }
+  if (req.method === "GET" && url === "/health") return send(200, { ok: true });
+  if (req.method !== "POST") return send(404, {});
+  req.setEncoding("utf8");
   if (
     req.method !== "POST" ||
     !site(req) ||
@@ -228,7 +249,7 @@ async function handle(req, res) {
   let raw = "";
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 4096) return send(413, {});
+    if (raw.length > 128 * 1024) return send(413, {});
   }
   let data;
   try {
@@ -238,24 +259,26 @@ async function handle(req, res) {
     return send(400, {});
   }
   if (url === "/login") {
-    const ip = req.socket.remoteAddress,
-      lim = limits.get(ip) ?? { until: Date.now() + 60000, count: 0 };
-    if (lim.count >= 10) return send(429, {});
+    const ip = req.headers["x-real-ip"] || "local";
+    const lim = limits.get(ip) ?? { until: Date.now() + 60000, count: 0 };
+    if (lim.count >= 10 || checking) return send(429, {});
     lim.count++;
     limits.set(ip, lim);
-    const input = Buffer.from(String(data.key));
-    if (
-      input.length !== key.length ||
-      !crypto.timingSafeEqual(input, Buffer.from(key))
-    )
-      return send(401, {});
-    limits.delete(ip);
-    const id = token();
-    sessions.set(id, {
-      until: Date.now() + 8 * 3600000,
-      host: req.headers.host,
-    });
-    return send(200, { id });
+    checking = true;
+    try {
+      if (data.username !== "root" || !(await match(data.password, root)))
+        return send(401, {});
+      limits.delete(ip);
+      const id = token();
+      sessions.set(id, {
+        user: "root",
+        until: Date.now() + ui.sessionHours * 3600000,
+        host: req.headers.host,
+      });
+      return send(200, { id });
+    } finally {
+      checking = false;
+    }
   }
   const id = req.headers.authorization?.split(" ")[1];
   if (!active(id, req)) return send(401, {});
@@ -264,26 +287,119 @@ async function handle(req, res) {
     expire();
     return send(200, {});
   }
-  if (url === "/shares") return send(200, load());
-  if (url === "/preview")
-    return send(200, { text: render(load().shares, cacheGiB) });
-  if (url === "/save") {
+  if (url === "/password") {
+    if (checking || editing || busy) return send(429, {});
+    checking = true;
     try {
-      return send(200, update(data, cacheGiB));
+      if (!(await match(data.current, root)))
+        return send(400, { error: "当前密码不正确。" });
+      if (data.password === data.current)
+        return send(400, { error: "请使用不同的新密码。" });
+      passwordCheck(data.password);
+      const next = { ...(await credential(data.password)), initial: false };
+      if (!active(id, req)) return send(401, {});
+      persist(userFile, next);
+      root = next;
+      sessions.clear();
+      tickets.clear();
+      expire();
+      return send(200, {});
     } catch (e) {
       return send(400, { error: e.message });
+    } finally {
+      checking = false;
+    }
+  }
+  if (url === "/settings")
+    return send(200, {
+      ...preferences(),
+      containers: await broker("/list").catch(() => []),
+    });
+  if (url === "/settings/save") {
+    if (editing || busy || checking)
+      return send(409, { error: "有操作正在进行，请稍后重试。" });
+    if (data.revision !== ui.revision)
+      return send(409, { error: "设置已更新，请刷新后再试。" });
+    try {
+      const used = load().shares.reduce((n, r) => n + r.size, 0);
+      const next = options(
+        settings,
+        { ...data, revision: ui.revision + 1 },
+        used,
+      );
+      persist(settingsFile, next);
+      ui = next;
+      pending = null;
+      if (!ui.desktop) {
+        tickets.clear();
+        for (const ws of wss.clients) ws.terminate();
+      }
+      return send(200, preferences());
+    } catch (e) {
+      return send(400, { error: e.message });
+    }
+  }
+  if (url === "/shares") return send(200, load());
+  if (["/users", "/users/save", "/preview", "/save"].includes(url)) {
+    const write = url.endsWith("/save");
+    if (write && (editing || checking))
+      return send(409, { error: "有操作正在进行，请稍后重试。" });
+    if (write) editing = true;
+    try {
+      if (url === "/users") return send(200, await broker("/list", {}));
+      if (
+        url === "/users/save" &&
+        String(data.login).trim().toLowerCase() === "root"
+      )
+        return send(403, {
+          error: "root 仅用于管理中心，不允许作为 SMB 账号。",
+        });
+      if (url === "/users/save")
+        return send(200, await broker("/change", data));
+      if (url === "/preview")
+        return send(
+          200,
+          await broker("/preview", {
+            shares: load().shares,
+            limit: ui.cacheGiB,
+          }),
+        );
+      const { users } = await broker("/list", {});
+      if (!active(id, req)) return send(401, {});
+      pending = null;
+      return send(
+        200,
+        update(
+          data,
+          ui.cacheGiB,
+          users.map((u) => u.login),
+        ),
+      );
+    } catch (e) {
+      return send(400, {
+        error:
+          typeof e.code === "string"
+            ? "账号服务不可用，未能确认变更，请刷新重试。"
+            : e.message,
+      });
+    } finally {
+      if (write) editing = false;
     }
   }
   if (url === "/status") {
     if (!pending) pending = status().finally(() => (pending = null));
     return send(200, await pending);
   }
-  if (desktop && url === "/ticket") {
+  if (ui.desktop && url === "/ticket") {
     const t = token();
     tickets.set(t, { id, until: Date.now() + 20000 });
     return send(200, { t });
   }
-  if (url === "/manage" && mayRequest(settings, data.name, data.action)) {
+  if (
+    url === "/manage" &&
+    !ui.locked.includes(data.name) &&
+    mayRequest(settings, data.name, data.action)
+  ) {
     if (busy) return send(409, {});
     busy = true;
     try {
@@ -310,7 +426,7 @@ function attach(s) {
     socket.on("error", () => socket.destroy());
     const ticket = tickets.get(req.url.slice(5));
     if (
-      !desktop ||
+      !ui.desktop ||
       !req.url.startsWith("/vnc/") ||
       !site(req) ||
       !ticket ||
@@ -338,10 +454,6 @@ function attach(s) {
   });
   return s;
 }
-attach(
-  https.createServer({
-    key: read("/secrets/lan.key"),
-    cert: read("/secrets/lan.crt"),
-    minVersion: "TLSv1.2",
-  }),
-).listen(10443, "0.0.0.0");
+const socket = "/ipc-api/api.sock";
+fs.rmSync(socket, { force: true });
+attach(http.createServer()).listen(socket, () => fs.chmodSync(socket, 0o660));

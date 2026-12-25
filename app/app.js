@@ -1,3 +1,4 @@
+import { admin } from "/admin.js";
 import { byProject } from "/projects.mjs";
 let addresses = [];
 const $ = (id) => document.getElementById(id),
@@ -32,7 +33,7 @@ async function api(path, data = {}) {
         (r.status === 429
           ? "尝试过多，请稍后再试"
           : r.status === 401
-            ? "口令不正确"
+            ? "管理员账号或密码不正确"
             : "请求失败，请检查服务状态"),
     );
   return body;
@@ -41,11 +42,16 @@ $("gate").onsubmit = async (e) => {
   e.preventDefault();
   put("error", "");
   try {
-    session = (await api("login", { key: $("secret").value.trim() })).id;
+    session = (
+      await api("login", {
+        username: $("loginName").value,
+        password: $("secret").value,
+      })
+    ).id;
     $("login").hidden = true;
     $("panel").hidden = false;
     await refresh();
-    timer = setInterval(refresh, 4000);
+    schedule(settings.refreshSeconds);
   } catch (err) {
     put("error", err.message);
   } finally {
@@ -65,6 +71,30 @@ function icon(name, color = "currentColor") {
 let apps = {},
   settings = {};
 let shortcutKey = "";
+function schedule(seconds = 4) {
+  clearInterval(timer);
+  timer = setInterval(refresh, seconds * 1000);
+}
+const tools = admin({
+  $,
+  put,
+  api,
+  tab,
+  el,
+  icon,
+  applied: (ui) => {
+    settings = ui;
+    apps = ui.icons || {};
+    previous = "";
+    schedule(ui.refreshSeconds);
+    $("desktop").hidden = $("launch").hidden = !ui.desktop;
+    $("allocated").max = $("size").max = ui.cacheGiB;
+    put("zone", ui.timeZone);
+    document
+      .querySelectorAll(".machineName")
+      .forEach((e) => (e.textContent = ui.name));
+  },
+});
 function customize(v) {
   settings = v.ui;
   apps = settings.icons || {};
@@ -433,11 +463,36 @@ function shareRows(p, compact) {
   }
 }
 async function refresh() {
-  if (busy || loading || !$("viewer").hidden || !$("shares").hidden) return;
+  if (
+    busy ||
+    loading ||
+    !$("usersPage").hidden ||
+    !$("preferences").hidden ||
+    !$("viewer").hidden ||
+    !$("shares").hidden
+  )
+    return;
   loading = true;
   try {
     const v = await api("status");
     customize(v);
+    $("tailHealth").hidden = !v.health;
+    if (v.health) {
+      put(
+        "tailState",
+        v.health.status === "ok"
+          ? "检查正常"
+          : v.health.status === "stale"
+            ? "数据过期"
+            : v.health.issues.length + " 项待检查",
+      );
+      $("tailHealth").onclick = () =>
+        info("Tailnet 健康检查", [
+          ["状态", v.health.status],
+          ["检查时间", new Date(v.health.at).toLocaleString()],
+          ["待检查", v.health.issues.join("、") || "无"],
+        ]);
+    }
     current = v.containers || [];
     machine(v);
     put(
@@ -497,6 +552,8 @@ async function refresh() {
 function tab(id) {
   for (const [area, btn] of [
     ["shares", "shareTab"],
+    ["preferences", "settingsTab"],
+    ["usersPage", "userTab"],
     ["dockerPage", "dockerTab"],
     ["overview", "home"],
   ]) {
@@ -506,10 +563,12 @@ function tab(id) {
   window.scrollTo(0, 0);
 }
 $("home").onclick = () => {
+  if (!tools.leave()) return;
   tab("overview");
   refresh();
 };
 $("dockerTab").onclick = $("all").onclick = () => {
+  if (!tools.leave()) return;
   tab("dockerPage");
   $("search").value = "";
   services();
@@ -517,6 +576,7 @@ $("dockerTab").onclick = $("all").onclick = () => {
 };
 $("shareTab").onclick = $("goShare").onclick = async () => {
   try {
+    if (!tools.leave()) return;
     plan = await api("shares");
     draw();
     tab("shares");
@@ -525,7 +585,9 @@ $("shareTab").onclick = $("goShare").onclick = async () => {
   }
 };
 $("reload").onclick = () => {
-  if ($("shares").hidden) refresh();
+  if (!$("preferences").hidden) $("settingsTab").click();
+  else if (!$("usersPage").hidden) $("userTab").click();
+  else if ($("shares").hidden) refresh();
   else $("shareTab").click();
   $("reload").firstElementChild.animate(
     [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
@@ -559,6 +621,7 @@ function edit(i) {
   put("heading", i < 0 ? "新建共享策略" : "编辑共享策略");
   put("alert", "");
   $("editor").showModal();
+  tools.members(r);
 }
 $("cancel").onclick = () => $("editor").close();
 $("del").onclick = () => {
@@ -581,7 +644,20 @@ async function save(remove) {
   }
 }
 $("preview").onclick = async () => {
-  put("config", (await api("preview")).text);
+  try {
+    const result = await api("preview");
+    put(
+      "config",
+      "# testparm 校验通过 · 未启用" +
+        (result.omitted.length
+          ? "\n# 无启用账号，已排除 " + result.omitted.join("、")
+          : "") +
+        "\n" +
+        result.text,
+    );
+  } catch (e) {
+    put("config", e.message);
+  }
   $("config").hidden = false;
 };
 function closeViewer() {

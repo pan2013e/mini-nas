@@ -24,6 +24,7 @@ if [ ! -e secrets/lan.key ] && [ ! -e secrets/lan.crt ]; then
   rmdir "$temp"
 fi
 test -s secrets/lan.key && test -s secrets/lan.crt && test -s secrets/access.txt || exit 1
+node app/bootstrap.mjs
 openssl x509 -in secrets/lan.crt -noout -sha256 -fingerprint -enddate
 npm ci --prefix app --ignore-scripts --no-audit --no-fund
 node --input-type=module -e 'import {config} from "./app/policy.mjs"; import fs from "node:fs"; config(JSON.parse(fs.readFileSync("local/console.json")))'

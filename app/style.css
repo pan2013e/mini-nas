@@ -1244,3 +1244,348 @@ pre {
     display: none;
   }
 }
+.pageTitle {
+  margin: 5px 0 20px;
+}
+.pageTitle small {
+  letter-spacing: 1px;
+}
+.prefGrid {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+#menu {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  background: white;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+}
+#menu button {
+  border: 0;
+  text-align: left;
+  justify-content: start;
+  padding: 12px;
+}
+#menu .selected {
+  background: #fff0e7;
+  color: #c64d18;
+  font-weight: 600;
+}
+#prefForm {
+  padding: 26px 30px;
+  min-width: 0;
+}
+#prefForm h2 {
+  margin-bottom: 15px;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 24px;
+}
+.line {
+  border-top: 1px solid var(--rule);
+  padding: 19px 0 5px;
+  margin-top: 14px;
+}
+.line p,
+.account p {
+  font-size: 13px;
+  margin: 4px 0;
+}
+.account {
+  margin-bottom: 16px;
+}
+.line button,
+.account button,
+.saveBar button {
+  flex-shrink: 0;
+}
+input[type="checkbox"] {
+  accent-color: var(--orange);
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+input[type="color"] {
+  height: 42px;
+  padding: 4px;
+}
+input[readonly] {
+  background: #f3f4f6;
+  color: #5c6169;
+}
+textarea {
+  display: block;
+  font: 13px/1.7 monospace;
+  width: 100%;
+  margin-top: 8px;
+  border: 1px solid #dadee4;
+  border-radius: 7px;
+  padding: 12px;
+}
+.success,
+.failed {
+  font-size: 13px;
+}
+.failed,
+#identityError {
+  color: #b83d19;
+}
+.success {
+  color: #157759;
+}
+.saveBar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.tag {
+  display: inline-block;
+  background: #f3f4f7;
+  color: #60656e;
+  padding: 4px 9px;
+  border-radius: 5px;
+}
+.linkForm {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr 90px 1.4fr 1fr auto;
+  align-items: end;
+  border-top: 1px solid var(--rule);
+  padding-bottom: 12px;
+  margin-top: 10px;
+}
+.linkForm label {
+  margin-bottom: 0;
+}
+.linkForm input,
+.linkForm select {
+  height: 42px;
+  min-width: 0;
+}
+.linkForm label,
+.fields label {
+  min-width: 0;
+}
+.linkForm button {
+  height: 42px;
+}
+.checks {
+  grid-template-columns: 110px 1fr;
+  margin: 12px 0;
+  line-height: 2;
+}
+.dockerEdit {
+  padding: 12px 4px;
+  border-top: 1px solid var(--rule);
+}
+.dockerEdit summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+.dockerEdit summary small {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.dockerEdit summary b {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.dockerEdit[open] summary .ico:last-child {
+  transform: rotate(90deg);
+}
+.dockerEdit .fields {
+  grid-template-columns: 1fr 1fr 80px;
+}
+#directory .userLine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 100px auto;
+  border-top: 1px solid var(--rule);
+  padding: 15px 0;
+}
+.userLine b,
+.userLine small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+#members {
+  max-height: 210px;
+  overflow: auto;
+}
+#members .row {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+  margin: 0;
+}
+#members select {
+  padding: 5px 10px;
+}
+.memberTitle {
+  margin: 16px 0 7px;
+}
+#identity small {
+  display: block;
+  margin: 12px 0;
+}
+#gate label {
+  margin-top: 14px;
+}
+#editor,
+#identity {
+  max-height: 88dvh;
+  overflow: auto;
+}
+#prefForm .row {
+  flex-wrap: wrap;
+}
+@media (max-width: 970px) {
+  nav {
+    gap: 15px;
+  }
+  .prefGrid {
+    grid-template-columns: 160px minmax(0, 1fr);
+  }
+  #prefForm {
+    padding: 20px;
+  }
+  .linkForm {
+    grid-template-columns: 1fr 1fr;
+  }
+  .linkForm button {
+    justify-self: start;
+  }
+  .saveBar {
+    flex-wrap: wrap;
+    justify-content: end;
+  }
+}
+@media (max-width: 760px) {
+  header .navrow {
+    height: auto;
+    gap: 5px;
+  }
+  .navrow nav {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 0 18px;
+  }
+  .navrow nav button {
+    height: 36px;
+  }
+  .right {
+    align-self: flex-start;
+    height: 36px;
+  }
+  .prefGrid {
+    display: block;
+  }
+  #menu {
+    display: flex;
+    overflow: auto;
+    white-space: nowrap;
+    gap: 0;
+    margin-bottom: 12px;
+    padding: 4px;
+  }
+  #menu button {
+    font-size: 13px;
+    padding: 8px;
+  }
+  .fields,
+  .dockerEdit .fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .pageTitle {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .pageTitle h1 {
+    font-size: 22px;
+  }
+  .account {
+    align-items: start;
+  }
+  .account p {
+    font-size: 12px;
+  }
+  .account h2 {
+    flex-wrap: wrap;
+  }
+  #directory .userLine {
+    grid-template-columns: minmax(0, 1fr) 70px auto;
+  }
+  .userLine > small {
+    display: none;
+  }
+  .saveBar {
+    max-width: 64%;
+    gap: 4px;
+  }
+  .checks {
+    grid-template-columns: 78px 1fr;
+    line-height: 1.6;
+  }
+  #prefForm h2 {
+    font-size: 17px;
+  }
+  #members span {
+    overflow-wrap: anywhere;
+  }
+  .navrow .right {
+    gap: 14px;
+  }
+}
+
+@media (max-width: 760px) {
+  #menu {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  #menu button {
+    padding: 7px 9px;
+  }
+  .navrow nav {
+    gap: 0 14px;
+  }
+  .linkForm input,
+  .linkForm select {
+    width: 100%;
+  }
+}
+#smbEnabled,
+#desktopOn {
+  accent-color: #ee6026;
+}
+@media (min-width: 761px) {
+  #grid:has(> .project:nth-child(3):last-child)
+    > .project:first-child[open]:has(.tile:nth-child(6)) {
+    grid-row: span 2;
+    align-self: stretch;
+  }
+  .shortcuts:has(> button:nth-child(4):last-child):has(
+      #tailHealth:not([hidden])
+    ):has(#launch:not([hidden])) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+  }
+  .shortcuts:has(> button:nth-child(4):last-child) button > .ico:last-child {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .shortcuts:has(> button:nth-child(4):last-child):has(
+      #tailHealth:not([hidden])
+    ):has(#launch:not([hidden])) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

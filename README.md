@@ -14,14 +14,31 @@
 cp .env.example .env
 sed -i '' "s/^MAC_UID=.*/MAC_UID=$(id -u)/" .env
 ./init.sh
-docker compose up -d
+docker compose up -d --build
 docker compose ps
 tr -d '\r\n' < secrets/access.txt | pbcopy
 ```
 
-打开 [本机控制台](https://127.0.0.1:10443/)，核对初始化时打印的证书指纹，再粘贴管理口令。自签名证书有效期一年。登录会话保存在内存中，刷新页面需要重新登录。
+打开 [本机控制台](https://127.0.0.1:10443/)，核对初始化时打印的证书指纹，再使用管理账号 `root` 和初始口令登录。首次登录后建议在「用户」中修改密码。自签名证书有效期一年。登录会话保存在内存中，刷新页面需要重新登录。
 
 如果使用 LAN，在首次运行初始化脚本前将 `.env` 中的 `LAN_IP` 和 `CONSOLE_HOSTS` 改成保留的内网 IP 及对应的主机名和端口。脚本不会替换已有证书或口令。证书里的地址需要与访问地址匹配。不要将控制台映射到公网。
+
+## 前后端分工
+
+| 组件 | 负责的工作 | 权限边界 |
+|---|---|---|
+| web | Nginx 提供静态前端、HTTPS 和代理 | 无管理密码库、Docker 套接字或存储盘 |
+| api | root 认证、设置、会话与桌面网关 | 通过 Unix socket 与后台组件通信 |
+| broker | Docker 查询与有限启停操作 | 唯一挂载 Docker socket 的容器，没有 TCP 网络 |
+| accounts | 调用 Samba 原生工具维护账号，运行 `testparm` | 无网络、无宿主机用户修改权限、无共享盘挂载 |
+
+额外基础设施可在本机 `compose.override.yaml` 定义，在 `.env` 设置 `COMPOSE_PROJECT_NAME` 统一分组。加入该项目的基础设施应使用 `mini-nas.protected: "true"` 标签，并在部署配置中将项目加入保护列表。整组停止会停掉组内所有容器。更新单个服务可使用 `docker compose up -d --no-deps --force-recreate web`。
+
+## 网页设置
+
+- **用户** 允许唯一管理员 root 修改自身密码、创建 SMB 账号、设置显示名、重置密码以及禁用或重新启用账号。root 属于管理中心，无法加入共享。SMB 账号不会获得管理会话或 macOS 登录权限。
+- **设置** 可修改名称、时区、刷新间隔、会话期限、桌面开关、缓存显示名和预算、服务探测、容器展示与只读限制。部署权限为硬上限。调整会话时长仅影响后续登录，关闭远程桌面会断开现有网页桌面。
+- **网络与部署** 支持导出环境文件草案。绑定地址、证书、宿主机目录和 broker 授权由本机部署控制，避免网页误操作中断连接。
 
 ## 配置
 
@@ -29,11 +46,14 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 |---|---|
 | `.env` | LAN 绑定地址、用户 ID、允许的 HTTPS Host、可选 Tailnet IP、缓存统计目录 |
 | `local/console.json` | 机器显示名、服务入口、图标、时区、缓存预算、桌面开关和容器操作规则 |
+| `data/settings.json` | 网页保存的个性化设置，首次保存后创建 |
+| `data/root.json` | root 密码的随机盐和 scrypt 校验值，修改密码后撤销现有会话 |
+| Compose 的 `samba` 具名卷 | TDB、机器身份和稳定 UID 映射，包含敏感凭据 |
 | `data/shares.json` | 首次保存时创建的 SMB 策略草案，含只读与读写名单、模式、预算和小时 |
 | `stats/host.json` | 可选的 macOS 资源快照。超过 95 秒后界面显示暂无近期采样 |
 | `secrets/` | 登录口令和 TLS 文件，限本地用户读取 |
 
-以上路径均被 Git 忽略。示例见 [.env.example](.env.example) 和 [console.example.json](console.example.json)。修改配置后用 `docker compose up -d --force-recreate` 同时更新 Web 和 broker。重建会断开现有会话。
+以上路径均被 Git 忽略。示例见 [.env.example](.env.example) 和 [console.example.json](console.example.json)。网页保存的配置即时生效。修改部署上限时可使用 `docker compose up -d --force-recreate broker api web` 更新控制组件。重建 API 会断开现有会话。
 
 ### 容器保护
 
@@ -59,7 +79,7 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 }
 ```
 
-保护优先。控制台项目、带 `mini-nas.protected=true` 标签的容器、受保护项目以及缺少 Compose 标签的容器都不能被控制。建议将反向代理、DNS 和其他访问依赖加入保护列表。规则不能在网页中修改。
+保护优先。控制台项目、带 `mini-nas.protected=true` 标签的容器、受保护项目以及缺少 Compose 标签的容器都不能被控制。建议将反向代理、DNS 和其他访问依赖加入保护列表。网页只能进一步限制操作权限。
 
 broker 挂载 Docker socket，具有高权限。只读挂载本身无法限制 Docker API 写操作。请保护主机、代码和配置。此保护仅适用于控制台的 Docker 操作。已获得 macOS 或独立 Docker 管理权限的用户仍然拥有原来的权限。
 
@@ -73,7 +93,15 @@ broker 挂载 Docker socket，具有高权限。只读挂载本身无法限制 D
 
 ### SMB 功能边界
 
-可按共享分别规划直写、SSD 常驻或定时转存，检查权限名单和预算冲突，预览 Samba 配置。保存只更新 JSON。实际 Samba 服务、用户、文件系统权限、缓存转存及合并目录需要另行部署。
+Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，密码不放在策略 JSON 中。账号名与 UID 保持稳定，禁用不会删除文件。管理账号 root 不写入 Samba。账号组件启动时会禁用外部恢复的 root 或 UID 0 记录，配置和预览均明确设置 `invalid users = root`。预览时排除禁用用户，跳过没有可用账号的共享，并通过 `testparm` 做配置语法检查。
+
+共享和缓存策略仍是草案。本项目未启动 smbd，未监听 445，也不会创建文件夹、应用磁盘 ACL 或自动搬移文件。接入文件服务时必须沿用相同的 Samba 身份和 Unix UID 映射，验证实际挂载点和访问权限，不应将控制台作为文件传输中转站。
+
+### 数据维护
+
+备份本机配置、`data/` 与 Samba 具名卷。生成 Samba 卷一致性备份前应暂停写入，包括未来接入的文件服务。保护备份，切勿将数据卷与凭据上传到代码仓库。请勿使用 `docker compose down -v` 清理真实部署。
+
+升级旧版先备份，再运行 `./init.sh`。缺少 `data/root.json` 时，初始化脚本用 `secrets/access.txt` 建立 root 初始密码。管理 API 无权读取初始口令文件，已更改的密码不会被脚本覆盖。初始口令副本仅限本机保存。
 
 ## 验证与依赖
 

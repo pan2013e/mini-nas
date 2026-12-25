@@ -1,3 +1,4 @@
+import { persist } from "./state.mjs";
 import fs from "node:fs";
 const file = "/data/shares.json";
 export const load = () =>
@@ -74,7 +75,7 @@ export function validate(rows, limit = 32) {
     return { name, rw: rw.join(", "), ro: ro.join(", "), mode, size, hour };
   });
 }
-export function update(data, limit = 32) {
+export function update(data, limit = 32, members = []) {
   const obj = load(),
     rows = obj.shares;
   check(obj.revision === data.revision, "策略已在其他页面更新，请刷新页面");
@@ -85,16 +86,17 @@ export function update(data, limit = 32) {
     rows.splice(i, 1);
   } else rows[i === -1 ? rows.length : i] = data;
   const next = { revision: obj.revision + 1, shares: validate(rows, limit) };
-  fs.writeFileSync(file + ".tmp", JSON.stringify(next, null, 2), {
-    mode: 0o600,
-  });
-  fs.renameSync(file + ".tmp", file);
+  for (const row of next.shares) {
+    for (const user of users(row.rw + " " + row.ro))
+      check(members.includes(user), "请先创建 SMB 账号，再为它分配共享权限。");
+  }
+  persist(file, next);
   return next;
 }
 // Preview only. Never mount storage, create accounts or activate smbd from this process.
 export function render(rows, limit = 32) {
   return (
-    "[global]\n  server role = standalone server\n  server min protocol = SMB3_00\n  server signing = mandatory\n  map to guest = Never\n  restrict anonymous = 2\n  load printers = no\n  usershare allow guests = no\n" +
+    "[global]\n  server role = standalone server\n  server min protocol = SMB3_00\n  server signing = mandatory\n  map to guest = Never\n  invalid users = root\n  restrict anonymous = 2\n  load printers = no\n  usershare allow guests = no\n" +
     validate(rows, limit)
       .map((r) => {
         const ids = [r.rw, r.ro].filter(Boolean).join(", ");

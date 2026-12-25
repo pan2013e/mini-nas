@@ -866,7 +866,13 @@ SOFTWARE.
           <h1>Mini NAS</h1>
           <small>家庭服务器管理中心</small>
           <label
-            >管理口令<input
+            >管理员账号<input
+              id="loginName"
+              value="root"
+              autocomplete="username"
+              readonly /></label
+          ><label
+            >密码<input
               type="password"
               id="secret"
               autocomplete="current-password"
@@ -906,6 +912,10 @@ SOFTWARE.
             ><button id="shareTab">
               <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg>
               SMB 共享</button
+            ><button id="userTab">
+              <svg class="ico"><use href="#i-shield-check" /></svg>用户</button
+            ><button id="settingsTab">
+              <svg class="ico"><use href="#i-settings-2" /></svg>设置</button
             ><button id="desktop" hidden>
               <svg class="ico" aria-hidden="true">
                 <use href="#i-monitor" />
@@ -1012,6 +1022,10 @@ SOFTWARE.
             <article id="access">
               <div class="row"><h2>服务入口</h2></div>
               <div class="shortcuts">
+                <button hidden id="tailHealth">
+                  <svg class="ico"><use href="#i-activity" /></svg
+                  ><span>Tailnet 健康<small id="tailState"></small></span>
+                </button>
                 <button id="launch" hidden>
                   <svg class="ico" aria-hidden="true">
                     <use href="#i-monitor" />
@@ -1071,21 +1085,227 @@ SOFTWARE.
           </section>
           <div class="box">
             策略保存在本机
-            data/shares.json。当前仅保存策略，未启用共享、创建账号或移动文件。未列出的账号和访客均无权访问。
+            data/shares.json。当前仅保存策略，共享与转存均未启用。账号请在「用户」中管理，禁用账号不进入权限预览。
             <p id="budget"></p>
             <progress max="32" value="0" id="allocated"></progress>
           </div>
           <div id="policies"></div>
           <p>
-            直写外置盘不占缓存。常驻 SSD 的文件留在内置卷。定时转存先写
-            SSD，再按设定时间转到外置盘。每个共享的预算用于规划，总预算由本机配置决定。
+            规划模式包括直写外置盘、常驻 SSD、定时转存。后者计划先写
+            SSD，再按设定时间转到外置盘。目前没有自动转存或逐目录配额。
           </p>
           <button id="preview">
             <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg>
-            查看 Samba 权限配置草案
+            用 Samba 校验并预览策略
           </button>
           <pre class="box" id="config" hidden></pre>
         </div>
+        <div id="usersPage" hidden>
+          <section class="row pageTitle">
+            <div>
+              <small>身份与访问</small>
+              <h1>用户管理</h1>
+            </div>
+            <button id="addUser" class="primary">＋ 新建 SMB 用户</button>
+          </section>
+          <article class="account row">
+            <div>
+              <h2>root <small class="tag">管理中心</small></h2>
+              <p>唯一的控制台管理员。不能用此账号访问 SMB 文件。</p>
+            </div>
+            <button id="changeRoot">修改密码</button>
+          </article>
+          <article>
+            <div class="row">
+              <h2>SMB 用户 <small id="numUsers"></small></h2>
+              <small class="tag">未开放文件共享</small>
+            </div>
+            <p>
+              密码保存在 Samba 账号库。用户只能用于共享授权，无法登录管理中心或
+              macOS。
+            </p>
+            <div id="directory"></div>
+            <div id="accountNote" role="status"></div>
+          </article>
+        </div>
+        <div id="preferences" hidden>
+          <section class="row pageTitle">
+            <div>
+              <small>管理中心</small>
+              <h1>设置</h1>
+            </div>
+            <div class="saveBar">
+              <span id="prefResult" role="status"></span
+              ><button id="apply" class="primary">保存设置</button>
+            </div>
+          </section>
+          <div class="prefGrid">
+            <aside id="menu">
+              <button data-section="general">常规</button
+              ><button data-section="resources">存储与缓存</button
+              ><button data-section="links">服务入口</button
+              ><button data-section="appearance">Docker 与权限</button
+              ><button data-section="net">网络与部署</button>
+            </aside>
+            <article id="prefForm">
+              <section id="general">
+                <h2>常规</h2>
+                <div class="fields">
+                  <label
+                    >设备名称<input id="machineName" maxlength="48" /></label
+                  ><label>时区<input id="timeZone" list="zones" /></label
+                  ><datalist id="zones"></datalist
+                  ><label
+                    >仪表盘刷新间隔（秒）<input
+                      id="refreshSeconds"
+                      type="number"
+                      min="3"
+                      max="300" /></label
+                  ><label
+                    >会话有效期（小时）<input
+                      id="sessionHours"
+                      type="number"
+                      min="1"
+                      max="24"
+                  /></label>
+                </div>
+                <div class="line row">
+                  <div>
+                    <b>浏览器远程桌面</b>
+                    <p id="desktopHint"></p>
+                  </div>
+                  <input
+                    id="desktopOn"
+                    type="checkbox"
+                    aria-label="远程桌面开关"
+                  />
+                </div>
+                <div class="line row">
+                  <div>
+                    <b>root 管理员</b>
+                    <p id="passHint"></p>
+                  </div>
+                  <button id="prefPassword">修改密码</button>
+                </div>
+              </section>
+              <section id="resources" hidden>
+                <h2>存储与缓存</h2>
+                <p id="cacheHint"></p>
+                <div class="fields">
+                  <label
+                    >缓存卷显示名<input id="cacheName" maxlength="48" /></label
+                  ><label
+                    >可分配预算（GiB）<input
+                      id="cacheGiB"
+                      min="1"
+                      type="number"
+                  /></label>
+                </div>
+                <div class="line">
+                  <h3>实际执行状态</h3>
+                  <dl class="checks">
+                    <dt>SMB 账号库</dt>
+                    <dd id="dbStatus"></dd>
+                    <dt>文件共享</dt>
+                    <dd>未启用 · 无外置数据目录</dd>
+                    <dt>缓存转存</dt>
+                    <dd>未部署 · 不会自动移动或删除文件</dd>
+                    <dt>文件权限</dt>
+                    <dd>可规划和检查。启用后由 Samba 和磁盘文件系统执行。</dd>
+                  </dl>
+                </div>
+                <button id="planShares">编辑共享策略</button>
+              </section>
+              <section id="links" hidden>
+                <div class="row">
+                  <h2>服务入口</h2>
+                  <button id="addLink">＋ 添加</button>
+                </div>
+                <p>
+                  仅检查 Mac 本机端口。健康路径请使用无副作用的 HTTP GET
+                  接口，留空时只检查端口。
+                </p>
+                <div id="linkRows"></div>
+              </section>
+              <section id="appearance" hidden>
+                <h2>Docker 与权限</h2>
+                <p>
+                  选择容器来设置显示名、图标和颜色。可将已授权的容器改为只读。部署层保护的服务始终锁定。
+                </p>
+                <div id="dockerPrefs"></div>
+              </section>
+              <section id="net" hidden>
+                <h2>网络与部署</h2>
+                <p>
+                  当前入口由宿主机和反向代理控制。下方可制作部署配置，下载后由本机管理员应用。网页不会自行开放端口、替换证书或扩大
+                  Docker 权限。
+                </p>
+                <div class="fields">
+                  <label>局域网绑定 IP<input id="bindIP" /></label
+                  ><label>Tailnet 显示 IP<input id="tailIP" /></label
+                  ><label>Mac 用户 ID<input type="number" id="hostUid" /></label
+                  ><label>缓存统计目录<input id="cachePath" /></label>
+                </div>
+                <label
+                  >允许的 HTTPS 主机，每行一个<textarea
+                    id="hosts"
+                    rows="5"
+                  ></textarea>
+                </label>
+                <div class="row">
+                  <small>不含登录凭据。请将下载的文件保存在可信设备。</small
+                  ><button id="exportEnv">下载 .env 草案</button>
+                </div>
+                <div class="line">
+                  <h3>健康检查</h3>
+                  <div id="healthDetail"></div>
+                </div>
+              </section>
+            </article>
+          </div>
+        </div>
+        <dialog id="identity">
+          <form id="identityForm">
+            <h2 id="accountTitle"></h2>
+            <label id="loginField"
+              >SMB 账号<input
+                id="smbLogin"
+                autocomplete="off"
+                maxlength="31"
+                pattern="[a-z][a-z0-9_\-]{0,30}"
+            /></label>
+            <label id="labelField"
+              >显示名<input id="smbLabel" maxlength="60"
+            /></label>
+            <label id="toggleField" class="row"
+              >启用账号<input id="smbEnabled" type="checkbox"
+            /></label>
+            <label id="currentField"
+              >当前 root 密码<input
+                type="password"
+                id="currentPassword"
+                autocomplete="current-password"
+            /></label>
+            <label
+              >新密码<input
+                type="password"
+                id="newPassword"
+                autocomplete="new-password"
+            /></label>
+            <label
+              >确认新密码<input
+                type="password"
+                id="confirmPassword"
+                autocomplete="new-password"
+            /></label>
+            <small id="identityHelp"></small>
+            <p id="identityError" role="alert"></p>
+            <div class="row">
+              <button type="button" id="cancelIdentity">取消</button
+              ><button id="saveIdentity" class="primary">保存</button>
+            </div>
+          </form>
+        </dialog>
         <footer>
           <div class="wrap row">
             <span id="system"></span><span id="stamp" role="status"></span>
@@ -1103,9 +1323,9 @@ SOFTWARE.
             maxlength="48"
             placeholder="例如 家庭照片"
         /></label>
-        <label>读写账号<input id="rw" placeholder="例如 alice, bob" /></label>
-        <label>只读账号<input id="ro" placeholder="例如 viewer" /></label>
-        <small>专用 SMB 账号以小写字母开头，多个账号用逗号分隔。</small>
+        <h3 class="memberTitle">用户权限</h3>
+        <div id="members"></div>
+        <input type="hidden" id="rw" /><input type="hidden" id="ro" />
         <label
           >存储策略<select id="mode">
             <option value="direct">直写外置盘</option>
