@@ -16,3 +16,4 @@ __pycache__/
 *.bak
 /compose.override.yaml
 /compose.override.yml
+/clip-ipc/

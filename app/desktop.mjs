@@ -3,158 +3,91 @@
 import RFB from "/novnc/core/rfb.js";
 import { encodingName } from "/novnc/core/encodings.js";
 
-import { inflate } from "/novnc/vendor/pako/lib/zlib/inflate.js";
+import { fastZRLE } from "/zrle.mjs";
 import { clientToElement } from "/novnc/core/util/element.js";
 
-// Keep the server's single ZRLE zlib history for the connection. Inflate each
-// rectangle in bulk, unpack 64px tiles into strips and issue one blit per strip.
-function fastZRLE(base) {
-  const decoder = base._inflator;
-  let length = null,
-    buffer = new Uint8Array(128 * 1024),
-    pixels = new Uint32Array(0);
-  const palette = new Uint32Array(128);
-  const little = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+// If the worker is unavailable at first use, use the synchronous decoder
+// for the entire connection. Switching a live zlib stream loses its history.
+function workerZRLE(client, base) {
+  const sync = fastZRLE(base);
+  if (
+    !globalThis.Worker ||
+    !globalThis.OffscreenCanvas ||
+    !client._display.videoFrame
+  )
+    return sync;
+  let worker;
+  try {
+    worker = new Worker("/zrle.mjs", { type: "module" });
+  } catch {
+    return sync;
+  }
+  const tasks = new Map();
+  let initialized = false,
+    serial = 0,
+    length = null,
+    started = false,
+    closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    worker.terminate();
+    tasks.clear();
+  };
+  const fail = () => {
+    close();
+    if (started && client._rfbConnectionState === "connected") {
+      localStorage.setItem("mini-desktop-quality", "compat");
+      client._fail("ZRLE worker failed");
+    }
+  };
+  client.addEventListener("disconnect", close, { once: true });
+  worker.onerror = fail;
+  worker.onmessage = ({ data }) => {
+    if (data.ready) {
+      initialized = true;
+      return;
+    }
+    const job = tasks.get(data.id);
+    if (!job) {
+      data.bitmap?.close();
+      return;
+    }
+    if (data.error) {
+      fail();
+      return;
+    }
+    tasks.delete(data.id);
+    job.frame = data.bitmap;
+    job.ready = true;
+    job.resolve();
+  };
   return {
     decodeRect(x, y, w, h, sock, display, depth) {
-      if (depth !== 24 || !little || !decoder?.strm)
-        return base.decodeRect(x, y, w, h, sock, display, depth);
+      if (!started && (!initialized || closed || depth !== 24)) {
+        close();
+        return sync.decodeRect(x, y, w, h, sock, display, depth);
+      }
+      started = true;
       if (length === null) {
-        if (sock.rQwait("ZRLE length", 4)) return false;
+        if (sock.rQwait("ZRLE size", 4)) return false;
         length = sock.rQshift32();
       }
       if (sock.rQwait("ZRLE payload", length)) return false;
-      const input = sock.rQshiftBytes(length, false);
+      const input = sock.rQshiftBytes(length, true);
       length = null;
-      const tiles = Math.ceil(w / 64) * Math.ceil(h / 64);
-      const max = Math.min(128 * 1024 * 1024, w * h * 4 + tiles * 384 + 65536);
-      if (!w || !h || w * h > 33554432)
-        throw Error("Invalid desktop rectangle");
-      decoder.setInput(input);
-      const z = decoder.strm;
-      let total = 0;
-      do {
-        if (total === buffer.length) {
-          if (total >= max) throw Error("ZRLE output exceeds bounds");
-          const bigger = new Uint8Array(Math.min(max, 2 * total));
-          bigger.set(buffer);
-          buffer = bigger;
-        }
-        z.output = buffer;
-        z.next_out = total;
-        z.avail_out = Math.min(max, buffer.length) - total;
-        const before = z.avail_in;
-        const ret = inflate(z, 0);
-        if (ret < 0 || (total === z.next_out && before === z.avail_in))
-          throw Error("Invalid ZRLE stream");
-        total = z.next_out;
-        if (total >= max && z.avail_in) throw Error("Oversized ZRLE stream");
-      } while (z.avail_in);
-      decoder.setInput(null);
-      let pos = 0;
-      const byte = () => {
-        if (pos >= total) throw Error("Incomplete tile");
-        return buffer[pos++];
-      };
-      const color = () => byte() | (byte() << 8) | (byte() << 16) | 0xff000000;
-      const run = () => {
-        let n = 1,
-          k;
-        do {
-          k = byte();
-          n += k;
-          if (n > 4096) throw Error("Invalid run");
-        } while (k === 255);
-        return n;
-      };
-      const size = Math.min(h, 256) * w;
-      if (pixels.length < size) pixels = new Uint32Array(size);
-      for (let strip = 0; strip < h; strip += 256) {
-        const rows = Math.min(h - strip, 256);
-        for (let top = 0; top < rows; top += 64) {
-          const th = Math.min(rows - top, 64);
-          for (let left = 0; left < w; left += 64) {
-            const tw = Math.min(w - left, 64),
-              kind = byte(),
-              start = top * w + left;
-            if (kind === 0) {
-              if (pos + tw * th * 3 > total) throw Error("Truncated raw tile");
-              for (let j = 0; j < th; j++) {
-                let dest = start + j * w;
-                for (let i = 0; i < tw; i++, pos += 3)
-                  pixels[dest++] =
-                    buffer[pos] |
-                    (buffer[pos + 1] << 8) |
-                    (buffer[pos + 2] << 16) |
-                    0xff000000;
-              }
-            } else if (kind === 1) {
-              const value = color();
-              for (let t = start; t < start + th * w; t += w)
-                pixels.fill(value, t, t + tw);
-            } else if (kind <= 16) {
-              for (let i = 0; i < kind; i++) palette[i] = color();
-              const bits = kind === 2 ? 1 : kind <= 4 ? 2 : 4,
-                mask = (1 << bits) - 1;
-              for (let j = 0; j < th; j++) {
-                let dest = start + j * w,
-                  packed = 0,
-                  remaining = 0;
-                for (let i = 0; i < tw; i++) {
-                  if (!remaining) {
-                    packed = byte();
-                    remaining = 8;
-                  }
-                  remaining -= bits;
-                  const key = (packed >> remaining) & mask;
-                  if (key >= kind) throw Error("Invalid palette index");
-                  pixels[dest++] = palette[key];
-                }
-              }
-            } else if (kind === 128 || kind >= 130) {
-              const count = kind - 128;
-              for (let i = 0; i < count; i++) palette[i] = color();
-              let col = 0,
-                row = 0;
-              while (row < th) {
-                const tag = count ? byte() : 128;
-                if (count && (tag & 127) >= count)
-                  throw Error("Invalid palette run");
-                const value = count ? palette[tag & 127] : color();
-                let n = tag & 128 ? run() : 1;
-                if (n > (th - row) * tw - col)
-                  throw Error("ZRLE run beyond tile");
-                while (n) {
-                  const amount = Math.min(n, tw - col),
-                    d = start + row * w + col;
-                  if (amount === 1) pixels[d] = value;
-                  else pixels.fill(value, d, d + amount);
-                  n -= amount;
-                  col += amount;
-                  if (col === tw) {
-                    col = 0;
-                    row++;
-                  }
-                }
-              }
-            } else throw Error("Unknown ZRLE tile type");
-          }
-        }
-        display.blitImage(
-          x,
-          y + strip,
-          w,
-          rows,
-          new Uint8Array(pixels.buffer, 0, w * rows * 4),
-          0,
-        );
-      }
-      if (pos !== total) throw Error("ZRLE tile data mismatch");
+      const id = ++serial,
+        job = { ready: false };
+      job.promise = new Promise((resolve) => (job.resolve = resolve));
+      tasks.set(id, job);
+      display.videoFrame(x, y, w, h, job);
+      worker.postMessage({ id, w, h, buffer: input.buffer }, [input.buffer]);
+      client.usedWorker = true;
       return true;
     },
   };
 }
-
+const speeds = [1, 2, 4, 6, 8, 12, 16, 20, 24, 32, 48, 64, 96, 128];
 export function profile(mode, slow = false) {
   const level = mode === "auto" ? (slow ? 3 : 6) : Number(mode);
   return { quality: level, compression: level === 9 ? 1 : level <= 3 ? 4 : 2 };
@@ -197,9 +130,10 @@ export class Desktop extends RFB {
     this.commandLatched = false;
     const key = Number(localStorage.getItem("mini-command"));
     this.command = [0xffeb, 0xffe7, 0xffe9].includes(key) ? key : 0xffeb;
-    this.scrollRemainder = [0, 0];
+    this.wheelHeld = 0;
+    this.stopWheel();
     const speed = Number(localStorage.getItem("mini-wheel"));
-    this.wheelSpeed = [1, 2, 4, 6, 8, 12].includes(speed) ? speed : 4;
+    this.wheelSpeed = speeds.includes(speed) ? speed : 24;
     this.updates = 0;
     this.received = 0;
     this.encoding = "";
@@ -243,28 +177,67 @@ export class Desktop extends RFB {
     const delta = [ev.deltaX * unit, ev.deltaY * unit];
     const px = this._display.absX(x),
       py = this._display.absY(y);
-    const emit = (mask) => {
-      this._sock.sQpush8(5);
-      this._sock.sQpush8(mask & 127);
-      this._sock.sQpush16(px);
-      this._sock.sQpush16(py);
-    };
     this._flushMouseMoveTimer(x, y);
-    let sent = false;
+    if (this.wheelHeld !== held) this.stopWheel();
+    this.wheelHeld = held;
+    this.wheelPoint = [px, py];
     for (let axis = 0; axis < 2; axis++) {
-      if (delta[axis] * this.scrollRemainder[axis] < 0)
+      if (!delta[axis]) continue;
+      if (delta[axis] * (this.owed[axis] || this.scrollRemainder[axis]) < 0) {
+        this.owed[axis] = 0;
         this.scrollRemainder[axis] = 0;
+      }
       const total = this.scrollRemainder[axis] + delta[axis] * this.wheelSpeed;
       const ticks = Math.trunc(total / 100);
       this.scrollRemainder[axis] = total % 100;
-      const wheel = axis ? (ticks < 0 ? 8 : 16) : ticks < 0 ? 32 : 64;
-      for (let i = 0; i < Math.min(Math.abs(ticks), 16); i++) {
-        emit(held | wheel);
-        emit(held);
+      // Bound the maximum queue on trackpad flings, but preserve whole
+      // notches at all supported settings, sending them in paced groups.
+      this.owed[axis] = Math.min(256, Math.max(-256, this.owed[axis] + ticks));
+    }
+    if (!this.wheelTimer) this.drainWheel();
+  }
+  stopWheel() {
+    clearTimeout(this.wheelTimer);
+    this.wheelTimer = null;
+    this.owed = [0, 0];
+    this.scrollRemainder = [0, 0];
+  }
+  drainWheel() {
+    this.wheelTimer = null;
+    if (
+      this._rfbConnectionState !== "connected" ||
+      this._viewOnly ||
+      document.hidden
+    ) {
+      this.stopWheel();
+      return;
+    }
+    const [x, y] = this.wheelPoint;
+    const emit = (mask) => {
+      this._sock.sQpush8(5);
+      this._sock.sQpush8(mask & 127);
+      this._sock.sQpush16(x);
+      this._sock.sQpush16(y);
+    };
+    let sent = false;
+    for (let axis = 0; axis < 2; axis++) {
+      const dir = Math.sign(this.owed[axis]),
+        n = Math.min(8, Math.abs(this.owed[axis]));
+      const bit = axis ? (dir < 0 ? 8 : 16) : dir < 0 ? 32 : 64;
+      for (let j = 0; j < n; j++) {
+        emit(this.wheelHeld | bit);
+        emit(this.wheelHeld);
         sent = true;
       }
+      this.owed[axis] -= dir * n;
     }
     if (sent) this._sock.flush();
+    if (this.owed.some(Boolean))
+      this.wheelTimer = setTimeout(() => this.drainWheel(), 7);
+  }
+  _handleMouse(ev) {
+    if (ev.type === "mousedown" || ev.type === "mouseup") this.stopWheel();
+    super._handleMouse(ev);
   }
   _handleKeyEvent(sym, code, down, num, caps) {
     if (this.windows) {
@@ -292,6 +265,7 @@ export class Desktop extends RFB {
     this.onLatch?.(on);
   }
   releaseKeys() {
+    this.stopWheel();
     this._keyboard._allKeysUp();
     this.winHeld.clear();
     this.latch(false);
@@ -307,7 +281,7 @@ export class Desktop extends RFB {
     if (!this.zrleInitialized) {
       this.zrleInitialized = true;
       if (mode !== "compat" && this._decoders[16])
-        this._decoders[16] = fastZRLE(this._decoders[16]);
+        this._decoders[16] = workerZRLE(this, this._decoders[16]);
     }
     this.mode = mode;
     this.pipeline = mode !== "compat";
@@ -354,6 +328,246 @@ export class Desktop extends RFB {
     return true;
   }
 }
+// Explicit clipboard actions are scoped to a live authenticated viewer.
+// No local clipboard polling, automatic browser writes, or system-wide handlers.
+function textTools(r, button, choice) {
+  const call = r.clipboardRequest;
+  let disposed = false,
+    busy = false,
+    quote = false,
+    single = false;
+  const controls = document.createElement("dialog");
+  controls.className = "textBridge";
+  controls.innerHTML = `<form method="dialog"><div class="row"><h2>文本剪贴板</h2><button aria-label="关闭">关闭</button></div>
+ <p>仅手动传递文本，最多 64 KiB。发送会替换远端 Mac 剪贴板。</p>
+ <textarea placeholder="可在这里粘贴中文、标点或多行文本" rows="6" spellcheck="false" autocomplete="off" aria-label="剪贴板文本"></textarea>
+ <div class="clipActions"><button type="button" data-action="read">读取 Mac 剪贴板</button><button type="button" data-action="local">复制到本机</button>
+ <button type="button" data-action="write">写入 Mac</button><button type="button" data-action="insert" class="primary">发送并粘贴</button></div>
+ <p>点选标点直接粘贴到 Mac</p><div class="punctuation"></div>
+ <small role="status"></small></form>`;
+  document.getElementById("viewer").append(controls);
+  const field = controls.querySelector("textarea"),
+    result = controls.querySelector("small");
+  const status = (text) => {
+    result.textContent = text;
+  };
+  const dialog = (message) => {
+    if (disposed) return;
+    if (!controls.open) controls.showModal();
+    status(message);
+    field.focus();
+  };
+  const delay = (n) => new Promise((ok) => setTimeout(ok, n));
+  async function guarded(fn) {
+    if (busy || disposed) return;
+    busy = true;
+    try {
+      await fn();
+    } catch (e) {
+      dialog(e.message);
+    } finally {
+      busy = false;
+    }
+  }
+  async function insert(text, action = true) {
+    if (disposed || !text) return;
+    await call({ op: "write", text });
+    if (disposed) return;
+    if (action) {
+      if (controls.open) controls.close();
+      r.shortcut(118, "KeyV");
+    } else status("已写入 Mac。");
+  }
+  async function copyLocal() {
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status("已复制到本机。");
+    } catch {
+      dialog("浏览器未允许写入。文本已选中，请用 Ctrl+C。");
+      field.select();
+    }
+  }
+  const fromMac = () =>
+    guarded(async () => {
+      const initial = await call({ op: "stamp" });
+      if (disposed) return;
+      r.shortcut(99, "KeyC");
+      await delay(260);
+      if (disposed) return;
+      const data = await call({ op: "read", change: initial.change });
+      if (disposed) return;
+      field.value = data.text;
+      await copyLocal();
+      if (!controls.open) {
+        field.value = "";
+        flash("已复制到本机");
+      }
+    });
+  const toMac = () =>
+    guarded(async () => {
+      let value;
+      try {
+        value = await navigator.clipboard.readText();
+      } catch {
+        dialog("请按 Ctrl+V 把文本粘贴到此处，再点「发送并粘贴」。");
+        return;
+      }
+      if (!value) {
+        dialog("本机剪贴板没有文本。");
+        return;
+      }
+      await insert(value);
+    });
+  let note;
+  function flash(text) {
+    clearTimeout(note);
+    const state = document.getElementById("state");
+    state.textContent = text;
+    note = setTimeout(() => {
+      if (!disposed) state.textContent = "已连接";
+    }, 1800);
+  }
+  controls.addEventListener("close", () => {
+    field.value = "";
+    status("");
+    if (!disposed) r.focus();
+  });
+  controls.addEventListener("click", (e) => {
+    const k = e.target.dataset.action;
+    if (!k) return;
+    guarded(async () => {
+      if (k === "read") {
+        const response = await call({ op: "read" });
+        if (!disposed && controls.open) {
+          field.value = response.text;
+          status("已读取。可点「复制到本机」。");
+        }
+      } else if (k === "local") await copyLocal();
+      else if (k === "write" || k === "insert")
+        await insert(field.value, k === "insert");
+    });
+  });
+  for (const char of "，。？！、：；“”‘’（）【】《》…—") {
+    const key = document.createElement("button");
+    key.type = "button";
+    key.textContent = char;
+    key.onclick = () => guarded(() => insert(char));
+    controls.querySelector(".punctuation").append(key);
+  }
+  if (call) {
+    button("剪贴板", "手动读取或发送纯文本", () =>
+      dialog("快捷键 Ctrl+Shift+C / Ctrl+Shift+V，仅在远程画面内有效。"),
+    );
+    button("复制", "复制 Mac 中的选区到本机 · Ctrl+Shift+C", fromMac);
+    button("粘贴", "将本机文本粘贴到 Mac · Ctrl+Shift+V", toMac);
+  }
+  const modes = [
+    ["native", "跟随 Mac"],
+    ["unicode", "中文标点"],
+  ];
+  if (call) modes.push(["paste", "标点快捷粘贴"]);
+  let mode =
+    localStorage.getItem("mini-punctuation") === "unicode"
+      ? "unicode"
+      : "native";
+  const dropdown = choice("Windows 英文键盘输入中文标点", modes, mode, (v) => {
+    if (
+      v === "paste" &&
+      !confirm(
+        "将常用标点键作为粘贴快捷键，每次只把对应的中文标点写入 Mac 剪贴板并粘贴。会覆盖 Mac 剪贴板，仅在本次连接启用。",
+      )
+    ) {
+      dropdown.value = mode;
+      return;
+    }
+    mode = v;
+    if (mode !== "paste") localStorage.setItem("mini-punctuation", mode);
+  });
+  const marks = {
+    ",": "，",
+    ".": "。",
+    "?": "？",
+    "!": "！",
+    ":": "：",
+    ";": "；",
+    "(": "（",
+    ")": "）",
+    "[": "【",
+    "]": "】",
+    "<": "《",
+    ">": "》",
+    "\\": "、",
+    $: "￥",
+  };
+  const handled = new Set();
+  const keydown = (e) => {
+    if (!e.isTrusted || e.isComposing) return;
+    if (
+      call &&
+      e.ctrlKey &&
+      e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      ["KeyC", "KeyV"].includes(e.code)
+    ) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handled.add(e.code);
+      if (!e.repeat) {
+        r.releaseKeys();
+        if (e.code === "KeyC") fromMac();
+        else toMac();
+      }
+      return;
+    }
+    if (
+      mode === "native" ||
+      e.ctrlKey ||
+      e.altKey ||
+      e.metaKey ||
+      r.commandLatched ||
+      r.winHeld.size ||
+      e.code.startsWith("Numpad")
+    )
+      return;
+    let ch = marks[e.key];
+    if (e.key === '"') {
+      quote = !quote;
+      ch = quote ? "“" : "”";
+    }
+    if (e.key === "'") {
+      single = !single;
+      ch = single ? "‘" : "’";
+    }
+    if (!ch) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    handled.add(e.code);
+    // Don't pass a held Shift through to a Unicode symbol or to Command-V.
+    r.releaseKeys();
+    if (mode === "paste") {
+      if (!busy) guarded(() => insert(ch));
+      else flash("粘贴中，请稍后再按");
+    } else r.sendKey(0x01000000 | ch.codePointAt(0), "Unidentified");
+  };
+  const keyup = (e) => {
+    if (handled.delete(e.code)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  };
+  r._canvas.addEventListener("keydown", keydown, true);
+  r._canvas.addEventListener("keyup", keyup, true);
+  return () => {
+    disposed = true;
+    clearTimeout(note);
+    field.value = "";
+    controls.remove();
+    r._canvas.removeEventListener("keydown", keydown, true);
+    r._canvas.removeEventListener("keyup", keyup, true);
+  };
+}
+
 function controls(r, anchor) {
   const bar = document.createElement("span");
   bar.className = "inputTools";
@@ -383,11 +597,11 @@ function controls(r, anchor) {
   }
   choice(
     "滚轮速度",
-    [1, 2, 4, 6, 8, 12].map((v) => [v, "滚轮 " + v + "×"]),
+    speeds.map((v) => [v, "滚轮 " + v + "×"]),
     r.wheelSpeed,
     (v) => {
       r.wheelSpeed = Number(v);
-      r.scrollRemainder = [0, 0];
+      r.stopWheel();
       localStorage.setItem("mini-wheel", v);
     },
   );
@@ -438,6 +652,7 @@ function controls(r, anchor) {
         localStorage.setItem("mini-command", v);
       },
     );
+  const clearText = textTools(r, button, choice);
   const release = () => r.releaseKeys();
   const visibility = () => {
     if (document.hidden) release();
@@ -525,6 +740,7 @@ function controls(r, anchor) {
     document.removeEventListener("fullscreenchange", fullscreen);
     for (const event of ["keydown", "mousedown"])
       r._canvas.removeEventListener(event, focusKey, true);
+    clearText();
     bar.remove();
   };
 }
@@ -571,7 +787,7 @@ export function monitor(r, output) {
       latency === null ? "测量中" : latency + " ms",
       fps + " 更新/s",
       mbps.toFixed(1) + " Mb/s",
-      r.encoding,
+      r.encoding === "ZRLE" && r.usedWorker ? "ZRLE · 并行" : r.encoding,
     ]
       .filter(Boolean)
       .join(" · ");

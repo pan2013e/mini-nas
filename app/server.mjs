@@ -1,3 +1,5 @@
+import { bridge } from "./clipboard.mjs";
+const clipboard = bridge();
 import { readConfig, mayRequest } from "./policy.mjs";
 import fs from "node:fs";
 import { load, update } from "./shares.mjs";
@@ -421,20 +423,14 @@ async function handle(req, res) {
         return send(
           200,
           await broker("/preview", {
-            shares: load().shares.filter((r) => (r.kind ?? "smb") === "smb"),
+            shares: load().shares.filter((r) => r.exportSMB),
             limit: ui.cacheGiB,
           }),
         );
       const { users } =
-        data.kind === "smb" && !data.remove
+        data.exportSMB === true && !data.remove
           ? await broker("/list", {})
           : { users: [] };
-      const available =
-        data.kind === "appdata" && data.volumes?.length && !data.remove
-          ? (await broker("/list")).flatMap((c) =>
-              c.volumes.filter((m) => !m.ipc).map((m) => m.name),
-            )
-          : [];
       if (!active(id, req)) return send(401, {});
       pending = null;
       return send(
@@ -443,7 +439,6 @@ async function handle(req, res) {
           data,
           ui.cacheGiB,
           users.map((u) => u.login),
-          available,
         ),
       );
     } catch (e) {
@@ -468,6 +463,23 @@ async function handle(req, res) {
     }
     return send(200, await pending);
   }
+  if (url === "/clipboard") {
+    if (
+      !ui.desktop ||
+      !clipboard ||
+      !Array.from(viewers()).some(
+        (ws) => ws.session === id && ws.readyState === 1,
+      )
+    )
+      return send(403, { error: "请先连接远程桌面并启用本机助手。" });
+    try {
+      const result = await clipboard(data);
+      if (!active(id, req)) return send(401, {});
+      return send(result.error ? 400 : 200, result);
+    } catch (e) {
+      return send(400, { error: e.message });
+    }
+  }
   if (ui.desktop && url === "/ticket") {
     const t = token();
     tickets.set(t, {
@@ -475,7 +487,7 @@ async function handle(req, res) {
       compact: data.compact === true,
       until: Date.now() + 20000,
     });
-    return send(200, { t });
+    return send(200, { t, clipboard: !!clipboard });
   }
   if (
     url === "/manage" &&

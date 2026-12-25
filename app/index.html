@@ -1090,8 +1090,8 @@ SOFTWARE.
             </div>
             <progress max="32" value="0" id="allocated"></progress>
             <p>
-              当前仅保存计划。尚未创建目录、启用
-              SMB、迁移卷或运行定时转存。预算不预占空间。
+              仅保存目录计划。勾选「导出到
+              SMB」并授权后才会写入共享预览。文件服务与定时转存尚未启用。
             </p>
           </div>
           <div id="policies"></div>
@@ -1110,20 +1110,10 @@ SOFTWARE.
             <article>
               <h3>优先写入缓存</h3>
               <p>
-                定时移入硬盘，适合已完成写入的普通文件。禁止用于 Docker
-                运行目录。
+                适合已写完的普通文件。按计划移入硬盘，不适合运行中的数据库。
               </p>
             </article>
           </div>
-          <details class="box volumeList">
-            <summary>
-              Docker 卷与拟迁入位置 <small id="volumeCount"></small>
-            </summary>
-            <p>
-              只读清单。进程通信卷不参与迁移。同一卷由多个容器使用时只规划一次，目标路径相对于所选存储根目录。
-            </p>
-            <div id="volumeRows"></div>
-          </details>
           <button id="preview">
             <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg>
             用 Samba 校验并预览策略
@@ -1354,18 +1344,6 @@ SOFTWARE.
             placeholder="例如 家庭照片"
         /></label>
         <label
-          >访问方式<select id="kind">
-            <option value="private">内部目录 · 不通过 SMB 共享</option>
-            <option value="appdata">Docker 专用 · 不通过 SMB 共享</option>
-            <option value="smb">SMB 共享 · 按用户授权</option>
-          </select></label
-        ><small id="kindHint"></small>
-        <div id="accessMembers">
-          <h3 class="memberTitle">用户权限</h3>
-          <div id="members"></div>
-        </div>
-        <input type="hidden" id="rw" /><input type="hidden" id="ro" />
-        <label
           >存储策略<select id="mode">
             <option value="direct">只写入硬盘 / 阵列</option>
             <option value="ssd">只写入缓存</option>
@@ -1384,13 +1362,15 @@ SOFTWARE.
           >每天转存时间（<span id="zone"></span>）<select id="hour"></select
         ></label>
         <small id="modeHint"></small>
-        <div id="mapping" hidden>
-          <h3 class="memberTitle">拟迁入的 Docker 卷</h3>
-          <small
-            >每个卷使用同名子目录。选择只保存规划，不修改运行中的挂载。</small
-          >
-          <div id="volumeChoices"></div>
+        <label class="exportToggle"
+          ><input type="checkbox" id="exportSMB" />导出到 SMB</label
+        >
+        <small>不勾选则仅保存在本机。导出时需要指定有权限的用户。</small>
+        <div id="accessMembers">
+          <h3 class="memberTitle">用户权限</h3>
+          <div id="members"></div>
         </div>
+        <input type="hidden" id="rw" /><input type="hidden" id="ro" />
         <p id="alert" role="alert"></p>
         <div class="row">
           <button type="button" id="del">

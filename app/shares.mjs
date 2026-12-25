@@ -1,10 +1,28 @@
 import { persist } from "./state.mjs";
 import fs from "node:fs";
 const file = "/data/shares.json";
-export const load = () =>
-  fs.existsSync(file)
+// Only an explicit checkbox exports a folder. Preserve explicit SMB choices
+// from the previous UI. Untyped and local folders default to private.
+export const exported = (r) =>
+  r.exportSMB === true || (r.exportSMB === undefined && r.kind === "smb");
+export function load() {
+  const obj = fs.existsSync(file)
     ? JSON.parse(fs.readFileSync(file, "utf8"))
     : { revision: 0, shares: [] };
+  obj.shares = obj.shares.map((r) => {
+    const exportSMB = exported(r);
+    return {
+      name: r.name,
+      mode: r.mode,
+      size: r.size,
+      hour: r.hour,
+      exportSMB,
+      rw: exportSMB ? r.rw : "",
+      ro: exportSMB ? r.ro : "",
+    };
+  });
+  return obj;
+}
 function check(ok, msg) {
   if (!ok) throw new Error(msg);
 }
@@ -25,10 +43,7 @@ function users(raw) {
   );
   return [...new Set(list)];
 }
-// Before folder types were introduced every saved row was an SMB draft.
-export const folderType = (row) => (row.kind === undefined ? "smb" : row.kind);
 export function validate(rows, limit = 32) {
-  const volumeNames = new Set();
   const names = new Set([
     "global",
     "homes",
@@ -54,36 +69,15 @@ export function validate(rows, limit = 32) {
       "名称重复、过长或保留。请用中英文、数字、空格、下划线和短横线。",
     );
     names.add(name.toLowerCase());
-    const kind = folderType(r);
-    check(["private", "appdata", "smb"].includes(kind), "请指定目录用途。");
-    const volumes = r.volumes === undefined ? [] : r.volumes;
-    check(
-      Array.isArray(volumes) &&
-        volumes.length <= 80 &&
-        (kind === "appdata" || !volumes.length),
-      "仅 Docker 专用目录可规划卷。",
-    );
-    for (const vol of volumes) {
+    check(typeof r.exportSMB === "boolean", "请确认 SMB 导出设置。");
+    const exportSMB = r.exportSMB;
+    const rw = exportSMB ? users(r.rw ?? "") : [],
+      ro = exportSMB ? users(r.ro ?? "") : [];
+    if (exportSMB)
       check(
-        typeof vol === "string" &&
-          /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(vol),
-        "无效的 Docker 卷名。",
+        (rw.length || ro.length) && !rw.some((u) => ro.includes(u)),
+        "导出时至少授权一个账号，同一账号不能同时读写和只读。",
       );
-      check(!volumeNames.has(vol.toLowerCase()), "同一卷不能分配给多个目录。");
-      volumeNames.add(vol.toLowerCase());
-    }
-    check(
-      kind !== "appdata" || mode !== "stage",
-      "Docker 运行目录不能定时搬移。",
-    );
-    const rw = users(r.rw ?? ""),
-      ro = users(r.ro ?? "");
-    if (kind === "smb")
-      check(
-        (rw.length || ro.length) && !rw.some((x) => ro.includes(x)),
-        "SMB 共享至少需要一个账号，同一账号不能同时读写和只读。",
-      );
-    else check(!rw.length && !ro.length, "内部目录禁止分配 SMB 权限。");
     check(["direct", "ssd", "stage"].includes(mode), "缓存模式无效");
     const size = mode === "direct" ? 0 : Number(r.size);
     check(
@@ -106,8 +100,7 @@ export function validate(rows, limit = 32) {
     );
     return {
       name,
-      kind,
-      volumes,
+      exportSMB,
       rw: rw.join(", "),
       ro: ro.join(", "),
       mode,
@@ -116,31 +109,12 @@ export function validate(rows, limit = 32) {
     };
   });
 }
-export function update(data, limit = 32, members = [], available = []) {
+export function update(data, limit = 32, members = []) {
   const obj = load(),
     rows = obj.shares;
   check(obj.revision === data.revision, "策略已在其他页面更新，请刷新页面");
   const i = data.index;
   check(Number.isInteger(i) && i >= -1 && i < rows.length, "编号无效");
-  if (data.remove !== true) {
-    check(data.kind !== undefined, "页面版本过旧，请刷新后再试。");
-    if (i >= 0 && folderType(rows[i]) === "appdata")
-      check(
-        data.kind === "appdata",
-        "Docker 专用目录不可转成共享。请另建目录。",
-      );
-    if (i >= 0 && folderType(rows[i]) !== "smb")
-      check(data.kind !== "smb", "内部目录不能直接改为 SMB 共享。");
-    if (data.kind === "appdata") {
-      check(
-        Array.isArray(data.volumes) &&
-          data.volumes.every(
-            (v) => available.includes(v) || rows[i]?.volumes?.includes(v),
-          ),
-        "卷不存在或属于进程通信。",
-      );
-    }
-  }
   if (data.remove === true) {
     check(i >= 0, "请选择已有策略");
     rows.splice(i, 1);
@@ -163,7 +137,7 @@ export function render(rows, limit = 32) {
   return (
     "[global]\n  server role = standalone server\n  server min protocol = SMB3_00\n  server signing = mandatory\n  map to guest = Never\n  invalid users = root\n  restrict anonymous = 2\n  load printers = no\n  usershare allow guests = no\n" +
     validate(rows, limit)
-      .filter((r) => r.kind === "smb")
+      .filter(exported)
       .map((r) => {
         const ids = [r.rw, r.ro].filter(Boolean).join(", ");
         return (

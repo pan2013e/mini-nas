@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import { persist, passwordCheck } from "./state.mjs";
-import { render, folderType } from "./shares.mjs";
+import { render, exported } from "./shares.mjs";
 const home = "/var/lib/samba",
   file = home + "/identities.json",
   socket = "/ipc/accounts.sock";
@@ -144,7 +144,7 @@ function change(d) {
 function preview({ shares, limit }) {
   const users = list();
   const rows = shares
-    .filter((r) => folderType(r) === "smb")
+    .filter(exported)
     .map((r) => {
       const active = (names) =>
         names

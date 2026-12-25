@@ -1,4 +1,4 @@
-import { validate, render } from "../app/shares.mjs";
+import { validate, render, exported } from "../app/shares.mjs";
 import assert from "node:assert/strict";
 const rows = [
   {
@@ -12,6 +12,7 @@ const rows = [
   { name: "Documents", rw: "family", ro: "", mode: "ssd", size: 12 },
   { name: "Video", rw: "", ro: "guest2", mode: "direct" },
 ];
+for (const row of rows) row.exportSMB = true;
 const out = validate(rows);
 assert.deepEqual(
   out.map((x) => x.size),
@@ -36,26 +37,24 @@ assert.match(render(rows), /invalid users = root/);
 for (const name of ["ROOT", "root", "Root"])
   for (const field of ["rw", "ro"])
     assert.throws(() => validate([{ ...rows[0], [field]: name }]));
-const disk = { name: "archive", kind: "private", mode: "direct" };
-const local = {
-  name: "appdata",
-  kind: "appdata",
-  mode: "ssd",
-  size: 7,
-  volumes: ["worker_data"],
-};
-const mix = [disk, local, rows[0]];
-assert.equal(validate(mix)[1].hour, null);
-assert.equal(validate(mix)[0].size, 0);
-assert.doesNotMatch(render(mix), /appdata|archive|worker_data/);
-assert.match(render(mix), /\[家人\]/);
-for (const patch of [
-  { rw: "alice" },
-  { mode: "stage", hour: 2 },
-  { kind: "smb", rw: "alice" },
-  { volumes: ["../foo"] },
-  { kind: "typo" },
-])
-  assert.throws(() => validate([{ ...local, ...patch }]));
-assert.throws(() => validate([local, { ...local, name: "other" }]));
-assert.throws(() => validate(mix, 26));
+for (const mode of ["direct", "ssd", "stage"]) {
+  const local = {
+    name: "Local",
+    mode,
+    exportSMB: false,
+    rw: "alice",
+    size: 6,
+    hour: 10,
+  };
+  const shared = { ...local, name: "Shared", exportSMB: true };
+  const config = render([local, shared]);
+  assert.doesNotMatch(config, /\[Local\]/);
+  assert.match(config, /\[Shared\]/);
+  assert.equal(validate([local])[0].rw, "");
+  assert.throws(() => validate([{ ...shared, rw: "" }]));
+  assert.throws(() => validate([{ ...shared, exportSMB: "true" }]));
+}
+assert.ok(!exported({}));
+assert.ok(!exported({ kind: "appdata" }));
+assert.ok(!exported({ kind: "smb", exportSMB: false }));
+assert.ok(exported({ kind: "smb" }));

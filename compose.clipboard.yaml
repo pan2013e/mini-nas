@@ -1,0 +1,14 @@
+services:
+  api:
+    volumes:
+      - type: bind
+        source: ./clip-ipc
+        target: /clip-ipc
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets/clip.key
+        target: /clip.key
+        read_only: true
+        bind:
+          create_host_path: false

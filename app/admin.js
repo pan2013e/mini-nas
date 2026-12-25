@@ -116,7 +116,7 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
       $("directory").append(
         el(
           "div",
-          "还没有 SMB 用户。请先创建账号，再到 SMB 共享分配权限。",
+          "还没有 SMB 用户。请先创建账号，再到存储与共享分配权限。",
           "empty",
         ),
       );
@@ -303,9 +303,7 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
     $("cacheGiB").max = cap;
     put(
       "cacheHint",
-      "部署上限 " +
-        cap +
-        " GiB。调整预算不会修改 APFS 配额、重新分区或迁移文件。",
+      "部署上限 " + cap + " GiB。调整预算不会改变 APFS 配额或现有文件。",
     );
     $("linkRows").replaceChildren();
     ui.shortcuts.forEach(linkRow);

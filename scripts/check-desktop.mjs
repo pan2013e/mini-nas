@@ -187,9 +187,13 @@ try {
           if (index >= frames.length) return;
           const frame = frames[index++];
           prev = Date.now();
-          ws.send(frame.subarray(0, 18));
-          ws.send(frame.subarray(18, 45));
-          ws.send(frame.subarray(45));
+          const transmit = () => {
+            ws.send(frame.subarray(0, 18));
+            ws.send(frame.subarray(18, 45));
+            ws.send(frame.subarray(45));
+          };
+          if (index === 1) setTimeout(transmit, 300);
+          else transmit();
         }
         if (data[0] === 4) pressed.push([data[1], data.readUInt32BE(4)]);
         if (data[0] === 5)
@@ -271,8 +275,28 @@ try {
       await page.keyboard.press("c");
       await page.keyboard.up("Control");
       await page.waitForTimeout(200);
-      console.log("input codes", pressed, "wheel", wheels);
-      assert.deepEqual(wheels, [16, 0, 16, 0, 16, 0, 16, 0]);
+      console.log("input codes", pressed, "wheel steps", wheels.length / 2);
+      assert.deepEqual(
+        wheels,
+        Array.from({ length: 24 }, () => [16, 0]).flat(),
+      );
+      console.log(await page.innerText("#streamStats"));
+      assert.match(await page.innerText("#streamStats"), /并行/);
+      wheels = [];
+      await page.getByLabel("滚轮速度").selectOption("128");
+      await canvas.dispatchEvent("wheel", {
+        deltaY: -100,
+        clientX: 100,
+        clientY: 160,
+        deltaMode: 0,
+        buttons: 0,
+      });
+      await page.waitForTimeout(400);
+      assert.deepEqual(
+        wheels,
+        Array.from({ length: 128 }, () => [8, 0]).flat(),
+      );
+      console.log("128 wheel pairs received");
       assert.deepEqual(pressed, [
         [1, 65515],
         [1, 99],
@@ -289,6 +313,7 @@ try {
       await page.locator(".inputTools select").nth(1).selectOption("Tab");
       await page.keyboard.down("Meta");
       await page.locator("#quality").focus();
+      await page.keyboard.up("Meta");
       await page.waitForTimeout(200);
       console.log("toolbar + blur releases", pressed);
       assert.deepEqual(pressed, [
@@ -303,6 +328,17 @@ try {
         [1, 65515],
         [0, 65515],
       ]);
+    }
+    if (mode === "auto") {
+      pressed = [];
+      await page.locator(".inputTools select").last().selectOption("unicode");
+      await page.keyboard.press("Comma");
+      await page.waitForTimeout(130);
+      assert.deepEqual(pressed, [
+        [1, 0x0100ff0c],
+        [0, 0x0100ff0c],
+      ]);
+      console.log("full-width comma received");
     }
     await page.close();
   }
