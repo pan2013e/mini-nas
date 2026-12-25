@@ -1,0 +1,41 @@
+"""Collect one private macmon sample. Run on macOS, not inside Docker."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sample():
+    local = ROOT / 'bin/macmon'
+    binary = os.getenv('MACMON') or (str(local) if local.exists() else 'macmon')
+    result = subprocess.check_output([binary, 'pipe', '-s', '1'], timeout=8)
+    data = json.loads(result)
+    mem = data['memory']
+    temps = data.get('temp') or {}
+    fans = data.get('fans') or []
+    chip = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'machdep.cpu.brand_string'],
+                                   text=True, timeout=2).strip()
+    return dict(at=int(time.time()), chip=chip,
+                cores=sum(len(t['cores']) for t in data.get('cpu_tiers', [])),
+                cpu=data.get('cpu_active_ratio'), gpu=data.get('gpu_active_ratio'),
+                cpuTemp=temps.get('cpu_temp_avg'), gpuTemp=temps.get('gpu_temp_avg'),
+                fan=fans[0].get('rpm') if fans else None, watts=data.get('sys_power'),
+                ram=mem['ram_total'], used=mem['ram_usage'], swap=mem.get('swap_usage'),
+                up=data.get('uptime'))
+
+
+def main():
+    folder = ROOT / 'stats'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = sample()
+    with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as tmp:
+        json.dump(info, tmp, allow_nan=False)
+    os.replace(tmp.name, folder / 'host.json')
+
+
+if __name__ == '__main__':
+    main()

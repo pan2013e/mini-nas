@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+/data/
+/stats/
+/secrets/
+/bin/
+/local/
+*.pem
+*.key
+*.crt
+node_modules/
+.DS_Store
+__pycache__/
+*.log
+*.bak

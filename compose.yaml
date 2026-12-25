@@ -1,0 +1,64 @@
+name: mini-console
+x-base: &base
+  image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+  restart: unless-stopped
+  init: true
+  working_dir: /app
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  pids_limit: 80
+  mem_limit: 256m
+  labels:
+    dev.orbstack.domains: ""
+    mini-nas.protected: "true"
+services:
+  broker:
+    <<: *base
+    network_mode: none
+    command: ["node", "broker.mjs"]
+    volumes:
+      - ./local:/settings:ro
+      - ./app/policy.mjs:/app/policy.mjs:ro
+      - ./app/broker.mjs:/app/broker.mjs:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ipc:/ipc
+  web:
+    <<: *base
+    user: "${MAC_UID:?set MAC_UID}:0"
+    environment:
+      CONSOLE_HOSTS: "${CONSOLE_HOSTS:?set CONSOLE_HOSTS}"
+      LAN_IP: "${LAN_IP:?set LAN_IP}"
+      TAIL_IP: "${TAIL_IP:-}"
+      CACHE_STATS_ENABLED: "${CACHE_STATS:-./stats}"
+    depends_on: [broker]
+    command: ["node", "server.mjs"]
+    ports:
+      - "${LAN_IP}:10443:10443"
+      - "127.0.0.1:19091:10443"
+    volumes:
+      - ./app:/app:ro
+      - ./local:/settings:ro
+      - ./secrets:/secrets:ro
+      - ./data:/data
+      - ./stats:/stats/host:ro
+      - type: bind
+        source: "${CACHE_STATS:-./stats}"
+        target: /stats/cache
+        read_only: true
+        bind:
+          create_host_path: false
+      - ipc:/ipc:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('https').get('https://127.0.0.1:10443/',{rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+volumes:
+  ipc:

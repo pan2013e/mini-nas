@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@novnc/novnc": "1.7.0",
+    "ws": "8.23.4"
+  }
+}
