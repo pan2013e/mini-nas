@@ -27,7 +27,7 @@ let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
 struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?,change:Int?,text:String?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?;var change:Int?;var text:String?;var image:Data?;var unchanged:Bool?;var skipped:Bool?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var remember:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?;var change:Int?;var text:String?;var image:Data?;var unchanged:Bool?;var skipped:Bool?}
 let speakerGuard=MainActor.assumeIsolated { SpeakerGuard(simulate:testing) }
 var encoder:Encoder?
 var owner:String?
@@ -59,19 +59,23 @@ func setImage(_ data:Data)->Bool{
 }
 @MainActor func begin(_ sdp:String,id:String,prior:Bool,height:Int,fps:Int){
     guard pending==id else{return}
+    var remember=testing && args.contains("--test-trust") && !prior
     if !testing && !prior {
         let dialog=NSAlert()
-        dialog.messageText="允许本次登录期间传输主屏幕？"
-        dialog.informativeText="仅当你刚在 Mini NAS 选择 WebRTC 时允许。此次管理中心登录期间，重新连接 Mac 后可再次开启视频。退出或登录过期后失效。只发送画面。"
+        dialog.messageText="允许此浏览器接收主屏幕？"
+        dialog.informativeText="仅在你刚登录网页桌面时允许。只发送画面。信任 30 天后可跨登录免确认，可在管理中心设置中撤销。"
         dialog.addButton(withTitle:"取消")
         dialog.addButton(withTitle:"本次登录允许")
+        dialog.addButton(withTitle:"信任 30 天")
         alert=dialog
         app.activate(ignoringOtherApps:true)
         let choice=dialog.runModal()
         alert=nil
         guard pending==id else{return}
-        guard choice == .alertSecondButtonReturn else{stop("Mac 未同意此次屏幕传输。");return}
+        remember = choice == .alertThirdButtonReturn
+        guard remember || choice == .alertSecondButtonReturn else{stop("Mac 未同意此次屏幕传输。");return}
     }
+    let remembered=remember
     let video=Encoder()
     encoder=video
     video.onFailure={ [weak video] in
@@ -87,7 +91,7 @@ func setImage(_ data:Data)->Bool{
                     guard pending==id else{video.stop();return}
                     deadline=Date().addingTimeInterval(15)
                     pending=nil
-                    finish(id,Response(sdp:answer,approved:!prior))
+                    finish(id,Response(sdp:answer,approved:!prior,remember:remembered))
                 }catch{if pending==id{stop("无法启动屏幕采集，请检查录屏权限。")}}
             }
         }

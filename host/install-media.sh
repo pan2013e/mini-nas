@@ -17,7 +17,10 @@ domain="gui/$(id -u)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p "$bundle/Contents/MacOS"
 (cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "$bundle/Contents/MacOS/rtc" .)
-swiftc -swift-version 5 -O host/main.swift host/Video.swift host/Audio.swift host/Speaker.swift host/MicRoute.swift host/Pasteboard.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
+optimization=-O
+# For the one-time update rehearsal, compile a second, distinct release build.
+if [[ ${1:-} == --compact ]];then optimization=-Osize;fi
+swiftc -swift-version 5 "$optimization" host/main.swift host/Video.swift host/Audio.swift host/Speaker.swift host/MicRoute.swift host/Pasteboard.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
 python3 - "$bundle" "$target" "$label" "$build/agent.plist" <<'PY'
 import sys,plistlib
 from pathlib import Path
@@ -28,8 +31,18 @@ Path(bundle,'Contents','Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIde
 Path(agent).write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=[str(Path(target,'Contents','MacOS',name)),str(root)],QueueDirectories=[str(root/'clip-ipc/media-in')],ThrottleInterval=1,LimitLoadToSessionType='Aqua')))
 PY
 xattr -cr "$bundle"
-codesign -fs - "$bundle/Contents/MacOS/rtc"
-codesign -fs - "$bundle"
+if [[ ${1:-} != --build-only && ( -f local/stable-signing || ${1:-} == --stable ) ]];then
+  python3 host/media-sign.py sign "$bundle"
+  mkdir -p local
+  touch local/stable-signing
+else
+  if [[ ${1:-} != --build-only && -d "$target" ]] && codesign -dr - "$target" 2>&1 | grep -q 'certificate leaf';then
+    echo "Refusing to downgrade a signed installation. Configure the signing identity first." >&2
+    exit 1
+  fi
+  codesign -fs - "$bundle/Contents/MacOS/rtc"
+  codesign -fs - "$bundle"
+fi
 codesign --verify --strict --deep "$bundle"
 plutil -lint "$build/agent.plist"
 if [[ ${1:-} == --build-only ]];then
