@@ -420,6 +420,38 @@ try {
         [0, 65507],
       ]);
       pressed = [];
+      await canvas.focus();
+      await page.keyboard.press("Control+v");
+      await page.waitForSelector("#pasteHint");
+      assert.equal(
+        await page
+          .locator("#pasteHint kbd")
+          .allTextContents()
+          .then((v) => v.join("+")),
+        "Ctrl+Shift+V",
+      );
+      await page.waitForTimeout(100);
+      assert.deepEqual(pressed, [
+        [1, 65507],
+        [1, 118],
+        [0, 118],
+        [0, 65507],
+      ]);
+      assert.ok(await canvas.evaluate((c) => c === document.activeElement));
+      await page.waitForSelector("#pasteHint", {
+        state: "hidden",
+        timeout: 4500,
+      });
+      await page.click("#clipboardMenu");
+      await page
+        .locator(".textBridge textarea")
+        .dispatchEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+      assert.ok(await page.locator("#pasteHint").isHidden());
+      await page.click('.textBridge button[aria-label="关闭"]');
+      console.log(
+        "Ctrl+V forwarded intact with expiring canvas-only shortcut hint",
+      );
+      pressed = [];
       await page.getByRole("button", { name: "⌘", exact: true }).click();
       await page.keyboard.press("s");
       await page.click("#deskOptions");

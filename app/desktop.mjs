@@ -985,6 +985,22 @@ function textTools(r, button, choice) {
       resetSend();
       compose();
     });
+  // The normal Ctrl+V still belongs to the remote app. This hint never
+  // reads clipboard data, synthesizes an input event or takes keyboard focus.
+  let hintTimer;
+  const hint = document.createElement("div");
+  hint.id = "pasteHint";
+  hint.hidden = true;
+  hint.setAttribute("role", "status");
+  hint.setAttribute("aria-atomic", "true");
+  hint.innerHTML =
+    "<span>从本机粘贴到 Mac</span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>";
+  if (call) document.getElementById("viewer").append(hint);
+  function hideHint() {
+    clearTimeout(hintTimer);
+    hint.hidden = true;
+  }
+  r._canvas.addEventListener("blur", hideHint);
   r.inputWarning = flash;
   const handled = new Set();
   const keydown = (e) => {
@@ -1007,6 +1023,22 @@ function textTools(r, button, choice) {
       !r.winHeld.size &&
       isDigit(e.key);
     if (e.isComposing) return;
+    if (
+      call &&
+      e.code === "KeyV" &&
+      e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !r.commandLatched &&
+      !r.winHeld.size &&
+      !e.repeat
+    ) {
+      hideHint();
+      if (!e.shiftKey) {
+        hint.hidden = false;
+        hintTimer = setTimeout(hideHint, 3200);
+      }
+    }
     if (
       call &&
       e.ctrlKey &&
@@ -1115,6 +1147,9 @@ function textTools(r, button, choice) {
     draft.value = "";
     panel.remove();
     r.inputWarning = null;
+    hideHint();
+    r._canvas.removeEventListener("blur", hideHint);
+    hint.remove();
     for (const event of resets)
       r._canvas.removeEventListener(event, clearDigit, true);
     window.removeEventListener("blur", clearDigit);
@@ -1587,8 +1622,12 @@ function videoControls(r, choice, menu, put) {
       }
     }
     try {
-      info.textContent = "请在 Mac 桌面确认本次屏幕传输。";
-      r.inputWarning?.("请在 Mac 确认传输");
+      info.textContent = r.screenApproved
+        ? "正在连接视频…"
+        : "请在 Mac 确认本次登录期间的屏幕传输。";
+      r.inputWarning?.(
+        r.screenApproved ? "正在连接视频…" : "请在 Mac 确认传输",
+      );
       video.className = "wanVideo";
       video.muted = true;
       video.autoplay = true;
@@ -1657,6 +1696,7 @@ function videoControls(r, choice, menu, put) {
       if (active !== s) return;
       s.requested = true;
       const { sdp } = await r.media("start", offer.sdp);
+      r.screenApproved = true;
       if (active !== s) return;
       s.timeout = setTimeout(() => fail("视频首帧超时，已保留 VNC。"), 10500);
       await pc.setRemoteDescription({ type: "answer", sdp });

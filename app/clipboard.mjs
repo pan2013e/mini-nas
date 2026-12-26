@@ -59,7 +59,7 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
   if (!fs.existsSync(secret) || !fs.existsSync(dir + "/media-in")) return null;
   const key = fs.readFileSync(secret);
   if (key.length !== 32) throw Error("Invalid media key");
-  return async ({ op, session, sdp, image }) => {
+  return async ({ op, session, sdp, image, prior = false }) => {
     if (
       !["image", "start", "alive", "stop", "status"].includes(op) ||
       !/^[a-f0-9]{64}$/.test(session)
@@ -91,6 +91,7 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
       )
         throw Error("浏览器未提供 H.264。");
       payload.sdp = sdp;
+      payload.prior = prior === true;
     }
     return exchange(
       dir,

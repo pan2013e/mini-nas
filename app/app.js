@@ -966,9 +966,12 @@ async function openViewer(version) {
     const saved = localStorage.getItem("mini-desktop-quality");
     if (["auto", "9", "6", "3", "compat"].includes(saved))
       $("quality").value = saved;
-    const { t, clipboard, mediaID, orderedInput } = await api("ticket", {
-      compact: $("quality").value !== "compat",
-    });
+    const { t, clipboard, mediaID, orderedInput, screenApproved } = await api(
+      "ticket",
+      {
+        compact: $("quality").value !== "compat",
+      },
+    );
     if (version !== routing || $("viewer").hidden) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
     socket.addEventListener("message", (event) => {
@@ -983,6 +986,7 @@ async function openViewer(version) {
     if (orderedInput)
       r.orderedInput = (cmd) => socket.send(JSON.stringify(cmd));
     if (mediaID) {
+      r.screenApproved = screenApproved;
       r.sendImage = (png) => api("clipboard/image", png, mediaID);
       r.media = (op, sdp) => api("video", { session: mediaID, op, sdp });
     }

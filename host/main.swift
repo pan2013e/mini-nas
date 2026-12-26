@@ -25,8 +25,8 @@ let key=SymmetricKey(data:keyData)
 let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
-struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?}
+struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?}
 var encoder:Encoder?
 var owner:String?
 var deadline=Date()
@@ -65,14 +65,14 @@ func setImage(_ data:Data)->Bool{
     if testing { return board.data(forType:.png)==png }
     return true
 }
-@MainActor func begin(_ sdp:String,id:String){
+@MainActor func begin(_ sdp:String,id:String,prior:Bool){
     guard pending==id else{return}
-    if !testing {
+    if !testing && !prior {
         let dialog=NSAlert()
-        dialog.messageText="允许本次网页桌面传输主屏幕？"
-        dialog.informativeText="仅当你刚在 Mini NAS 选择 WebRTC 时允许。仅发送画面，不采集声音。"
+        dialog.messageText="允许本次登录期间传输主屏幕？"
+        dialog.informativeText="仅当你刚在 Mini NAS 选择 WebRTC 时允许。此次管理中心登录期间，重新连接 Mac 后可再次开启视频。退出或登录过期后失效。只发送画面。"
         dialog.addButton(withTitle:"取消")
-        dialog.addButton(withTitle:"允许本次")
+        dialog.addButton(withTitle:"本次登录允许")
         alert=dialog
         app.activate(ignoringOtherApps:true)
         let choice=dialog.runModal()
@@ -95,7 +95,7 @@ func setImage(_ data:Data)->Bool{
                     guard pending==id else{video.stop();return}
                     deadline=Date().addingTimeInterval(15)
                     pending=nil
-                    finish(id,Response(sdp:answer))
+                    finish(id,Response(sdp:answer,approved:!prior))
                 }catch{if pending==id{stop("无法启动屏幕采集，请检查录屏权限。")}}
             }
         }
@@ -121,7 +121,7 @@ func setImage(_ data:Data)->Bool{
         }
         pending=id;owner=session
         deadline=Date().addingTimeInterval(35)
-        DispatchQueue.main.async{begin(sdp,id:id)}
+        DispatchQueue.main.async{begin(sdp,id:id,prior:request.prior==true)}
     case "alive" where owner==session && pending==nil:
         deadline=Date().addingTimeInterval(12)
         finish(id,Response())

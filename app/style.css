@@ -2004,3 +2004,42 @@ textarea {
   font-size: 13px;
   margin-top: 12px;
 }
+
+#pasteHint {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 56px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 14px;
+  background: #181c23f5;
+  color: #f4f6f9;
+  border: 1px solid #ffffff26;
+  border-radius: 10px;
+  box-shadow: 0 4px 14px #0003;
+  font-size: clamp(11px, 3vw, 13px);
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+#pasteHint[hidden] {
+  display: none;
+}
+#pasteHint span {
+  margin-right: 4px;
+}
+#pasteHint kbd {
+  font:
+    600 0.95em/1.45 system-ui,
+    sans-serif;
+  padding: 1px 6px;
+  border: 1px solid #ffffff30;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: #353b46;
+  color: #ffb580;
+}

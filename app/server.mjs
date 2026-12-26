@@ -1,3 +1,4 @@
+import { DesktopLogin } from "./desktop-login.mjs";
 import { bridge, mediaBridge, maxImage } from "./clipboard.mjs";
 const clipboard = bridge(),
   media = mediaBridge();
@@ -436,6 +437,7 @@ async function handle(req, res) {
       pending = null;
       if (!ui.desktop) {
         tickets.clear();
+        for (const login of sessions.values()) delete login.screenApproved;
         for (const ws of viewers()) ws.terminate();
       }
       return send(200, preferences());
@@ -514,9 +516,23 @@ async function handle(req, res) {
     if (op === "start") viewer.video = true;
     if (op === "stop") viewer.video = false;
     try {
-      const result = await media({ op, session, sdp });
+      // Only the server can vouch for a previous native approval, and
+      // only for this session after the new desktop finished authentication.
+      const login = sessions.get(id);
+      const prior =
+        viewer.desktopLogin.authenticated && login.screenApproved === true;
+      const result = await media({ op, session, sdp, prior });
       if (!mediaViewer(id, req, session)) return send(403, {});
       if (result.error) viewer.video = false;
+      if (
+        op === "start" &&
+        viewer.video &&
+        result.ok &&
+        result.sdp &&
+        result.approved === true &&
+        viewer.desktopLogin.authenticated
+      )
+        login.screenApproved = true;
       return send(result.error ? 400 : 200, result);
     } catch (e) {
       if (op === "start") viewer.video = false;
@@ -554,6 +570,7 @@ async function handle(req, res) {
       clipboard: !!clipboard,
       mediaID,
       orderedInput: !!clipboard,
+      screenApproved: sessions.get(id).screenApproved === true,
     });
   }
   if (
@@ -603,6 +620,7 @@ function attach(s) {
     server.handleUpgrade(req, socket, head, (ws) => {
       ws.session = ticket.id;
       ws.mediaID = ticket.mediaID;
+      ws.desktopLogin = new DesktopLogin();
       ws.once("close", () => {
         if (ws.video && media)
           media({ op: "stop", session: ws.mediaID }).catch(() => {});
@@ -626,6 +644,7 @@ function attach(s) {
       const output = new Writable({
         highWaterMark: 128 * 1024,
         write(chunk, enc, done) {
+          ws.desktopLogin.server(chunk);
           ws.send(
             chunk,
             { binary: true, compress: ticket.compact && repetitive(chunk) },
@@ -642,7 +661,10 @@ function attach(s) {
         write(chunk, _, done) {
           if (ws.readyState !== 1 || !active(ws.session, req))
             return done(Error("closed"));
-          if (Buffer.isBuffer(chunk)) return rfb.write(chunk, done);
+          if (Buffer.isBuffer(chunk)) {
+            ws.desktopLogin.client(chunk);
+            return rfb.write(chunk, done);
+          }
           let cmd;
           try {
             if (!clipboard || chunk.length > 512) throw Error();

@@ -59,6 +59,30 @@ try {
     data: Buffer.from("bad"),
   });
   assert.equal(noAuth.status(), 403);
+  const macLogin = async () => {
+    await p.click("#password");
+    await p.fill("#password", "mock");
+    await p.press("#password", "Enter");
+    await p.waitForSelector("#clipboardMenu");
+  };
+  const remember = [];
+  p.on("response", async (res) => {
+    if (
+      res.url().endsWith("/video") &&
+      res.request().postDataJSON().op === "start" &&
+      res.ok()
+    )
+      remember.push((await res.json()).approved);
+  });
+  await p.route("**/video", (r) =>
+    r.continue({
+      postData: JSON.stringify({
+        ...r.request().postDataJSON(),
+        prior: true,
+        screenApproved: true,
+      }),
+    }),
+  );
   await p.goto(url + "/desktop");
   await p.click("#secret");
   await p.fill(
@@ -66,7 +90,7 @@ try {
     fs.readFileSync(root + "/secrets/access.txt", "utf8").trim(),
   );
   await p.click("#gate button");
-  await p.waitForSelector("#clipboardMenu");
+  await macLogin();
   await p.waitForTimeout(1600);
   console.log(await p.locator("#streamStats").textContent());
   await p.click("#clipboardMenu");
@@ -134,6 +158,31 @@ try {
   await p.waitForTimeout(2200);
   assert.equal(await p.locator("#state").innerText(), "已连接");
   console.log("VNC restored");
+  assert.deepEqual(remember, [true]);
+  await p.unroute("**/video");
+  const enterVideo = async () => {
+    await macLogin();
+    await p.click("#deskOptions");
+    await p.getByLabel("画面传输").selectOption("rtc");
+    await p.waitForSelector(".wanVideo:not([hidden])");
+  };
+  await p.reload();
+  await enterVideo();
+  assert.deepEqual(remember, [true, false]);
+  await p.click("#leave");
+  await p.click("#logout");
+  await p.click("#secret");
+  await p.fill(
+    "#secret",
+    fs.readFileSync(root + "/secrets/access.txt", "utf8").trim(),
+  );
+  await p.click("#gate button");
+  await p.click("#desktop");
+  await enterVideo();
+  assert.deepEqual(remember, [true, false, true]);
+  console.log(
+    "Native prompt on first login, reuse after Mac reconnect, reset after logout passed",
+  );
   await p.click("#leave");
 } finally {
   await b.close();

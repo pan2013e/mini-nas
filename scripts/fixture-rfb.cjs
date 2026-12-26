@@ -23,16 +23,23 @@ net
           if (buf.length < 12) return;
           buf = buf.subarray(12);
           stage++;
-          s.write(Buffer.from([1, 1]));
+          s.write(Buffer.from([1, 2]));
           continue;
         }
         if (stage === 1) {
           buf = buf.subarray(1);
           stage++;
-          s.write(Buffer.alloc(4));
+          s.write(Buffer.alloc(16));
           continue;
         }
         if (stage === 2) {
+          if (buf.length < 16) return;
+          buf = buf.subarray(16);
+          stage++;
+          s.write(Buffer.alloc(4));
+          continue;
+        }
+        if (stage === 3) {
           buf = buf.subarray(1);
           stage++;
           s.write(header);
