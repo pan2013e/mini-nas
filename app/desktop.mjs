@@ -1616,6 +1616,8 @@ export class AdaptiveVideo {
   good = 0;
   poor = 0;
   cooldown = 0;
+  behind = 0;
+  retryDisplayAt = 0;
   constructor(startupMs = 0) {
     // Just a cold-start hint. Subsequent decisions use the actual video path.
     if (startupMs >= 115) this.height = 720;
@@ -1650,15 +1652,45 @@ export class AdaptiveVideo {
       (now.framesDropped ?? 0) - (prev.framesDropped ?? 0),
     );
     const decoded = now.framesDecoded - prev.framesDecoded;
-    // A single long freeze accompanied by loss is more meaningful than
-    // one noisy jitter sample. Keep the resolution and shed motion first.
+    // Detect sustained client-side presentation limits only when playback
+    // also reports discarded frames. A hidden or idle tab is not congestion.
+    const displayBound =
+      autoRate &&
+      this.fps === 60 &&
+      stats.fps >= 48 &&
+      stats.presented > 0 &&
+      stats.presented < stats.fps * 0.68 &&
+      stats.playbackDrops >= 8 &&
+      drops < 3;
+    this.behind = displayBound ? this.behind + 1 : 0;
+    if (this.behind >= 3) {
+      this.fps = 30;
+      this.retryDisplayAt = now.timestamp + 30000;
+      this.behind = this.poor = this.good = 0;
+      this.cooldown = 2;
+      return;
+    }
+    const nacks = Math.max(0, (now.nackCount ?? 0) - (prev.nackCount ?? 0));
+    const jitterRise = stats.jitter - (prev.jitter ?? Infinity) * 1000;
+    const lossBurst =
+      (nacks >= 2 && stats.jitter >= 8 && jitterRise >= 4) ||
+      (nacks >= 4 && stats.jitter >= 6 && jitterRise >= 3);
+    // packetsLost is net of late arrivals. A sudden delay jump can stall
+    // delivery even when the missing packet has already been retransmitted.
+    const span = now.timestamp - prev.timestamp;
+    const delayed =
+      nacks > 0 &&
+      stats.jitter >= 10 &&
+      jitterRise >= 6 &&
+      span >= 750 &&
+      span <= 1500 &&
+      decoded * 1000 < 48 * span;
     const frozen =
       (now.totalFreezesDuration ?? 0) - (prev.totalFreezesDuration ?? 0);
     if (
       autoRate &&
       this.fps === 60 &&
-      lost > 0 &&
-      (frozen >= 0.18 || drops >= 6)
+      (delayed || (lost > 0 && (frozen >= 0.18 || drops >= 6 || lossBurst)))
     ) {
       this.fps = 30;
       this.cooldown = 2;
@@ -1681,7 +1713,21 @@ export class AdaptiveVideo {
       stats.decoding >= (this.fps === 60 ? 16 : 28) ||
       (drops >= 3 && drops / (drops + decoded) > 0.12);
     const freezes = (now.freezeCount ?? 0) - (prev.freezeCount ?? 0);
+    const normalPromotion =
+      this.height > 720 ||
+      !autoSize ||
+      stats.buffered < 35 ||
+      stats.jitter < 8 ||
+      (stats.estimateKbps >= 7000 && nacks === 0);
+    // Do not probe 60 fps during short pauses between retransmission bursts.
+    const retrying =
+      autoRate &&
+      this.fps === 30 &&
+      (!autoSize || this.height === 1440) &&
+      stats.jitter >= 8 &&
+      nacks > 0;
     const healthy =
+      !retrying &&
       loss < 0.01 &&
       (lost === 0 || received >= 400) &&
       freezes === 0 &&
@@ -1703,10 +1749,18 @@ export class AdaptiveVideo {
       else if (autoSize && this.height > 720) this.height -= 360;
       else if (autoRate && this.fps === 30) this.fps = 15;
       else return;
-    } else if (this.good >= 3) {
+    } else if (
+      this.good >= (normalPromotion || (autoRate && this.fps === 15) ? 3 : 8)
+    ) {
       if (autoRate && this.fps === 15) this.fps = 30;
       else if (autoSize && this.height < 1440) this.height += 360;
-      else if (autoRate && this.fps === 30 && decoded >= 8) this.fps = 60;
+      else if (
+        autoRate &&
+        this.fps === 30 &&
+        decoded >= 8 &&
+        (now.timestamp ?? 0) >= this.retryDisplayAt
+      )
+        this.fps = 60;
       else return;
     } else return;
     this.cooldown = 1;
@@ -1923,12 +1977,15 @@ function videoControls(r, choice, menu, put) {
       lastProgress = performance.now();
     let displayed = 0,
       lastPaintTotal = 0,
-      paintTime = 0;
+      paintTime = 0,
+      previousDropped = null;
     const resetDisplay = () => {
       previous = null;
       lastProgress = performance.now();
       paintTime = 0;
       lastPaintTotal = displayed;
+      previousDropped = null;
+      s.auto.behind = 0;
     };
     document.addEventListener("visibilitychange", resetDisplay);
     s.clearVisibility = () =>
@@ -1990,7 +2047,15 @@ function videoControls(r, choice, menu, put) {
               : null;
           };
           if (!old || v.framesDecoded !== old.framesDecoded) lastProgress = now;
+          const discarded =
+            video.getVideoPlaybackQuality?.().droppedVideoFrames;
           r.videoStats = {
+            playbackDrops:
+              discarded != null && previousDropped != null
+                ? Math.max(0, discarded - previousDropped)
+                : 0,
+            estimateKbps: r.encoderStats?.estimateKbps,
+            recovery: v.retransmittedPacketsReceived,
             presented: paintTime
               ? Math.round(
                   (1000 * (displayed - lastPaintTotal)) / (now - paintTime),
@@ -2031,6 +2096,7 @@ function videoControls(r, choice, menu, put) {
             );
             if (s.auto.height !== height || s.auto.fps !== fps) s.refresh();
           }
+          previousDropped = discarded;
           previous = v;
           paintTime = now;
           lastPaintTotal = displayed;
@@ -2772,6 +2838,11 @@ export function monitor(r, output) {
           " · 呈现回调 " +
           (v.presented ?? "—") +
           " 次/秒";
+      if (enc?.estimateKbps)
+        playback.textContent +=
+          "\n拥塞控制建议 " + (enc.estimateKbps / 1000).toFixed(1) + " Mbps";
+      if (v?.recovery != null)
+        playback.textContent += "\n累计收到重传 " + v.recovery + " 包";
       note.textContent = v
         ? (enc
             ? "在编峰值 " +

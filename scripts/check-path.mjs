@@ -243,6 +243,104 @@ try {
     [1440, 15],
     [1080, 15],
   ]);
+  const guards = await p.evaluate(async () => {
+    const { AdaptiveVideo } = await import("/desktop.mjs");
+    const run = (autoRate, drops, burst = false) => {
+      const a = new AdaptiveVideo();
+      a.height = 1440;
+      a.fps = 60;
+      const prev = {
+        ssrc: 1,
+        packetsReceived: 0,
+        framesDecoded: 0,
+        jitter: 0.003,
+      };
+      const trace = [];
+      for (let i = 1; i <= 34; i++) {
+        a.sample(
+          {
+            ...prev,
+            timestamp: 1000 * i,
+            packetsReceived: 150,
+            framesDecoded: 60,
+            packetsLost: burst && i === 1 ? 1 : 0,
+            nackCount: burst && i === 1 ? 3 : 0,
+          },
+          prev,
+          {
+            jitter: burst ? 11 : 3,
+            buffered: 18,
+            decoding: 4,
+            fps: 60,
+            presented: 30,
+            playbackDrops: i <= 3 ? drops : 0,
+          },
+          false,
+          autoRate,
+        );
+        if ([1, 2, 3, 15, 34].includes(i)) trace.push(a.fps);
+      }
+      return trace;
+    };
+    const delayed = new AdaptiveVideo();
+    delayed.fps = 60;
+    delayed.height = 1440;
+    const prev = {
+      ssrc: 1,
+      framesDecoded: 0,
+      timestamp: 0,
+      packetsReceived: 0,
+      jitter: 0.002,
+    };
+    const recovered = {
+      ssrc: 1,
+      framesDecoded: 42,
+      timestamp: 1000,
+      packetsReceived: 100,
+      nackCount: 1,
+      packetsLost: 0,
+    };
+    const noisy = { jitter: 13, buffered: 40, decoding: 3 };
+    delayed.sample(recovered, prev, noisy, false, true);
+    const retried = [delayed.fps];
+    for (let i = 0; i < 6; i++)
+      delayed.sample(recovered, prev, noisy, false, true);
+    retried.push(delayed.fps);
+    for (let i = 0; i < 3; i++)
+      delayed.sample(
+        { ...recovered, nackCount: 0 },
+        prev,
+        { ...noisy, jitter: 3 },
+        false,
+        true,
+      );
+    retried.push(delayed.fps);
+    const weak = new AdaptiveVideo(120);
+    const sizes = Array.from({ length: 8 }, () => {
+      weak.sample(
+        { ssrc: 1, packetsReceived: 100, framesDecoded: 30 },
+        { ssrc: 1, packetsReceived: 0, framesDecoded: 0 },
+        { jitter: 10, buffered: 40, decoding: 3 },
+      );
+      return weak.height;
+    });
+    return [
+      run(true, 20),
+      run(false, 20),
+      run(true, 0),
+      run(true, 0, true)[0],
+      retried,
+      sizes,
+    ];
+  });
+  assert.deepEqual(guards, [
+    [60, 60, 30, 30, 60],
+    [60, 60, 60, 60, 60],
+    [60, 60, 60, 60, 60],
+    30,
+    [30, 30, 60],
+    [720, 720, 720, 720, 720, 720, 720, 1080],
+  ]);
   const fps = p.getByLabel("WebRTC 帧率");
   const verifyFPS = async (target) => {
     await p.waitForFunction(

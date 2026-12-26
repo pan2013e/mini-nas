@@ -9,6 +9,7 @@ struct VideoReport:Encodable {
     let merged:Int
     let peak:Int
     let targetKbps:Int
+    let estimateKbps:Int?
 }
 enum MediaError: Error { case failed }
 final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -35,11 +36,14 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sourceSize=(0,0)
     private var transfer:VTPixelTransferSession?
     private var pool:CVPixelBufferPool?
+    private var estimate:Int?
+    private var lastPressure=0.0
     private var rate=6_000_000
     private var minimumRate=1_500_000
     private var maximumRate=9_000_000
     private var requestedHeight=0
     private var requestedFPS=30
+    private var sessionMaxFPS=0
     private var captureFPS=30
     private var changingFPS=false
     private var synthetic=false
@@ -81,9 +85,23 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
                         self.connected=true
                         self.requestKey()
                     } else if cmd=="K" {self.requestKey()}
+                    if cmd.hasPrefix("B "){
+                        let feedback=cmd.split(separator:" ").dropFirst().compactMap{Int($0)}
+                        if feedback.count==2 {
+                            self.estimate=feedback[0]
+                            if feedback[1]>0,let vt=self.encoder {
+                                self.lastPressure=ProcessInfo.processInfo.systemUptime
+                                let target=max(self.minimumRate,min(self.rate,feedback[1]))
+                                if target<self.rate*9/10{
+                                    self.rate=target
+                                    VTSessionSetProperty(vt,key:kVTCompressionPropertyKey_AverageBitRate,value:target as CFNumber)
+                                }
+                            }
+                        }
+                    }
                     if cmd.hasPrefix("L "),let loss=Int(cmd.dropFirst(2)),let vt=self.encoder {
                         if loss>10 {self.rate=max(self.minimumRate,self.rate*3/4)}
-                        else if loss<3 {self.rate=min(self.maximumRate,self.rate+self.maximumRate/40)}
+                        else if loss<3 && ProcessInfo.processInfo.systemUptime-self.lastPressure>2 {self.rate=min(self.maximumRate,self.rate+self.maximumRate/40)}
                         VTSessionSetProperty(vt,key:kVTCompressionPropertyKey_AverageBitRate,value:self.rate as CFNumber)
                     }
                 }
@@ -109,7 +127,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [self] in
             let sorted=latencies.sorted()
             let p95=sorted.isEmpty ? nil:sorted[(sorted.count-1)*95/100]
-            let result=VideoReport(encoderP95:p95,merged:merged,peak:peak,targetKbps:rate/1000)
+            let result=VideoReport(encoderP95:p95,merged:merged,peak:peak,targetKbps:rate/1000,estimateKbps:estimate.map{$0/1000})
             latencies.removeAll(keepingCapacity:true);merged=0;peak=inFlight
             done(result)
         }
@@ -137,6 +155,23 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         // Preserve detail during motion without doubling the rate for 60 fps.
         let percent = fps == 60 ? 150 : (fps == 15 ? 75 : 100)
         let rates=(base.0*percent/100,base.1*percent/100,base.2*percent/100)
+        // A new session emits a large IDR. When shedding load, change cadence
+        // in place instead. Rebuild only for a new resolution, higher codec
+        // requirements or if VideoToolbox rejects runtime settings.
+        if size == (width,height), fps<=sessionMaxFPS, let vt=encoder {
+            let congested=ProcessInfo.processInfo.systemUptime-lastPressure<3
+            let next=congested ? max(rates.0,min(rate,rates.1)):rates.1
+            let update:[CFString:Any]=[
+                kVTCompressionPropertyKey_ExpectedFrameRate:fps,
+                kVTCompressionPropertyKey_MaxKeyFrameInterval:fps*4,
+                kVTCompressionPropertyKey_AverageBitRate:next]
+            if VTSessionSetProperties(vt,propertyDictionary:update as CFDictionary)==noErr {
+                (minimumRate,rate,maximumRate)=(rates.0,next,rates.2)
+                requestedFPS=fps
+                requestedHeight=limit
+                return
+            }
+        }
         var newPool:CVPixelBufferPool?
         if sourceSize != (width,height){
             if transfer==nil {
@@ -158,8 +193,8 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
           kVTCompressionPropertyKey_ProfileLevel:kVTProfileLevel_H264_Baseline_AutoLevel,
           kVTCompressionPropertyKey_AverageBitRate:rates.1,
           kVTCompressionPropertyKey_ExpectedFrameRate:fps,
-          kVTCompressionPropertyKey_MaxKeyFrameInterval:fps*3/2,
-          kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration:1.5]
+          kVTCompressionPropertyKey_MaxKeyFrameInterval:fps*4,
+          kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration:4.0]
         guard VTSessionSetProperties(vt,propertyDictionary:properties as CFDictionary)==noErr,
             VTCompressionSessionPrepareToEncodeFrames(vt)==noErr else{throw MediaError.failed}
         if let old=encoder{
@@ -172,6 +207,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         size=(width,height)
         requestedHeight=limit
         requestedFPS=fps
+        sessionMaxFPS=fps
         force=true
     }
     private func configuration(_ width:Int,_ height:Int,_ fps:Int)->SCStreamConfiguration{
@@ -221,7 +257,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
             do {
                 try self.configure(height:targetHeight,fps:targetFPS)
                 self.syncCapture()
-                if let frame=self.lastFrame {self.encode(frame)}
+                if self.force,let frame=self.lastFrame {self.encode(frame)}
             }catch{ DispatchQueue.main.async{ self.onFailure?() } }
         }
     }

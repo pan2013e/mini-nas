@@ -156,6 +156,15 @@ try {
   const { video: report } = await media({ op: "alive", session });
   assert.ok(report.peak > 0 && report.peak <= 2);
   assert.ok(report.encoderP95 > 0 && report.targetKbps > 0);
+  if (
+    answer.sdp.includes("transport-wide-cc") &&
+    answer.sdp.includes("transport-cc")
+  ) {
+    assert.ok(
+      report.estimateKbps >= 400 && report.estimateKbps <= 32000,
+      "missing receiver feedback",
+    );
+  }
   console.log("Sender queue and encode time", report);
   for (const fps of [15, 30, 60]) {
     assert.ok((await media({ op: "alive", session, height: 1440, fps })).ok);

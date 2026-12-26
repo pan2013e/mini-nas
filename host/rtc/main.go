@@ -17,7 +17,6 @@ import (
 	"net"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -69,7 +68,11 @@ func run() error {
 	se.SetIPFilter(local)
 	se.SetInterfaceFilter(func(s string) bool { return strings.HasPrefix(s, "en") || strings.HasPrefix(s, "utun") })
 	se.SetICETimeouts(5*time.Second, 10*time.Second, 2*time.Second)
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	netState := &link{origin: time.Now()}
+	api, err := netState.api(se)
+	if err != nil {
+		return err
+	}
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return err
@@ -114,7 +117,6 @@ func run() error {
 		return err
 	}
 	origin := time.Now()
-	var spreadUntil atomic.Int64
 	go func() {
 		for {
 			packets, _, e := sender.ReadRTCP()
@@ -125,12 +127,11 @@ func run() error {
 				switch x := pkt.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 					fmt.Println("K")
+				case *rtcp.TransportLayerCC:
+					netState.feedback()
 				case *rtcp.ReceiverReport:
 					for _, report := range x.Reports {
-						if report.FractionLost > 0 {
-							spreadUntil.Store(int64(time.Since(origin) + 4*time.Second))
-						}
-						fmt.Println("L", report.FractionLost)
+						netState.lossReport(report.FractionLost)
 					}
 				}
 			}
@@ -160,13 +161,14 @@ func run() error {
 		// A congested path cannot absorb keyframes as one UDP burst.
 		// Space large frames in small batches, never wait past the next frame.
 		packets := packetizer.Packetize(frame, 0)
-		span := burstSpan(len(packets), time.Duration(ticks-previous)*time.Second/90000, int64(time.Since(origin)) < spreadUntil.Load())
+		span := burstSpan(len(packets), time.Duration(ticks-previous)*time.Second/90000, int64(time.Since(netState.origin)) < netState.spreadUntil.Load())
 		previous = ticks
 		start := time.Now()
 		for i, pkt := range packets {
 			if span != 0 && i != 0 && i%4 == 0 {
 				time.Sleep(span*time.Duration(i)/time.Duration(len(packets)) - time.Since(start))
 			}
+			netState.bytes.Add(uint64(pkt.MarshalSize()))
 			if err = track.WriteRTP(pkt); err != nil {
 				return err
 			}

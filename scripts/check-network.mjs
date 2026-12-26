@@ -28,8 +28,10 @@ const profiles = [
   [12, 75, 8, 0],
   [5, 120, 14, 0.002],
   [2, 160, 22, 0.005],
+  [18, 90, 6, 0.015],
 ];
-let seed = 684328;
+let seed = Number(process.env.NETWORK_SEED ?? 684328);
+assert.ok(Number.isSafeInteger(seed) && seed >= 0 && seed <= 0xffffffff);
 function random() {
   seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
   return seed / 4294967296;
@@ -93,7 +95,16 @@ async function simulate(browser, args) {
     await page.goto("https://demo.test");
     const offer = await page.evaluate(async () => {
       const pc = (window.pc = new RTCPeerConnection({ iceServers: [] }));
-      pc.addTransceiver("video", { direction: "recvonly" });
+      const t = pc.addTransceiver("video", { direction: "recvonly" });
+      const codecs = RTCRtpReceiver.getCapabilities("video").codecs;
+      t.setCodecPreferences(
+        codecs.filter(
+          (c) =>
+            (c.mimeType.toLowerCase() === "video/h264" &&
+              c.sdpFmtpLine?.includes("packetization-mode=1")) ||
+            c.mimeType === "video/rtx",
+        ),
+      );
       pc.ontrack = ({ track }) =>
         (document.querySelector("video").srcObject = new MediaStream([track]));
       const offer = await pc.createOffer();
@@ -116,6 +127,10 @@ async function simulate(browser, args) {
       });
     const answer = await control("start");
     assert.ok(answer.sdp);
+    console.error("Negotiated", {
+      twcc: answer.sdp.includes("transport-wide-cc"),
+      nack: answer.sdp.includes(" nack"),
+    });
     const ips = Object.values(os.networkInterfaces())
       .flat()
       .map((i) => i.address);
@@ -192,6 +207,7 @@ async function simulate(browser, args) {
         ),
       );
     let prev = await read();
+    let sender = null;
     link = args;
     const seconds = Number(process.env.SAMPLE_SECONDS || 1);
     assert.ok([1, 3].includes(seconds));
@@ -211,7 +227,8 @@ async function simulate(browser, args) {
       const avg = (key, n) =>
         delta(n) > 0 ? (1000 * delta(key)) / delta(n) : null;
       const stats = {
-        jitter: 1000 * v.jitter,
+        estimateKbps: sender?.estimateKbps,
+        jitter: Math.round(1000 * v.jitter),
         buffered: avg("jitterBufferDelay", "jitterBufferEmittedCount"),
         decoding: avg("totalDecodeTime", "framesDecoded"),
       };
@@ -223,9 +240,15 @@ async function simulate(browser, args) {
       if (changed || ((i + 1) * seconds) % 3 === 0) {
         const result = await control("alive");
         assert.ok(result.ok);
+        sender = result.video;
       }
       console.log(
         JSON.stringify({
+          bw: sender?.estimateKbps,
+          target: sender?.targetKbps,
+          retransmitted: delta("retransmittedPacketsReceived"),
+          nacks: delta("nackCount"),
+          pli: delta("pliCount"),
           mbps: link[0],
           rtt: link[1],
           step: i + 1,
