@@ -1541,6 +1541,23 @@ function controls(r, anchor) {
 // Video is an optional, view-only overlay. Never stop VNC before first paint.
 function videoControls(r, choice, menu, put) {
   if (!r.media || !globalThis.RTCPeerConnection) return () => {};
+  // Persist only the rendering preference. Consent still belongs to the
+  // authenticated login, and every connection starts with a working VNC path.
+  const preference = "mini-desktop-transport";
+  function prefersRTC() {
+    try {
+      return localStorage.getItem(preference) === "rtc";
+    } catch {
+      return false;
+    }
+  }
+  function remember(mode) {
+    try {
+      localStorage.setItem(preference, mode);
+    } catch {
+      r.inputWarning?.("浏览器无法保存传输偏好");
+    }
+  }
   const info = put(menu, document.createElement("small"));
   info.className = "mediaInfo";
   let active = null,
@@ -1553,16 +1570,46 @@ function videoControls(r, choice, menu, put) {
     ],
     "vnc",
     (mode) => {
-      if (mode === "rtc") start();
-      else stop();
+      document.removeEventListener("visibilitychange", restore);
+      if (mode === "rtc") launch();
+      else {
+        remember("vnc");
+        stop();
+      }
     },
   );
   const canvas = r._canvas;
+  function launch(restoring = false) {
+    select.value = "rtc";
+    start(restoring).catch(() => stop("当前浏览器无法启动 WebRTC。"));
+  }
+  function restore() {
+    if (document.hidden) return;
+    document.removeEventListener("visibilitychange", restore);
+    if (
+      !disposed &&
+      !active &&
+      r._rfbConnectionState === "connected" &&
+      prefersRTC()
+    )
+      launch(true);
+  }
   function stop(message = "") {
     const s = active;
     active = null;
     select.value = "vnc";
     info.textContent = message;
+    if (message && !disposed && prefersRTC()) {
+      const reset = document.createElement("button");
+      reset.type = "button";
+      reset.textContent = "下次改用 VNC";
+      reset.onclick = () => {
+        remember("vnc");
+        info.textContent = "下次连接使用 VNC。";
+        r.focus();
+      };
+      info.append(" ", reset);
+    }
     if (!s) return;
     clearTimeout(s.timeout);
     clearInterval(s.timer);
@@ -1594,7 +1641,7 @@ function videoControls(r, choice, menu, put) {
         .setAttribute("aria-expanded", "true");
     }
   }
-  async function start() {
+  async function start(restoring) {
     if (active || disposed) return;
     const pc = new RTCPeerConnection({ iceServers: [] }),
       video = document.createElement("video");
@@ -1716,6 +1763,8 @@ function videoControls(r, choice, menu, put) {
           position();
           video.hidden = false;
           r.videoActive = true;
+          // Automatic fallback and teardown never overwrite a manual choice.
+          if (!restoring) remember("rtc");
           if (r._enabledContinuousUpdates) {
             RFB.messages.enableContinuousUpdates(
               r._sock,
@@ -1764,10 +1813,15 @@ function videoControls(r, choice, menu, put) {
     if (r.videoActive) active?.position();
   };
   r.positionVideo = scroll;
+  if (prefersRTC()) {
+    if (document.hidden) document.addEventListener("visibilitychange", restore);
+    else queueMicrotask(restore);
+  }
   document.getElementById("screen").addEventListener("scroll", scroll, true);
   return () => {
     disposed = true;
     r.positionVideo = null;
+    document.removeEventListener("visibilitychange", restore);
     stop();
     document
       .getElementById("screen")

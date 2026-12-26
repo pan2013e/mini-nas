@@ -68,6 +68,10 @@ try {
     await p.waitForSelector("#clipboardMenu");
   };
   const remember = [];
+  const selection = () =>
+    p.locator('select[aria-label="画面传输"]').inputValue();
+  const preference = () =>
+    p.evaluate(() => localStorage.getItem("mini-desktop-transport"));
   p.on("response", async (res) => {
     if (
       res.url().endsWith("/video") &&
@@ -94,6 +98,8 @@ try {
   await p.click("#gate button");
   await macLogin();
   await p.waitForTimeout(1600);
+  assert.equal(await selection(), "vnc");
+  assert.equal(await preference(), null);
   console.log(await p.locator("#streamStats").textContent());
   await p.click("#clipboardMenu");
   await p.evaluate(async () => {
@@ -191,14 +197,17 @@ try {
   assert.equal(await p.locator("#state").innerText(), "已连接");
   await p.tap('[data-tap="secondary"]');
   await p.setViewportSize({ width: 1360, height: 850 });
-  console.log("VNC restored");
+  assert.equal(await selection(), "vnc");
+  assert.equal(await preference(), "rtc");
+  console.log("VNC fallback preserved WebRTC preference");
   assert.deepEqual(remember, [true]);
   await p.unroute("**/video");
   const enterVideo = async () => {
+    await p.waitForSelector("#password");
+    assert.equal(await p.locator(".wanVideo").count(), 0);
     await macLogin();
-    await p.click("#deskOptions");
-    await p.getByLabel("画面传输").selectOption("rtc");
     await p.waitForSelector(".wanVideo:not([hidden])");
+    assert.equal(await selection(), "rtc");
   };
   await p.reload();
   await enterVideo();
@@ -214,6 +223,19 @@ try {
   await p.click("#desktop");
   await enterVideo();
   assert.deepEqual(remember, [true, false, true]);
+  await p.click("#deskOptions");
+  await p.getByLabel("画面传输").selectOption("vnc");
+  await p.waitForSelector(".wanVideo", { state: "detached" });
+  assert.equal(await preference(), "vnc");
+  await p.reload();
+  await macLogin();
+  await p.waitForTimeout(500);
+  assert.equal(await selection(), "vnc");
+  assert.equal(await p.locator(".wanVideo").count(), 0);
+  assert.deepEqual(remember, [true, false, true]);
+  console.log(
+    "Transport restored on refresh and login, explicit VNC persisted",
+  );
   console.log(
     "Native prompt on first login, reuse after Mac reconnect, reset after logout passed",
   );
