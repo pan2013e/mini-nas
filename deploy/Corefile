@@ -1,0 +1,8 @@
+{$CONSOLE_FQDN}:1053 {
+    errors
+    hosts {
+        {$TAIL_IP} {$CONSOLE_FQDN}
+        ttl 60
+        no_reverse
+    }
+}

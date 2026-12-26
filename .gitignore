@@ -17,3 +17,4 @@ __pycache__/
 /compose.override.yaml
 /compose.override.yml
 /clip-ipc/
+/host/rtc/rtc

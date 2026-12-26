@@ -10,7 +10,9 @@ domain="gui/$(id -u)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p bin "$HOME/Applications"
 build=$(mktemp -d bin/input.XXXXXXXX)
-bundle="$build/Mini NAS Input.app"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/mini-nas-input.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/Mini NAS Input.app"
 mkdir -p "$bundle/Contents/MacOS"
 python3 - "$bundle" "$app" "$plist.new" "$label" <<'PY'
 import plistlib,sys

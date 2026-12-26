@@ -1,0 +1,72 @@
+# Optional private HTTPS domain, split DNS and loopback health snapshot.
+# Keep these volumes independent of pre-existing Caddy installs.
+x-network-base: &edge
+  image: ${EDGE_IMAGE:-mini-nas-edge:2.11.9-cf0.2.4}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  labels: {mini-nas.protected: "true", dev.orbstack.domains: ""}
+services:
+  api:
+    volumes:
+      - ./stats/public:/snapshots:ro
+  caddy:
+    <<: *edge
+    build:
+      context: ./deploy
+      dockerfile: Caddy.Dockerfile
+      args:
+        GOPROXY: ${EDGE_GOPROXY:-https://proxy.golang.org,direct}
+    depends_on: [web]
+    ports:
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_PORT:-443}:443/tcp"
+    environment:
+      CONSOLE_FQDN: ${CONSOLE_FQDN:?set a private DNS name}
+    tmpfs: [/tmp]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        CF_API_TOKEN=$$(cat /run/secrets/cloudflare)
+        test -n "$$CF_API_TOKEN"
+        export CF_API_TOKEN
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    secrets: [cloudflare]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./secrets/lan.crt:/etc/caddy/lan.crt:ro
+      - edge-data:/data
+      - edge-config:/config
+  dns:
+    <<: *edge
+    image: coredns/coredns:1.12.4@sha256:986f04c2e15e147d00bdd51e8c51bcef3644b13ff806be7d2ff1b261d6dfbae1
+    cap_add: [NET_BIND_SERVICE]
+    command: ["-conf", "/config/Corefile"]
+    environment:
+      CONSOLE_FQDN: ${CONSOLE_FQDN}
+      TAIL_IP: ${TAIL_IP:?set Tailscale IPv4}
+    networks: [dns]
+    ports:
+      - "${TAIL_IP}:${DNS_PORT:-53}:1053/udp"
+      - "${TAIL_IP}:${DNS_PORT:-53}:1053/tcp"
+    volumes:
+      - ./deploy/Corefile:/config/Corefile:ro
+  tailnet-health:
+    <<: *edge
+    entrypoint: ["caddy", "run", "--config", "/etc/caddy/Healthfile", "--adapter", "caddyfile"]
+    tmpfs: ["/data:uid=10001,gid=10001,mode=0700,size=4m"]
+    networks: [health]
+    ports: ["127.0.0.1:${HEALTH_PORT:-18491}:8080"]
+    volumes:
+      - ./deploy/Healthfile:/etc/caddy/Healthfile:ro
+      - ./stats/public:/snapshots:ro
+networks:
+  dns: {}
+  health: {}
+volumes:
+  edge-data: {}
+  edge-config: {}
+secrets:
+  cloudflare:
+    file: ./secrets/cloudflare

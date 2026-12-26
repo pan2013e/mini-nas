@@ -1,0 +1,101 @@
+# 在另一台 Mac 重建管理中心
+
+本指南以新的 macOS 用户目录和 OrbStack 环境为起点。建议使用不受云盘同步的本机目录。默认部署只有 web、api、broker、accounts 四个服务，只有 root 能登录。扩展部署还可加入反代、分流 DNS、健康接口，以及按需使用的 Mac 原生功能。
+
+## 依赖
+
+| 组件 | 验证环境或锁定位置 |
+|---|---|
+| 主机 | Apple Silicon，macOS 27，OrbStack，Compose 5.5。测试脚本用到了 Compose 的 `!override` |
+| 初始化 | Node.js 24、npm、OpenSSL 3、Python 3.9+、Xcode Command Line Tools，使用普通登录用户 |
+| 容器 | Node、Nginx、CoreDNS 和 Caddy 基础镜像按摘要固定。Samba 来自 Alpine 仓库，验证版本为 4.23.15-r0 |
+| 浏览器 | Windows Chrome / Edge 为主要使用场景。自动化用 Mac Chrome 与 playwright-core 1.66.1 |
+| 输入、图片、视频 | Swift 5 语言模式、macOS 27 SDK、Go 1.26.12、Pion WebRTC v4.2.30。依赖见 host/rtc/go.mod 和 go.sum |
+| 监控 | 可选 macmon，验证版本 0.12.2。可执行文件置于 bin/macmon 或 PATH |
+| 可选域名 | Caddy 2.11.9、Cloudflare DNS 插件 0.2.4、CoreDNS 1.12.4 |
+
+先启动 OrbStack，确认 `docker context show` 指向目标 Mac 上的引擎。需要 Tailnet 时先安装 Tailscale 并加入网络。首次构建要下载 npm、Go、Alpine 和镜像依赖。仓库能重建功能，系统权限、网络环境和包仓库会影响结果。不要把现有 NAS 的私有配置或数据复制进 Git。
+
+## 全新桌面版
+
+只需要基础管理页时直接使用 README 中的 `./init.sh`。下面的准备脚本适用于新的桌面版部署，会启用桌面选项和剪贴板挂载，生成本机独立的密钥，不安装登录项。
+
+```sh
+./scripts/prepare-mac.sh
+```
+
+查看 `.env` 和 `local/console.json`，此时默认只监听回环。使用局域网时，先设置固定的 LAN_IP，把带端口的实际地址加入 CONSOLE_HOSTS，再生成证书。需要浏览器剪贴板 API 时应使用浏览器信任的 HTTPS 来源。只允许可信 LAN 或 Tailnet 用户访问。
+
+```sh
+./init.sh
+./host/install-clipboard.sh
+./host/install-input.sh
+./host/install-media.sh
+docker compose up -d --build
+docker compose ps
+```
+
+前两条助手安装命令按顺序运行。第二条会替换纯文本助手，最终只有一个键盘助手常驻。第三条助手安装命令构建 Mini NAS Media 与发送视频的子进程。没有图片和视频任务时，媒体助手退出。缺少 Go 或不需要图片、视频时可跳过媒体安装。纯文本模式也可跳过直接输入安装。启动后从 secrets/access.txt 获取 root 初始口令并修改，Mac 登录使用独立的系统账号。
+
+## 手动授权清单
+
+1. 在 Mac 的「系统设置 → 通用 → 共享」启用屏幕共享，限定允许的 Mac 用户。网页网关从容器连接 host.docker.internal:5900。先测试普通 VNC。
+2. 给 Mini NAS Input 授予发布键盘事件的权限。macOS 27 可在「隐私与安全」搜索「系统与 App 保护覆盖」。进入桌面选项检查直接输入状态。
+3. 双击 ~/Applications/Mini NAS Media.app 或运行下方命令请求屏幕录制。只需图片粘贴时无需授予录屏权限。若出现本地网络授权提示，请检查请求的应用身份。
+4. 需要虚拟显示器时单独配置 BetterDisplay。可参考逻辑 1280 × 720、实际 2560 × 1440、60 Hz。让虚拟屏成为主屏幕，VNC 和视频应显示同一块屏幕。脚本不改分辨率。
+5. 进入管理中心「远程桌面」，登录 Mac，选择「选项 → 画面传输 → WebRTC · 外网」。仅在自己发起请求时点击 Mac 弹窗的「允许本次」。如未获授权、连接失败或视频停止更新，保留或恢复 VNC。
+
+```sh
+open "$HOME/Applications/Mini NAS Media.app"
+```
+
+视频走浏览器到 Mac 私网 IPv4 或 Tailnet IPv4 的 UDP 直连，使用动态端口，没有公共 STUN/TURN 服务。网络策略须允许两个设备之间的 WebRTC UDP 通信。只允许 HTTPS 的路径仍可使用 VNC。屏幕由 ScreenCaptureKit 采集，VideoToolbox 进行 H.264 编码，分辨率上限 1920 × 1080，目标上限 30 fps，不传音频。键鼠仍由 VNC 传递。只允许一路视频，网页每三秒发送存活信号，失联后助手会自动停止采集。关闭网页时请使用「断开」。该功能不支持在登录窗口绕过 macOS 认证。
+
+## 可选的主机监控与网络项目
+
+```sh
+python3 host/install-stats.py --metrics --health --dry-run
+python3 host/install-stats.py --metrics --health
+```
+
+可分别启用两个采集任务。每 30 秒生成本机硬件样本 stats/host.json 和 Compose 健康摘要 stats/public/health.json。只在已配置 Tailscale 时添加 `--tailscale` 检测在线状态。健康摘要包含异常服务名，默认只在本机回环的 18491 端口提供。私有的 Surge 代理组、其他项目与业务服务的监控不在通用采集范围内。
+
+七服务部署使用独立的 compose.network.yaml。它只代理管理中心，现有其他域名需要自行加入 Caddyfile 和 DNS 配置。全新部署按以下步骤启用。
+
+1. 在 .env 设置 CONSOLE_FQDN 和 TAIL_IP，把域名加入 CONSOLE_HOSTS，保留需要的其他入口。将 COMPOSE_FILE 设为 `compose.yaml:compose.clipboard.yaml:compose.network.yaml`。没有剪贴板时省略中间文件。设置 EDGE_BIND 和 EDGE_PORT，默认回环 443。确认 53、443 端口没有冲突，检查宿主机实际监听范围。OrbStack 可能统一监听低端口，需在路由器和主机侧限制可达范围，不要转发到公网。
+2. 在 secrets/cloudflare 中写入只用于对应区域的 Cloudflare DNS 令牌，文件内容只包含令牌。此目录保持 0700，容器内的非 root 用户需能读取单独挂载的令牌和公钥证书。示例假设使用受保护的目录和本地 Compose 文件挂载。不要给 lan.key 开放读取权限。
+3. 本机 DNS 为域名配置 LAN 地址，在 Tailnet 管理端将该域名的分流解析指向 Mac 的 Tailscale 地址。CoreDNS 只服务配置的名称。保留独立的 LAN 直达入口，以应对互联网中断。
+4. 执行以下命令。使用自己的证书或其他 DNS 提供商时先替换 deploy/Caddyfile 内的证书配置。本模板的上游 TLS 信任由 init.sh 生成的 LAN 证书，SNI 为 localhost。
+
+```sh
+chmod 700 secrets
+chmod 644 secrets/lan.crt secrets/cloudflare
+docker compose config -q
+docker compose build caddy accounts
+docker compose up -d
+python3 host/health.py
+curl -fsS http://127.0.0.1:18491/v1/health
+```
+
+如果构建 Caddy 时 Go 模块下载不稳定，可在 .env 中填写 EDGE_GOPROXY 指向可用的 Go 模块代理。脚本保留 Go 校验与 TLS 证书验证。
+
+外部硬盘、缓存卷与 Immich 独立于控制台。若要显示已存在的限额卷，在该卷内建立空的容量探测目录，将 CACHE_STATS 指向其绝对路径，按实际额度填写 cacheGiB。仓库不会创建 APFS 卷、移动已有数据、启用 SMB 或替换其他远程访问工具。
+
+## 从已提交的文件验证
+
+在仓库根目录使用独立导出目录。检测脚本只在新目录运行。它会生成测试口令、创建独立 Compose 项目、使用随机回环端口与临时证书、验证反代、TCP/UDP DNS、健康摘要并删除测试项目及其卷。可选的媒体测试会用本机回环的模拟 VNC 服务验证图片上传、WebSocket 输入和视频故障回退。脚本故意让两次视频心跳失败，看到这两次 400 和随后的 VNC restored 属于预期。测试使用隔离粘贴板与合成像素，不申请录屏、发送真实按键或读取真实屏幕。不会安装或替换正式登录项。
+
+```sh
+testdir=$(mktemp -d)
+git archive HEAD | tar -x -C "$testdir"
+(cd "$testdir" && CHECK_MEDIA=1 ./scripts/check-clean.sh)
+```
+
+可省略 CHECK_MEDIA 以跳过 Go 和浏览器测试。若已具备镜像，可使用 `PREBUILT=1` 和 `EDGE_IMAGE` 指定已构建的 Caddy 镜像，需包含 Cloudflare DNS 插件。此验证不覆盖真实域名签发、真实用户授权、跨网 NAT 或外置硬盘。
+
+## 迁移、升级和撤销
+
+- 备份 .env、local/、data/、secrets/、自有覆盖文件、Samba 卷与 Caddy 数据卷。新部署会生成新的账号库和密钥。恢复时先停止写入，按对应卷名恢复，不能把新初始化当作数据恢复。
+- 环境变量和本机授权独立于 Git。剪贴板和媒体登录项包含绝对路径，移动目录后需重新安装。重新签名应用可能要求重新授权。仅更新网页时不用重装 Mac 助手。
+- 维护窗口中使用 `docker compose up -d --no-deps --force-recreate api web` 更新挂载并重载服务，当前网页桌面和管理会话会中断。不要在唯一的远程入口上做无备用连接的升级。
+- 停用采样使用 `python3 host/install-stats.py --metrics --health --remove`。停用媒体或输入助手时，分别执行 `launchctl bootout gui/$(id -u)/dev.local.mini-nas-media` 或 `launchctl bootout gui/$(id -u)/dev.local.mini-console-pasteboard`，移除对应的 ~/Library/LaunchAgents 下的 plist。停用媒体后移除空的 clip-ipc/media-in 目录，完全停用桥接时从 COMPOSE_FILE 移除 compose.clipboard.yaml，再重建 api。确认不再使用后再删除对应的应用包。在 macOS 设置中撤销相关权限。

@@ -6,6 +6,8 @@
 
 *上图为演示数据。首次启动默认只绑定回环地址，所有容器只读，远程桌面关闭。*
 
+**[新 Mac 部署与复现指南](docs/reproduce.md)** 包含可选的七服务网络项目、主机监控、输入助手、图片粘贴、WebRTC、权限和干净环境验证。
+
 ## 本机启动
 
 准备 Docker Compose、Node.js 24、npm 和 OpenSSL 3。项目针对 macOS + OrbStack，容器通过 `host.docker.internal` 访问宿主机。无需配置域名、Tailscale、外置盘或相册服务。
@@ -115,6 +117,12 @@ broker 挂载 Docker socket，具有高权限。只读挂载本身无法限制 D
 
 在 Windows Chrome 或 Edge 上，Win 默认发送 Command，Ctrl 继续发送 Control。「⌘」按钮可用于下一次按键，「发送组合键」可直接发送 ⌘ Tab、⌘ 空格等。可选的「捕获按键」需要全屏和浏览器授权。Windows 保留的系统操作仍然可能无法拦截。遇到键码不匹配时，可以切换 Win 键对应的 Meta 或 Alt 键码。窗口失去焦点时自动释放修饰键。
 
+### 外网视频与打字
+
+默认使用 VNC。安装可选的 Mini NAS Media 并授权后，可在「选项 → 画面传输」选择 WebRTC。Mac 需逐次确认，首帧到达后才暂停 VNC 画面请求，键鼠始终保留。视频会缩放到最高 1080p、30 fps，优先减轻大面积更新时的传输负担。局域网阅读小字时可切回 VNC。
+
+直接标点和后续按键复用同一条 WebSocket，网关按顺序交给输入助手和屏幕共享服务。较高延迟时提前发出增量画面请求，每次最多预取一次。性能诊断中的按键耗时统计按键到下一次画面更新的间隔，其他动画也会触发更新，数值仅供参考。统计不保留键值。快速输入可勾选「连续输入」，在本机预览、选字和分段发送，避免每个字都等待远程回显。
+
 ### 输入、鼠标与动画
 
 顶栏只保留常用操作。右侧「选项」可以调整鼠标、键盘、传输质量、缩放与滚轮。原生鼠标模式由浏览器绘制，优先根据 Mac 返回的光标形状或控件角色选择相应样式，必要时依据 VNC 光标轮廓判断。部分应用会隐藏或自绘光标，自动识别不一定准确。可以改用系统箭头或 VNC 原始光标。
@@ -143,6 +151,10 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 在工具栏「选项」底部检查授权结果。要停用直接输入，可关闭辅助功能授权，重新执行 `./host/install-clipboard.sh` 恢复只处理剪贴板的启动方式。如需完全停用，请同时移除剪贴板覆盖文件并停用启动项。
 
+### 从浏览器粘贴图片到 Mac
+
+安装 Mini NAS Media 后，在 Windows 截图或复制图片，聚焦远程画面按 Ctrl+Shift+V，或点击「选项 → 粘贴」。浏览器拒绝读取时，可打开「剪贴板」按 Ctrl+V，在预览后选择「写入 Mac」或「发送并粘贴」。普通 Ctrl+V 保持转发给远程桌面。仅当目标应用接受图片时才会插入。图片单向发送到 Mac，不从 Mac 读取图片，不监视剪贴板。PNG 最大 8 MiB、单边不超过 8192、总像素不超过 16777216。粘贴面板可将 JPEG、WebP 转为 PNG。独立的上传请求要求有效管理会话及关联的桌面连接。仅传图片时无需屏幕录制权限。
+
 ### 存储与共享
 
 ![目录导出示例](docs/folders.png)
@@ -165,7 +177,7 @@ Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，
 
 ## 验证与依赖
 
-运行 `node --test test/*.test.mjs` 检查操作策略、分组、共享校验和缓存预算。可另运行 `node scripts/check-animation.mjs` 对比两种解码路径下连续合成图像的像素与耗时。运行 `docker compose --env-file .env.example config -q` 检查示例配置。
+运行 `node --test test/*.test.mjs` 检查操作策略、分组、共享校验和缓存预算。可另运行 `node scripts/check-animation.mjs` 对比三种解码路径下连续合成图像的像素与耗时。运行 `docker compose --env-file .env.example config -q` 检查示例配置。
 
 SIMD 模块已内嵌到 `app/zrle.mjs`，部署无需编译器或外网。修改 `wasm/unpack.c` 后用带 wasm32 支持的 Clang 运行 `node scripts/build-zrle.mjs`。同一编译器版本可加 `--check` 校验。使用 `node scripts/check-animation.mjs` 验证三种路径的像素摘要与异常输入。仅解码 Worker 的响应策略允许 `wasm-unsafe-eval`，主页面保留脚本限制。
 

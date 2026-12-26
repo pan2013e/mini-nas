@@ -1,0 +1,142 @@
+import fs from "node:fs";
+import child from "node:child_process";
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+// Started only by check-clean.sh using disposable credentials and a private clipboard.
+const root = process.cwd();
+assert.match(
+  fs.readFileSync(".env", "utf8"),
+  /^COMPOSE_PROJECT_NAME=mini-check-\d+$/m,
+);
+assert.ok(
+  fs
+    .readFileSync("local/test.yaml", "utf8")
+    .includes("host.docker.internal:127.0.0.1"),
+);
+assert.match(process.argv[3], /^127\.0\.0\.1:\d+$/);
+const url = "https://" + process.argv[3];
+const helper = child.spawn(process.argv[2], [root, "--test"], {
+  stdio: "inherit",
+});
+const keyboard = child.spawn(
+  root + "/bin/test-input",
+  [root, "--test", "--text-input"],
+  { stdio: "inherit" },
+);
+const b = await chromium.launch({
+  channel: "chrome",
+  headless: true,
+  args: ["--no-proxy-server", "--disable-background-networking"],
+});
+try {
+  const p = await b.newPage({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1360, height: 850 },
+  });
+  p.setDefaultTimeout(16000);
+  p.on("pageerror", (e) => console.log("page", e.message));
+  p.on("console", (m) => console.log(m.text().slice(0, 110)));
+  p.on("response", (r) => {
+    if (r.status() >= 400)
+      console.log(r.status(), new URL(r.url()).pathname.split("/")[1]);
+  });
+  await p.route("**/health", async (r) => {
+    await new Promise((resolve) => setTimeout(resolve, 95));
+    await r.continue();
+  });
+  p.on("dialog", (d) => {
+    console.log(d.message());
+    d.dismiss();
+  });
+  let ordered = 0;
+  p.on("websocket", (ws) =>
+    ws.on("framesent", (e) => {
+      if (typeof e.payload === "string") ordered++;
+    }),
+  );
+  const noAuth = await p.request.post(url + "/clipboard/image", {
+    headers: { Origin: url, "Content-Type": "image/png" },
+    data: Buffer.from("bad"),
+  });
+  assert.equal(noAuth.status(), 403);
+  await p.goto(url + "/desktop");
+  await p.click("#secret");
+  await p.fill(
+    "#secret",
+    fs.readFileSync(root + "/secrets/access.txt", "utf8").trim(),
+  );
+  await p.click("#gate button");
+  await p.waitForSelector("#clipboardMenu");
+  await p.waitForTimeout(1600);
+  console.log(await p.locator("#streamStats").textContent());
+  await p.click("#clipboardMenu");
+  await p.evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = 1050;
+    c.height = 800;
+    const ctx = c.getContext("2d");
+    const pix = ctx.createImageData(1050, 800);
+    for (let i = 0; i < pix.data.length; i += 4) {
+      pix.data[i] = Math.random() * 255;
+      pix.data[i + 1] = i % 235;
+      pix.data[i + 2] = 43;
+      pix.data[i + 3] = 255;
+    }
+    ctx.putImageData(pix, 0, 0);
+    const file = new File(
+      [await new Promise((ok) => c.toBlob(ok))],
+      "test.png",
+      { type: "image/png" },
+    );
+    const d = new DataTransfer();
+    d.items.add(file);
+    document
+      .querySelector(".textBridge textarea")
+      .dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, clipboardData: d }),
+      );
+  });
+  await p.waitForSelector(".clipPreview img");
+  await p.click('[data-action="write"]');
+  await p.waitForFunction(() =>
+    document.querySelector(".textBridge small").textContent.includes("已写入"),
+  );
+  console.log("private PNG >128K success");
+  await p.click('.textBridge button[aria-label="关闭"]');
+  await p.selectOption("#widthMode", "unicode");
+  await p.focus("#screen canvas");
+  await p.keyboard.type("a,b!c.");
+  await p.waitForTimeout(500);
+  assert.equal(ordered, 3);
+  assert.equal(await p.locator("#state").innerText(), "已连接");
+  console.log("ordered WS", ordered, await p.locator("#state").innerText());
+  await p.click("#deskOptions");
+  await p.getByLabel("画面传输").selectOption("rtc");
+  await p.waitForTimeout(2200);
+  console.log(
+    "video",
+    await p.locator(".mediaInfo").textContent(),
+    await p.locator("#streamStats").textContent(),
+  );
+  await p.waitForFunction(
+    () =>
+      document.querySelector(".wanVideo")?.currentTime > 1 &&
+      !document.querySelector(".wanVideo").hidden,
+  );
+  await p.waitForTimeout(3200);
+  console.log(await p.locator("#streamStats").textContent());
+  await p.route("**/video", (r) =>
+    r.request().postDataJSON()?.op === "alive"
+      ? r.fulfill({ status: 400, json: { error: "offline" } })
+      : r.continue(),
+  );
+  await p.waitForSelector(".wanVideo", { state: "detached" });
+  await p.waitForTimeout(2200);
+  assert.equal(await p.locator("#state").innerText(), "已连接");
+  console.log("VNC restored");
+  await p.click("#leave");
+} finally {
+  await b.close();
+  helper.kill();
+  keyboard.kill();
+}

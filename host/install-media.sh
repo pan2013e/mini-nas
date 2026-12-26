@@ -6,13 +6,17 @@ umask 077
 mkdir -p bin
 build=$(mktemp -d bin/media.XXXXXXXX)
 app='Mini NAS Media.app'
-bundle="$build/$app"
+# Sign outside cloud-synced directories. File providers can reattach Finder
+# metadata between codesign operations, invalidating a newly built bundle.
+stage=$(mktemp -d "${TMPDIR:-/tmp}/mini-nas-media.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/$app"
 target="$HOME/Applications/$app"
 label=dev.local.mini-nas-media
 domain="gui/$(id -u)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p "$bundle/Contents/MacOS"
-(cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "../../$bundle/Contents/MacOS/rtc" .)
+(cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "$bundle/Contents/MacOS/rtc" .)
 swiftc -swift-version 5 -O host/main.swift host/Video.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
 python3 - "$bundle" "$target" "$label" "$build/agent.plist" <<'PY'
 import sys,plistlib
@@ -28,7 +32,11 @@ codesign -fs - "$bundle/Contents/MacOS/rtc"
 codesign -fs - "$bundle"
 codesign --verify --strict --deep "$bundle"
 plutil -lint "$build/agent.plist"
-if [[ ${1:-} == --build-only ]];then echo "$bundle";exit 0;fi
+if [[ ${1:-} == --build-only ]];then
+  mv "$bundle" "$build/$app"
+  echo "$build/$app"
+  exit 0
+fi
 test -f secrets/clip.key && test -d clip-ipc/out || exit 1
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" clip-ipc/media-in
 chmod 700 clip-ipc/media-in

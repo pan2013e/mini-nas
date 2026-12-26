@@ -1,0 +1,25 @@
+{
+ admin off
+ persist_config off
+ auto_https off
+}
+:8080 {
+ header {
+  -Server
+  Cache-Control no-store
+  Content-Type application/json
+  X-Content-Type-Options nosniff
+ }
+ @allowed {
+  method GET HEAD
+  path /v1/health
+ }
+ handle @allowed {
+  root * /snapshots
+  rewrite * /health.json
+  file_server
+ }
+ handle {
+  respond 404
+ }
+}

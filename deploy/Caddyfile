@@ -1,0 +1,19 @@
+{
+ admin off
+ auto_https disable_redirects
+ servers {
+  protocols h1 h2
+ }
+}
+{$CONSOLE_FQDN} {
+ tls {
+  dns cloudflare {env.CF_API_TOKEN}
+ }
+ reverse_proxy https://web:10443 {
+  header_up Host {host}
+  transport http {
+   tls_server_name localhost
+   tls_trust_pool file /etc/caddy/lan.crt
+  }
+ }
+}
