@@ -156,6 +156,53 @@ try {
       document.querySelector(".wanVideo")?.currentTime > 1 &&
       !document.querySelector(".wanVideo").hidden,
   );
+  // Exercise the receiver policy separately from the real decoder below.
+  const heights = await p.evaluate(async () => {
+    const { AdaptiveVideo } = await import("/desktop.mjs");
+    const policy = new AdaptiveVideo();
+    const baseline = {
+      ssrc: 7,
+      packetsLost: 90,
+      framesDecoded: 0,
+      packetsReceived: 0,
+    };
+    return [0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1].map((bad) => {
+      const now = {
+        ...baseline,
+        packetsLost: 90 + bad * 5,
+        framesDecoded: 50,
+        packetsReceived: 100,
+      };
+      policy.sample(now, baseline, { jitter: 8, buffered: 10, decoding: 2 });
+      return policy.height;
+    });
+  });
+  assert.deepEqual(
+    heights,
+    [1080, 1080, 1440, 1440, 1440, 1440, 1440, 1080, 1080, 1080, 720],
+  );
+  const quality = p.getByLabel("WebRTC 画质");
+  const decoded = (height) =>
+    p.waitForFunction(
+      (h) => {
+        const v = document.querySelector(".wanVideo");
+        return v?.videoWidth === (h * 16) / 9 && v.videoHeight === h;
+      },
+      height,
+      { timeout: 22000 },
+    );
+  assert.equal(await quality.inputValue(), "auto");
+  await decoded(1080);
+  await decoded(1440);
+  console.log("Automatic 1080p to 1440p promotion verified");
+  for (const h of [720, 1080, 1440]) {
+    await p.click("#deskOptions");
+    assert.ok(await p.locator("#quality").isHidden());
+    await quality.selectOption(String(h));
+    await decoded(h);
+  }
+  assert.equal(remember.length, 1);
+  console.log("Live browser resolution changes without reconnect passed");
   await p.setViewportSize({ width: 390, height: 844 });
   await p.tap('[data-tap="zoom"]');
   await p.waitForTimeout(200);
@@ -186,6 +233,7 @@ try {
     "Touch video alignment and telemetry",
     await p.locator(".playbackTiming").textContent(),
   );
+  assert.match(await p.locator("#streamStats").textContent(), /2560×1440/);
   console.log(await p.locator("#streamStats").textContent());
   await p.route("**/video", (r) =>
     r.request().postDataJSON()?.op === "alive"
@@ -198,6 +246,7 @@ try {
   await p.tap('[data-tap="secondary"]');
   await p.setViewportSize({ width: 1360, height: 850 });
   assert.equal(await selection(), "vnc");
+  assert.ok(await quality.evaluate((el) => el.parentElement.hidden));
   assert.equal(await preference(), "rtc");
   console.log("VNC fallback preserved WebRTC preference");
   assert.deepEqual(remember, [true]);
@@ -208,6 +257,8 @@ try {
     await macLogin();
     await p.waitForSelector(".wanVideo:not([hidden])");
     assert.equal(await selection(), "rtc");
+    assert.equal(await quality.inputValue(), "1440");
+    await decoded(1440);
   };
   await p.reload();
   await enterVideo();

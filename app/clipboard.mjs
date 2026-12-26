@@ -59,13 +59,17 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
   if (!fs.existsSync(secret) || !fs.existsSync(dir + "/media-in")) return null;
   const key = fs.readFileSync(secret);
   if (key.length !== 32) throw Error("Invalid media key");
-  return async ({ op, session, sdp, image, prior = false }) => {
+  return async ({ op, session, sdp, image, height, prior = false }) => {
     if (
       !["image", "start", "alive", "stop", "status"].includes(op) ||
       !/^[a-f0-9]{64}$/.test(session)
     )
       throw Error("无效的媒体操作。");
     const payload = { op, session };
+    if (height !== undefined && (op === "start" || op === "alive")) {
+      if (![720, 1080, 1440].includes(height)) throw Error("不支持该画质。");
+      payload.height = height;
+    }
     if (op === "image") {
       if (
         !Buffer.isBuffer(image) ||

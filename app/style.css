@@ -1744,6 +1744,9 @@ textarea {
   font-size: 13px;
   color: #c7cdd6;
 }
+#deskMenu label[hidden] {
+  display: none;
+}
 #viewer #deskMenu select {
   width: 63%;
   font-size: 13px;

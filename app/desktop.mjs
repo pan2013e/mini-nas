@@ -1537,6 +1537,60 @@ function controls(r, anchor) {
   };
 }
 
+// Decisions use successive receiver reports, not HTTP latency or a whole-call
+// loss average. A quiet screen is not a sign of congestion.
+export class AdaptiveVideo {
+  height = 1080;
+  good = 0;
+  poor = 0;
+  cooldown = 0;
+  sample(now, prev, stats) {
+    if (
+      !prev ||
+      now.ssrc !== prev.ssrc ||
+      now.framesDecoded <= prev.framesDecoded
+    )
+      return;
+    if (this.cooldown > 0) {
+      this.cooldown--;
+      return;
+    }
+    const received = now.packetsReceived - prev.packetsReceived;
+    if (!(received > 0)) return;
+    const lost = Math.max(0, (now.packetsLost ?? 0) - (prev.packetsLost ?? 0));
+    const loss = lost / (received + lost);
+    const drops = Math.max(
+      0,
+      (now.framesDropped ?? 0) - (prev.framesDropped ?? 0),
+    );
+    const decoded = now.framesDecoded - prev.framesDecoded;
+    const congested =
+      loss >= 0.03 ||
+      stats.jitter >= 45 ||
+      stats.buffered >= 100 ||
+      stats.decoding >= 28 ||
+      (drops >= 3 && drops / (drops + decoded) > 0.12);
+    const healthy =
+      loss < 0.01 &&
+      stats.jitter < 22 &&
+      stats.buffered != null &&
+      stats.buffered < 55 &&
+      stats.decoding != null &&
+      stats.decoding < 20 &&
+      drops <= 1;
+    this.poor = congested ? this.poor + 1 : 0;
+    this.good = healthy ? this.good + 1 : 0;
+    if (this.poor >= 2 && this.height > 720) {
+      this.height -= 360;
+      this.cooldown = 1;
+    } else if (this.good >= 3 && this.height < 1440) {
+      this.height += 360;
+      this.cooldown = 1;
+    } else return;
+    this.good = this.poor = 0;
+  }
+}
+
 // Keep all keyboard and pointer events on the authenticated VNC canvas.
 // Video is an optional, view-only overlay. Never stop VNC before first paint.
 function videoControls(r, choice, menu, put) {
@@ -1578,8 +1632,39 @@ function videoControls(r, choice, menu, put) {
       }
     },
   );
+  const videoKey = "mini-webrtc-quality";
+  const options = [
+    ["auto", "自动 · 最高 1440p"],
+    ["1440", "1440p · 文字优先"],
+    ["1080", "1080p · 均衡"],
+    ["720", "720p · 省流量"],
+  ];
+  let quality = "auto";
+  try {
+    const saved = localStorage.getItem(videoKey);
+    if (options.some(([value]) => value === saved)) quality = saved;
+  } catch {}
+  const vncRow = document.getElementById("quality").parentElement;
+  const videoQuality = choice("WebRTC 画质", options, quality, (value) => {
+    quality = value;
+    try {
+      localStorage.setItem(videoKey, value);
+    } catch {
+      r.inputWarning?.("浏览器无法保存视频画质");
+    }
+    if (active) {
+      active.auto = new AdaptiveVideo();
+      if (r.videoActive) active.refresh();
+    }
+  });
+  function qualityRow(video) {
+    vncRow.hidden = video;
+    videoQuality.parentElement.hidden = !video;
+  }
+  qualityRow(false);
   const canvas = r._canvas;
   function launch(restoring = false) {
+    qualityRow(true);
     select.value = "rtc";
     start(restoring).catch(() => stop("当前浏览器无法启动 WebRTC。"));
   }
@@ -1598,6 +1683,7 @@ function videoControls(r, choice, menu, put) {
     const s = active;
     active = null;
     select.value = "vnc";
+    qualityRow(false);
     info.textContent = message;
     if (message && !disposed && prefersRTC()) {
       const reset = document.createElement("button");
@@ -1618,6 +1704,7 @@ function videoControls(r, choice, menu, put) {
     s.video.srcObject = null;
     s.video.remove();
     r.videoStats = null;
+    r.videoSize = null;
     if (s.requested) r.media("stop").catch(() => {});
     if (r.videoActive) {
       r.videoActive = false;
@@ -1650,6 +1737,7 @@ function videoControls(r, choice, menu, put) {
       video,
       requested: false,
       observer: new ResizeObserver(position),
+      auto: new AdaptiveVideo(),
     });
     function position() {
       if (active !== s) return;
@@ -1679,12 +1767,24 @@ function videoControls(r, choice, menu, put) {
     let last = 0,
       bad = 0,
       failures = 0;
-    async function heartbeat() {
+    const desired = () =>
+      quality === "auto" ? s.auto.height : Number(quality);
+    s.refresh = () => {
+      if (s.checking) s.refreshPending = true;
+      else heartbeat(true);
+    };
+    async function heartbeat(manual = false) {
       if (active !== s || s.checking) return;
       s.checking = true;
       try {
-        await r.media("alive");
+        const height = desired();
+        await r.media("alive", undefined, height);
+        if (active !== s) return;
         failures = 0;
+        if (manual) {
+          previous = null;
+          return;
+        }
         const reports = await pc.getStats();
         const interval = (v, total, count) => {
           const before = previous?.ssrc === v.ssrc ? previous : null;
@@ -1702,8 +1802,6 @@ function videoControls(r, choice, menu, put) {
             if (bad >= 2) return fail("视频停止更新，已恢复 VNC。");
             if (active === s)
               r.videoStats = {
-                w: v.frameWidth,
-                h: v.frameHeight,
                 fps: v.framesPerSecond || 0,
                 bytes: v.bytesReceived,
                 buffered: interval(
@@ -1716,12 +1814,20 @@ function videoControls(r, choice, menu, put) {
                 lost: v.packetsLost,
                 at: performance.now(),
               };
+            if (active === s && quality === "auto" && !document.hidden) {
+              s.auto.sample(v, previous, r.videoStats);
+              if (desired() !== height) s.refreshPending = true;
+            }
             previous = v;
           }
       } catch {
         if (++failures >= 2) fail("媒体助手连接中断，已恢复 VNC。");
       } finally {
         s.checking = false;
+        if (s.refreshPending && active === s) {
+          s.refreshPending = false;
+          queueMicrotask(() => heartbeat(true));
+        }
       }
     }
     try {
@@ -1776,7 +1882,14 @@ function videoControls(r, choice, menu, put) {
             );
             r._enabledContinuousUpdates = false;
           }
-          info.textContent = "WebRTC · H.264 · 直连";
+          const showSize = () => {
+            if (active !== s) return;
+            r.videoSize = { w: video.videoWidth, h: video.videoHeight };
+            info.textContent =
+              "H.264 · 直连 · " + video.videoWidth + " × " + video.videoHeight;
+          };
+          video.onresize = showSize;
+          showSize();
           s.timer = setInterval(heartbeat, 3000);
           heartbeat();
         }
@@ -1800,7 +1913,7 @@ function videoControls(r, choice, menu, put) {
       await pc.setLocalDescription(offer);
       if (active !== s) return;
       s.requested = true;
-      const { sdp } = await r.media("start", offer.sdp);
+      const { sdp } = await r.media("start", offer.sdp, desired());
       r.screenApproved = true;
       if (active !== s) return;
       s.timeout = setTimeout(() => fail("视频首帧超时，已保留 VNC。"), 10500);
@@ -1821,6 +1934,7 @@ function videoControls(r, choice, menu, put) {
   return () => {
     disposed = true;
     r.positionVideo = null;
+    vncRow.hidden = false;
     document.removeEventListener("visibilitychange", restore);
     stop();
     document
@@ -2424,12 +2538,9 @@ export function monitor(r, output) {
         : "等待 WebRTC 统计…";
       output.textContent =
         "WebRTC · H.264" +
+        (r.videoSize ? " · " + r.videoSize.w + "×" + r.videoSize.h : "") +
         (v
           ? " · " +
-            v.w +
-            "×" +
-            v.h +
-            " · " +
             v.fps +
             " fps" +
             (v.rate !== undefined ? " · " + v.rate.toFixed(1) + " Mb/s" : "")

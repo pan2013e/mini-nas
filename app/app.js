@@ -1033,7 +1033,8 @@ async function openViewer(version) {
     if (mediaID) {
       r.screenApproved = screenApproved;
       r.sendImage = (png) => api("clipboard/image", png, mediaID);
-      r.media = (op, sdp) => api("video", { session: mediaID, op, sdp });
+      r.media = (op, sdp, height) =>
+        api("video", { session: mediaID, op, sdp, height });
     }
     r.tune($("quality").value);
     r.addEventListener("credentialsrequired", (e) => {

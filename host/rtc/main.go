@@ -10,8 +10,9 @@ import (
 	"fmt"
 	"github.com/pion/ice/v4"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 	"io"
 	"net"
 	"os"
@@ -73,7 +74,7 @@ func run() error {
 		return err
 	}
 	defer pc.Close()
-	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "desktop")
+	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "desktop")
 	if err != nil {
 		return err
 	}
@@ -122,7 +123,11 @@ func run() error {
 			}
 		}
 	}()
-	last := time.Now()
+	// Desktop frames arrive irregularly. Apply elapsed ticks to this frame,
+	// so a long idle interval never becomes a delay on the next keystroke.
+	packetizer := rtp.NewPacketizerWithOptions(1180, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)
+	origin := time.Now()
+	var previous int64
 	connected := false
 	for {
 		frame, e := block(input, 8<<20)
@@ -141,18 +146,17 @@ func run() error {
 			fmt.Println("K")
 			connected = true
 		}
-		now := time.Now()
-		delta := now.Sub(last)
-		if delta < time.Millisecond {
-			delta = time.Millisecond
+		ticks := time.Since(origin).Microseconds() * 90 / 1000
+		if ticks <= previous {
+			ticks = previous + 1
 		}
-		if delta > time.Second {
-			delta = time.Second
+		packetizer.SkipSamples(uint32(ticks - previous))
+		previous = ticks
+		for _, pkt := range packetizer.Packetize(frame, 0) {
+			if err = track.WriteRTP(pkt); err != nil {
+				return err
+			}
 		}
-		if err = track.WriteSample(media.Sample{Data: frame, Duration: delta}); err != nil {
-			return err
-		}
-		last = now
 	}
 }
 func main() {

@@ -71,7 +71,8 @@ try {
     await pc.setLocalDescription(offer);
     return offer.sdp;
   });
-  const answer = await media({ op: "start", sdp, session });
+  await assert.rejects(media({ op: "start", sdp, session, height: 4320 }));
+  const answer = await media({ op: "start", sdp, session, height: 1440 });
   if (answer.error) throw Error(answer.error);
   assert.match(answer.sdp, /a=candidate:/);
   await p.evaluate(
@@ -96,7 +97,29 @@ try {
         ]),
     ),
   );
-  assert.ok((await media({ op: "alive", session })).ok);
+  // The synthetic source has the same pixel format and dimensions as a QHD Mac.
+  // Confirm real decoded frame sizes, not just the sender's requested setting.
+  const verify = async (height) => {
+    await p.waitForFunction(
+      (h) => {
+        const v = document.querySelector("video");
+        return (
+          v.videoWidth === (h * 16) / 9 &&
+          v.videoHeight === h &&
+          pc.connectionState === "connected"
+        );
+      },
+      height,
+      { timeout: 6500 },
+    );
+    console.log("Received", (height * 16) / 9, "×", height);
+  };
+  await verify(1440);
+  for (const height of [720, 1080, 1440]) {
+    assert.ok((await media({ op: "alive", session, height })).ok);
+    await verify(height);
+  }
+  await assert.rejects(media({ op: "alive", session, height: "1440" }));
   assert.equal(
     (await media({ op: "alive", session: "b".repeat(64) })).ok,
     false,

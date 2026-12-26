@@ -44,7 +44,8 @@ if [[ -e "$target" ]];then
  test "$(/usr/libexec/PlistBuddy -c Print:CFBundleIdentifier "$target/Contents/Info.plist")" = dev.local.mininas.media
 fi
 if launchctl print "$domain/$label" >/dev/null 2>&1;then launchctl bootout "$domain/$label";fi
-if [[ -d "$target" ]];then mv "$target" "$build/previous.app";fi
+# Keep the old binary out of the application index and permission picker.
+if [[ -d "$target" ]];then mv "$target" "$build/previous.backup";fi
 if [[ -f "$plist" ]];then cp -p "$plist" "$build/previous.plist";fi
 mv "$bundle" "$target"
 cp "$build/agent.plist" "$plist"
