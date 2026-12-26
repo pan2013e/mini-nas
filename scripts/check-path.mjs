@@ -16,7 +16,7 @@ assert.ok(
 );
 assert.match(process.argv[3], /^127\.0\.0\.1:\d+$/);
 const url = "https://" + process.argv[3];
-const helper = child.spawn(process.argv[2], [root, "--test"], {
+const helper = child.spawn(process.argv[2], [root, "--test", "--test-trust"], {
   stdio: "inherit",
 });
 const keyboard = child.spawn(
@@ -43,6 +43,14 @@ try {
   // Isolate the client clipboard too. Never touch the test runner's general
   // pasteboard, even if Chrome has a persistent clipboard grant.
   await p.addInitScript(() => {
+    const RealSocket = window.WebSocket;
+    window.WebSocket = new Proxy(RealSocket, {
+      construct(target, args) {
+        const socket = new target(...args);
+        if (socket.url.includes("/vnc/")) window.fixtureSocket = socket;
+        return socket;
+      },
+    });
     const board = (window.testBoard = Object.assign(new EventTarget(), {
       text: "initial local",
       reads: 0,
@@ -118,7 +126,7 @@ try {
   const selection = () =>
     p.locator('select[aria-label="画面传输"]').inputValue();
   const preference = () =>
-    p.evaluate(() => localStorage.getItem("mini-desktop-transport"));
+    p.evaluate(() => localStorage.getItem("mini-desktop-transport-v2"));
   p.on("response", async (res) => {
     if (
       res.url().endsWith("/video") &&
@@ -142,11 +150,29 @@ try {
     "#secret",
     fs.readFileSync(root + "/secrets/access.txt", "utf8").trim(),
   );
+  await p.evaluate(() =>
+    localStorage.setItem("mini-desktop-transport-v2", "vnc"),
+  );
   await p.click("#gate button");
+  await p.check("#resumeMac");
   await macLogin();
+  await p.evaluate(() => window.fixtureSocket.close());
+  await p.waitForSelector("#retryDesk");
+  await p.waitForSelector("#clipboardMenu");
+  assert.equal(await p.locator("#auth").isVisible(), false);
+  assert.equal(
+    await p.evaluate(
+      () =>
+        Object.values(localStorage).includes("mock") ||
+        Object.values(sessionStorage).includes("mock"),
+    ),
+    false,
+  );
+  console.log("Interrupted WebSocket reconnected with page-only opt-in");
+
   await p.waitForTimeout(1600);
   assert.equal(await selection(), "vnc");
-  assert.equal(await preference(), null);
+  assert.equal(await preference(), "vnc");
   console.log(await p.locator("#streamStats").textContent());
   const unauth = await p.request.post(url + "/desktop-file", {
     headers: {
@@ -762,6 +788,7 @@ try {
   console.log("VNC fallback preserved WebRTC preference");
   assert.deepEqual(remember, [true]);
   await p.unroute("**/video");
+  await p.evaluate(() => localStorage.removeItem("mini-desktop-transport-v2"));
   const enterVideo = async () => {
     await p.waitForSelector("#password");
     assert.equal(await p.locator(".wanVideo").count(), 0);
@@ -785,7 +812,7 @@ try {
   await p.click("#gate button");
   await p.click("#desktop");
   await enterVideo();
-  assert.deepEqual(remember, [true, false, true]);
+  assert.deepEqual(remember, [true, false, false]);
   await p.click("#deskOptions");
   await p.getByLabel("画面传输").selectOption("vnc");
   await p.waitForSelector(".wanVideo", { state: "detached" });
@@ -795,14 +822,36 @@ try {
   await p.waitForTimeout(500);
   assert.equal(await selection(), "vnc");
   assert.equal(await p.locator(".wanVideo").count(), 0);
-  assert.deepEqual(remember, [true, false, true]);
+  assert.deepEqual(remember, [true, false, false]);
   console.log(
     "Transport restored on refresh and login, explicit VNC persisted",
   );
   console.log(
-    "Native prompt on first login, reuse after Mac reconnect, reset after logout passed",
+    "Native prompt on first login and reuse after Mac reconnect passed",
   );
+  await p.evaluate(() => window.fixtureSocket.close());
+  await p.waitForSelector("#password");
+  assert.equal(await p.locator("#resumeMac").isChecked(), false);
+  await p.click("#abort");
+  await p.click("#settingsTab");
+  await p.waitForSelector("#trustedRows button");
+  const labels = await p.locator("#trustedRows").textContent();
+  for (const scope of ["画面", "听 Mac", "麦克风"])
+    assert.ok(labels.includes(scope));
+  p.removeAllListeners("dialog");
+  p.on("dialog", (d) => d.accept());
+  await p.click("#trustedRows button");
+  await p.waitForFunction(() =>
+    document.getElementById("trustedRows").textContent.includes("暂无"),
+  );
+  await p.evaluate(() => localStorage.removeItem("mini-desktop-transport-v2"));
+  await p.click("#desktop");
+  await enterVideo();
+  assert.deepEqual(remember, [true, false, false, true]);
   await p.click("#leave");
+  console.log(
+    "Trusted browser across logins, three scopes, revocation and WebRTC default passed",
+  );
 } finally {
   await b.close();
   helper.kill();

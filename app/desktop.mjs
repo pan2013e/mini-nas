@@ -1826,10 +1826,13 @@ function videoControls(r, choice, menu, put) {
   if (!r.media || !globalThis.RTCPeerConnection) return () => {};
   // Persist only the rendering preference. Consent still belongs to the
   // authenticated login, and every connection starts with a working VNC path.
-  const preference = "mini-desktop-transport";
+  // A one-time migration to the new default. Subsequent manual VNC choices win.
+  const preference = "mini-desktop-transport-v2";
+  let videoRetry,
+    lastRetry = -Infinity;
   function prefersRTC() {
     try {
-      return localStorage.getItem(preference) === "rtc";
+      return localStorage.getItem(preference) !== "vnc";
     } catch {
       return false;
     }
@@ -1849,7 +1852,7 @@ function videoControls(r, choice, menu, put) {
     "画面传输",
     [
       ["vnc", "VNC · 清晰"],
-      ["rtc", "WebRTC · 外网"],
+      ["rtc", "WebRTC · 低延迟"],
     ],
     "vnc",
     (mode) => {
@@ -1922,6 +1925,7 @@ function videoControls(r, choice, menu, put) {
   qualityRow(false);
   const canvas = r._canvas;
   function launch(restoring = false) {
+    clearTimeout(videoRetry);
     qualityRow(true);
     select.value = "rtc";
     start(restoring).catch(() => stop("当前浏览器无法启动 WebRTC。"));
@@ -1938,6 +1942,7 @@ function videoControls(r, choice, menu, put) {
       launch(true);
   }
   function stop(message = "") {
+    clearTimeout(videoRetry);
     const s = active;
     active = null;
     select.value = "vnc";
@@ -2022,7 +2027,21 @@ function videoControls(r, choice, menu, put) {
     }
     s.position = position;
     function fail(reason) {
-      if (active === s) stop(reason);
+      if (active !== s) return;
+      const resume =
+        r.videoActive &&
+        r.screenApproved &&
+        prefersRTC() &&
+        performance.now() - lastRetry > 60000;
+      stop(reason);
+      if (resume && !disposed) {
+        lastRetry = performance.now();
+        videoRetry = setTimeout(() => {
+          if (document.hidden)
+            document.addEventListener("visibilitychange", restore);
+          else restore();
+        }, 6500);
+      }
     }
     let previous = null,
       failures = 0,
@@ -2163,7 +2182,7 @@ function videoControls(r, choice, menu, put) {
     try {
       info.textContent = r.screenApproved
         ? "正在连接视频…"
-        : "请在 Mac 确认本次登录期间的屏幕传输。";
+        : "请在 Mac 确认屏幕传输，可选择信任 30 天。";
       r.inputWarning?.(
         r.screenApproved ? "正在连接视频…" : "请在 Mac 确认传输",
       );
@@ -2201,7 +2220,7 @@ function videoControls(r, choice, menu, put) {
           r.videoActive = true;
           r.cancelPull();
           // Automatic fallback and teardown never overwrite a manual choice.
-          if (!restoring) remember("rtc");
+          remember("rtc");
           if (r._enabledContinuousUpdates) {
             RFB.messages.enableContinuousUpdates(
               r._sock,

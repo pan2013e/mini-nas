@@ -92,6 +92,7 @@ let session = "",
 const gi = (n) => (n / 1073741824).toFixed(1);
 async function api(path, data = {}, imageSession) {
   const r = await fetch("/" + path, {
+    ...(path === "ticket" ? { signal: AbortSignal.timeout(12000) } : {}),
     method: "POST",
     headers: {
       "Content-Type": imageSession ? "image/png" : "application/json",
@@ -114,6 +115,8 @@ async function api(path, data = {}, imageSession) {
   )
     return { image: await r.blob() };
   const body = await r.json().catch(() => ({}));
+  if (path === "ticket" && r.status === 403)
+    throw Object.assign(Error("远程桌面已被停用。"), { denied: true });
   if (!r.ok)
     throw Error(
       body.error ||
@@ -731,6 +734,7 @@ const sections = {
   "/settings/services": "links",
   "/settings/docker": "appearance",
   "/settings/network": "net",
+  "/settings/backup": "backup",
 };
 let currentPath = "",
   routing = 0,
@@ -982,16 +986,74 @@ $("preview").onclick = async () => {
   }
   $("config").hidden = false;
 };
-let stopMonitor = null;
-function teardownViewer() {
-  stopMonitor?.();
-  stopMonitor = null;
+let stopMonitor = null,
+  volatileMac = null,
+  attempts = 0,
+  retryTimer,
+  handshakeTimer,
+  connection = 0,
+  waiting = false,
+  wasConnected = false;
+const retrySteps = [1, 2, 4, 8, 15, 30];
+function releaseDesktop() {
+  clearTimeout(handshakeTimer);
+  clearTimeout(retryTimer);
+  connection++;
   const old = rfb;
   rfb = null;
-  old?.disconnect();
+  stopMonitor?.();
+  stopMonitor = null;
+  if (old && old._rfbConnectionState !== "disconnected") old.disconnect();
   $("auth").close();
   $("password").value = "";
   $("screen").replaceChildren();
+}
+function retryNow() {
+  if (!waiting || !session || currentPath !== "/desktop") return;
+  waiting = false;
+  clearTimeout(retryTimer);
+  openViewer(routing, true);
+}
+function retryDesktop(reason) {
+  if (!session || currentPath !== "/desktop" || $("viewer").hidden) return;
+  releaseDesktop();
+  waiting = true;
+  const wait = retrySteps[attempts++];
+  if (!wait) volatileMac = null;
+  const note = !navigator.onLine
+    ? "网络已断开，恢复后自动重连"
+    : wait
+      ? reason + "，" + wait + " 秒后重连"
+      : "暂时无法连接，请稍后重试";
+  put("retryNote", note);
+  put("state", "等待重连");
+  $("retryDesk").hidden = false;
+  if (wait && navigator.onLine) retryTimer = setTimeout(retryNow, wait * 1000);
+}
+$("retryNow").onclick = () => {
+  attempts = 0;
+  retryNow();
+};
+$("retryLeave").onclick = closeViewer;
+window.addEventListener("online", () => {
+  if (waiting) {
+    attempts = 0;
+    retryNow();
+  }
+});
+window.addEventListener("offline", () => {
+  if (wasConnected && !waiting) retryDesktop("网络已断开");
+});
+window.addEventListener("pagehide", () => {
+  volatileMac = null;
+});
+function teardownViewer() {
+  wasConnected = waiting = false;
+  volatileMac = null;
+  attempts = 0;
+  $("retryDesk").hidden = true;
+  releaseDesktop();
+
   if (document.fullscreenElement) document.exitFullscreen();
   $("viewer").hidden = true;
   $("panel").hidden = false;
@@ -1003,7 +1065,22 @@ function closeViewer() {
   if (history.state?.fromPage && history.length > 1) history.back();
   else navigate("/dashboard", { restore: true });
 }
-async function openViewer(version) {
+async function openViewer(version, retry = false) {
+  if (!retry) {
+    releaseDesktop();
+    volatileMac = null;
+    wasConnected = false;
+    attempts = 0;
+  }
+  waiting = false;
+  $("retryDesk").hidden = true;
+  const slot = ++connection;
+  const current = () =>
+    version === routing &&
+    slot === connection &&
+    !!session &&
+    !$("viewer").hidden;
+
   $("panel").hidden = true;
   $("viewer").hidden = false;
   clearInterval(latencyTimer);
@@ -1026,7 +1103,7 @@ async function openViewer(version) {
       loadDesktop(),
       ticket(),
     ]);
-    if (version !== routing || $("viewer").hidden) return;
+    if (!current()) return;
     // Tickets expire after 20 s. A cold client can take longer to load noVNC.
     const {
       t,
@@ -1037,8 +1114,13 @@ async function openViewer(version) {
       filesEnabled,
       audioEnabled,
     } = performance.now() - start < 15000 ? initial : await ticket();
-    if (version !== routing || $("viewer").hidden) return;
+    if (!current()) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
+    let terminal = false,
+      usedSaved = false;
+    socket.addEventListener("close", (e) => {
+      if (e.code === 4003) terminal = true;
+    });
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       event.stopImmediatePropagation();
@@ -1052,6 +1134,13 @@ async function openViewer(version) {
         r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
     });
     const r = (rfb = new Desktop($("screen"), socket));
+    const deadline = () => {
+      clearTimeout(handshakeTimer);
+      handshakeTimer = setTimeout(() => {
+        if (current() && rfb === r) retryDesktop("连接超时");
+      }, 16000);
+    };
+    deadline();
     r.ticketRTT = ticketRTT;
     put("scale", "原始尺寸");
     if (clipboard)
@@ -1081,7 +1170,22 @@ async function openViewer(version) {
     }
     r.tune($("quality").value);
     r.addEventListener("credentialsrequired", (e) => {
+      if (!current()) return;
+      clearTimeout(handshakeTimer);
       const user = e.detail.types.includes("username");
+      if (
+        retry &&
+        volatileMac &&
+        !usedSaved &&
+        (!user || volatileMac.username)
+      ) {
+        usedSaved = true;
+        deadline();
+        r.sendCredentials({ ...volatileMac });
+        return;
+      }
+      volatileMac = null;
+      $("retryDesk").hidden = true;
       $("userLabel").hidden = !user;
       $("username").required = user;
       $("credentials").reset();
@@ -1089,29 +1193,58 @@ async function openViewer(version) {
       $("auth").showModal();
       $(user ? "username" : "password").focus();
     });
+    r.addEventListener("securityfailure", () => {
+      terminal = true;
+      if (current()) volatileMac = null;
+    });
     r.addEventListener("connect", () => {
+      if (!current()) return;
+      attempts = 0;
+      wasConnected = true;
+      clearTimeout(handshakeTimer);
+      $("retryDesk").hidden = true;
+      r._rfbCredentials = {};
       put("state", "已连接");
       stopMonitor = monitor(r, $("streamStats"));
       r.focus();
     });
     r.addEventListener("disconnect", () => {
-      if (rfb === r) {
+      if (!current() || rfb !== r) return;
+      if (terminal) {
         closeViewer();
-        alert("屏幕共享连接已结束，请确认 Mac 账号和屏幕共享权限。");
+        alert("Mac 登录失败或授权已撤销，请重新连接。");
+        return;
       }
+      if (usedSaved && !r.wasLive) volatileMac = null;
+      retryDesktop("连接中断");
+    });
+    r.addEventListener("connect", () => {
+      r.wasLive = true;
     });
   } catch (e) {
-    if (version !== routing) return;
-    closeViewer();
-    alert(e.message);
+    if (!current()) return;
+    if (e.denied) {
+      closeViewer();
+      alert(e.message);
+      return;
+    }
+    retryDesktop("暂时无法连接");
   }
 }
 $("credentials").onsubmit = (e) => {
   e.preventDefault();
-  rfb.sendCredentials({
+  if (!rfb) return;
+  const login = {
     username: $("username").value,
     password: $("password").value,
-  });
+  };
+  volatileMac = $("resumeMac").checked ? login : null;
+  clearTimeout(handshakeTimer);
+  const currentClient = rfb;
+  handshakeTimer = setTimeout(() => {
+    if (rfb === currentClient) retryDesktop("登录超时");
+  }, 16000);
+  rfb.sendCredentials({ ...login });
   $("password").value = "";
   $("auth").close();
 };

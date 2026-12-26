@@ -20,6 +20,8 @@ import {
 import crypto from "node:crypto";
 
 import { WebSocketServer, createWebSocketStream } from "ws";
+import { Trust, browserKey } from "./trust.mjs";
+const trust = new Trust();
 const settings = readConfig();
 const userFile = "/data/root.json",
   settingsFile = "/data/settings.json";
@@ -179,11 +181,15 @@ const probe = (port) =>
 let snapshotUntil = 0;
 let pending = null,
   busy = false;
-function broker(path, body = undefined) {
+function broker(path, body = undefined, vault = false) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
-        socketPath: body ? "/users/accounts.sock" : "/ipc/broker.sock",
+        socketPath: vault
+          ? "/vault-ipc/vault.sock"
+          : body
+            ? "/users/accounts.sock"
+            : "/ipc/broker.sock",
         path,
         method: "POST",
         timeout: 36000,
@@ -340,6 +346,29 @@ async function uploadImage(req, send) {
     imageBusy = false;
   }
 }
+const vaultEnabled = process.env.CONSOLE_VAULT === "1";
+let lastSnapshot = 0;
+async function snapshotJob(action) {
+  if (!vaultEnabled) throw Error("未启用备份组件。");
+  if (editing || busy || checking) throw Error("配置正在更新，请稍后重试。");
+  if (action === "create" && Date.now() - lastSnapshot < 60000)
+    throw Error("上次备份不足一分钟。");
+  editing = true;
+  try {
+    const result = await broker("/" + action, undefined, true);
+    if (result.checked && !action.startsWith("verify/"))
+      lastSnapshot = Date.now();
+    return result;
+  } finally {
+    editing = false;
+  }
+}
+if (vaultEnabled) {
+  const daily = () =>
+    snapshotJob("daily").catch(() => console.error("Daily snapshot deferred"));
+  setTimeout(daily, 30000).unref();
+  setInterval(daily, 3600000).unref();
+}
 let editing = false;
 async function handle(req, res) {
   const send = (code, data) => {
@@ -428,6 +457,7 @@ async function handle(req, res) {
       passwordCheck(data.password);
       const next = { ...(await credential(data.password)), initial: false };
       if (!active(id, req)) return send(401, {});
+      trust.reset();
       persist(userFile, next);
       root = next;
       sessions.clear();
@@ -439,6 +469,44 @@ async function handle(req, res) {
     } finally {
       checking = false;
     }
+  }
+  if (url === "/backup") {
+    if (!vaultEnabled) return send(200, { enabled: false });
+    if (!["list", "create", "verify"].includes(data.op)) return send(400, {});
+    if (
+      data.op === "verify" &&
+      !/^console-\d{8}-\d{6}-[0-9a-f]{8}\.nasbak$/.test(data.name)
+    )
+      return send(400, {});
+    try {
+      const result = await snapshotJob(
+        data.op === "verify" ? "verify/" + data.name : data.op,
+      );
+      return send(200, { enabled: true, ...result });
+    } catch (e) {
+      return send(409, {
+        error:
+          e.code === 400
+            ? e.message
+            : "备份组件暂不可用或操作频繁，请稍后重试。",
+      });
+    }
+  }
+  if (url === "/trust/list")
+    return send(200, { browsers: trust.view(browserKey(req)) });
+  if (url === "/trust/revoke") {
+    const key = trust.revoke(data.id);
+    if (!key) return send(404, { error: "信任记录不存在或已过期。" });
+    for (const login of sessions.values())
+      if (login.once)
+        for (const k of Object.keys(login.once))
+          if (login.once[k] === key) delete login.once[k];
+    for (const ws of viewers())
+      if (ws.browser === key) {
+        ws.revoked = true;
+        ws.close(4003, "revoked");
+      }
+    return send(200, { browsers: trust.view(browserKey(req)) });
   }
   if (url === "/settings")
     return send(200, {
@@ -457,13 +525,14 @@ async function handle(req, res) {
         { ...data, revision: ui.revision + 1 },
         used,
       );
+      if (!next.desktop) trust.reset();
       persist(settingsFile, next);
       ui = next;
       checkUntil = 0;
       pending = null;
       if (!ui.desktop) {
         tickets.clear();
-        for (const login of sessions.values()) delete login.screenApproved;
+        for (const login of sessions.values()) delete login.once;
         for (const ws of viewers()) ws.terminate();
       }
       return send(200, preferences());
@@ -589,12 +658,18 @@ async function handle(req, res) {
       viewer.voices.add(channel);
     }
     try {
-      const reply = await media({ op, session, channel, sdp });
+      const login = sessions.get(id),
+        epoch = trust.epoch;
+      const key = viewer.browser === browserKey(req) ? viewer.browser : null;
+      const prior = op === "audioStart" && trust.allowed(key, channel, login);
+      const reply = await media({ op, session, channel, sdp, prior });
       if (mediaViewer(id, req, session) !== viewer) {
         if (op === "audioStart")
           media({ op: "audioStop", channel, session }).catch(() => {});
         return send(403, {});
       }
+      if (op === "audioStart" && viewer.voices.has(channel))
+        trust.grant(key, channel, login, reply, req, epoch);
       if (op === "audioStop" || (op === "audioStart" && !reply.ok))
         viewer.voices.delete(channel);
       return send(reply.ok ? 200 : 400, reply);
@@ -620,23 +695,18 @@ async function handle(req, res) {
     if (op === "start") viewer.video = true;
     if (op === "stop") viewer.video = false;
     try {
-      // Only the server can vouch for a previous native approval, and
-      // only for this session after the new desktop finished authentication.
-      const login = sessions.get(id);
-      const prior =
-        viewer.desktopLogin.authenticated && login.screenApproved === true;
+      const login = sessions.get(id),
+        epoch = trust.epoch;
+      const key =
+        viewer.desktopLogin.authenticated && viewer.browser === browserKey(req)
+          ? viewer.browser
+          : null;
+      const prior = trust.allowed(key, "screen", login);
       const result = await media({ op, session, sdp, prior, height, fps });
-      if (!mediaViewer(id, req, session)) return send(403, {});
+      if (mediaViewer(id, req, session) !== viewer) return send(403, {});
       if (result.error) viewer.video = false;
-      if (
-        op === "start" &&
-        viewer.video &&
-        result.ok &&
-        result.sdp &&
-        result.approved === true &&
-        viewer.desktopLogin.authenticated
-      )
-        login.screenApproved = true;
+      if (op === "start" && viewer.video)
+        trust.grant(key, "screen", login, result, req, epoch);
       return send(result.error ? 400 : 200, result);
     } catch (e) {
       if (op === "start") viewer.video = false;
@@ -667,8 +737,10 @@ async function handle(req, res) {
   if (ui.desktop && url === "/ticket") {
     const t = token();
     const mediaID = media ? token() : null;
+    const browser = media ? browserKey(req, res) : null;
     tickets.set(t, {
       mediaID,
+      browser,
       id,
       compact: data.compact === true,
       until: Date.now() + 20000,
@@ -680,7 +752,7 @@ async function handle(req, res) {
       orderedInput: !!clipboard,
       filesEnabled,
       audioEnabled: !!media,
-      screenApproved: sessions.get(id).screenApproved === true,
+      screenApproved: trust.allowed(browser, "screen", sessions.get(id)),
     });
   }
   if (
@@ -766,8 +838,17 @@ function attach(s) {
     server.handleUpgrade(req, socket, head, (ws) => {
       ws.session = ticket.id;
       ws.mediaID = ticket.mediaID;
+      ws.browser = ticket.browser === browserKey(req) ? ticket.browser : null;
       ws.desktopLogin = new DesktopLogin();
       ws.voices = new Set();
+      // Browser WebSockets respond to protocol pings even for idle desktops.
+      let pong = Date.now();
+      ws.on("pong", () => (pong = Date.now()));
+      const heartbeat = setInterval(() => {
+        if (ws.readyState !== 1 || Date.now() - pong > 30000) ws.terminate();
+        else ws.ping();
+      }, 10000);
+      ws.once("close", () => clearInterval(heartbeat));
       ws.once("close", () => {
         for (const channel of ws.voices)
           media({ op: "audioStop", channel, session: ws.mediaID }).catch(

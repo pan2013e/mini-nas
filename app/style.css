@@ -2450,3 +2450,53 @@ textarea {
   color: #ffc599;
   box-shadow: inset 0 -2px #ed985f;
 }
+#retryDesk {
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(92vw, 350px);
+  padding: 24px;
+  border-radius: 14px;
+  background: #23262c;
+  color: #eee;
+  text-align: center;
+  box-shadow: 0 6px 32px #0006;
+}
+#retryNote {
+  display: block;
+  margin-bottom: 16px;
+}
+#retryDesk button {
+  color: #242933;
+  margin: 4px;
+}
+#credentials .retryChoice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+#credentials .retryChoice input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #de571a;
+}
+#credentials small,
+#trustedRows small {
+  display: block;
+  color: #667080;
+  margin: 4px 0;
+}
+#trustedRows .row {
+  margin: 10px 0;
+  border-top: 1px solid #eee;
+  padding-top: 10px;
+}
+#vaultRows{max-height:320px;overflow:auto}
+#vaultRows .row {padding:10px 0;border-top:1px solid var(--rule);margin:0;gap:10px}
+#vaultRows small,#restoreExample{display:block;color:#606a79;overflow-wrap:anywhere}
+#vaultRows button{flex:none}
+#restoreExample:not(:empty){background:#f5f6f8;padding:12px;border-radius:8px}

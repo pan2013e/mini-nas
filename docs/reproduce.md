@@ -43,7 +43,7 @@ docker compose ps
 2. 给 Mini NAS Input 授予发布键盘事件的权限。macOS 27 可在「隐私与安全」搜索「系统与 App 保护覆盖」。进入桌面选项检查直接输入状态。
 3. 双击 ~/Applications/Mini NAS Media.app 或运行下方命令请求屏幕录制。只用剪贴板无需录屏权限。若 macOS 提示粘贴访问，请确认操作来自你刚才授权的 Mini NAS Media。图片回传和可选文本同步需要新版媒体助手，升级后重启管理 API 并刷新网页。若出现本地网络授权提示，请检查请求的应用身份。
 4. 需要虚拟显示器时单独配置 BetterDisplay。可参考逻辑 1280 × 720、实际 2560 × 1440、60 Hz。让虚拟屏成为主屏幕，VNC 和视频应显示同一块屏幕。脚本不改分辨率。
-5. 进入管理中心「远程桌面」，登录 Mac，选择「选项 → 画面传输 → WebRTC · 外网」。仅在自己发起请求时点击 Mac 弹窗的「本次登录允许」。同一次管理登录内重新通过 Mac 认证可以复用确认。退出或过期后需要重新确认。如未获授权、连接失败或视频停止更新，保留或恢复 VNC。
+5. 进入管理中心「远程桌面」，登录 Mac，首次自动尝试 WebRTC。在首次请求画面、收听和麦克风时，只批准自己发起的请求。可选择本次管理登录或为此浏览器单独信任 30 天。在「设置 → 常规」撤销。若视频连接失败或停止更新，保留或恢复 VNC。
 
 ```sh
 open "$HOME/Applications/Mini NAS Media.app"
@@ -114,3 +114,26 @@ git archive HEAD | tar -x -C "$testdir"
 4. 停用前关闭网页麦克风，确认系统输入已恢复。删除 `local/virtual-mic` 标记后重启媒体助手。卸载时只将上述 MiniMic.driver 移出 HAL 目录，重启 macOS 或重新加载音频服务。不要移除其他插件。
 
 固定格式为 48 kHz 单声道浮点 PCM。桥接只将 WebRTC Opus 解码后的音频写入专用隐藏端点。没有写入端时虚拟输入返回静音。若别的应用在使用默认输入，它也可能接收浏览器声音。
+
+## 签名与备份
+
+### 在同一台 Mac 上保持签名身份
+
+安装 OpenSSL 3 和 Xcode 命令行工具。使用 `python3 host/media-sign.py init` 初始化一次，再用 `host/install-media.sh --stable` 安装。之后普通安装会读取 `local/stable-signing`，保留同一证书签名。启用机身静音保护的标记独立保留。首次从临时签名切换时应重新授权。可用 `codesign -dr - "$HOME/Applications/Mini NAS Media.app"` 查看身份。仅用于本机，不是可分发的 Developer ID 签名，不改变系统信任或隐私数据库。
+
+专用钥匙串位于当前用户 Library/Application Support/Mini NAS/Signing，其私钥不可导出，解锁材料也只允许本用户访问。不要把此目录挂载进 Docker。换机、丢失身份或系统要求重新授权时需重新配对。迁移到新 Mac 需先在新机初始化身份。独立测试包仍使用临时签名。
+
+### 管理中心备份
+
+1. 在部署目录运行 `node scripts/vault.mjs init`。默认在 `~/Library/Application Support/Mini NAS/Recovery/console.key` 创建随机密钥，备份放在同级的 `Archives`。可用 MINI_VAULT_HOME 指定两个目录的父目录。请将备份和密钥分别保存在其他可信介质，同盘存储无法防护磁盘损坏。密钥丢失无法恢复。
+2. 项目需有 `compose.override.yaml`，没有额外覆盖时可在该文件中写入 `services: {}`。将 `compose.backup.yaml` 追加到 .env 的 COMPOSE_FILE，保留所有已有覆盖。执行 `docker compose up -d --no-deps vault api web`，若更新 nginx 配置还需重新加载 web。API 重启后需要重新登录。新增 vault 不开放网络，不挂载 Docker socket，使用独立 Unix socket，只有它持有恢复密钥。每次在宿主机替换 .env、密钥或覆盖文件后应重建 vault。
+3. API 启动约 30 秒后首次检查，此后每小时检查。距离上次成功备份至少 24 小时会新建一份。最多 366 份，满后停止新增，不自动删除旧档。成功文件先写入临时文件，验证后才发布。每份明文上限 32 MiB。备份时阻止并发的管理写入，读两次并比较以检测外部变化。当前只有 accounts 使用 Samba 账号库，未来新增独立 smbd 前需改用原生一致性快照或离线备份。
+4. 范围包括 .env、compose.override.yaml、local、secrets、管理员凭据、界面设置、共享策略及 Samba 卷。使用 Node.js 自带 AES-256-GCM 认证加密。排除浏览器信任、活动登录、Mac 代码签名私钥、桌面收发文件、外部网络服务私有目录、DNS 和反代的独立卷、Immich 和照片。应另外保存这些数据及对应代码版本。此功能不代替整机备份。
+
+### 恢复演练
+
+使用当前仓库的脚本，先执行 `node scripts/vault.mjs verify <备份文件>`。恢复时使用 `node scripts/vault.mjs restore <备份文件> <尚不存在的目录> --new-volume`。如需指定恢复密钥，将 MINI_RECOVERY_KEY 指向其文件。恢复器在认证通过后才创建目录，拒绝覆盖原目录或使用已有卷。带 --new-volume 时须预先准备 Compose 使用的 Node 镜像，命令会另外创建并回读验证一个独立 Samba 卷。
+
+在相同版本的新仓库中核对恢复的配置、路径、Mac UID、证书和端口。将恢复目录中的 .env、compose.override.yaml、data、local、secrets 放入新部署，在独立的 Compose 覆盖文件中将 volumes.samba.name 设置成恢复器打印的卷名，并设 external 为 true。不要把明文解包目录提交到 Git。先在隔离网络和独立项目中验证，禁止把旧项目的其他外部卷指向测试环境。验证通过再安排切换。网页只允许创建及校验，无法覆盖在线卷。
+
+独立测试可在全新导出目录中运行 `scripts/check-vault.sh`，需要安装 Chrome、playwright-core 和已构建的本地 accounts 镜像。它会创建临时账户、生成备份、检查网页、恢复到新卷、通过 pdbedit 验证账号并删除测试卷。

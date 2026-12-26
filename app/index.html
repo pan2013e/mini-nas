@@ -1154,6 +1154,7 @@ SOFTWARE.
               ><button data-section="links">服务检查</button
               ><button data-section="appearance">Docker 与权限</button
               ><button data-section="net">网络与部署</button>
+              <button data-section="backup">备份与恢复</button>
             </aside>
             <article id="prefForm">
               <section id="general">
@@ -1203,6 +1204,11 @@ SOFTWARE.
                     <p id="passHint"></p>
                   </div>
                   <button id="prefPassword">修改密码</button>
+                </div>
+                <div class="line">
+                  <h3>受信任的浏览器</h3>
+                  <p>画面、收听与麦克风分别授权 30 天。仍需登录管理中心和 Mac。撤销会断开对应浏览器的桌面。</p>
+                  <div id="trustedRows" aria-live="polite"></div>
                 </div>
               </section>
               <section id="resources" hidden>
@@ -1254,6 +1260,15 @@ SOFTWARE.
                   选择容器来设置显示名、图标和颜色。可将已授权的容器改为只读。部署层保护的服务始终锁定。
                 </p>
                 <div id="dockerPrefs"></div>
+              </section>
+              <section id="backup" hidden>
+                <div class="row"><h2>备份与恢复</h2><button class="primary" id="makeBackup" disabled>立即备份</button></div>
+                <p>加密保存管理中心配置、登录凭据、目录策略和 Samba 账号库。每小时检查，距最近备份满 24 小时自动创建。最多保留 366 份，满后暂停新增。</p>
+                <div class="line"><h3 id="vaultSummary">检查备份组件…</h3><p id="vaultNote" role="status"></p><div id="vaultRows"></div></div>
+                <div class="line"><h3>恢复到新目录</h3>
+                <p>在 Mac 上用独立密钥恢复到空白环境，先核对数据再切换。网页不能覆盖运行中的服务。</p>
+                <p>默认目录为 ~/Library/Application Support/Mini NAS/。请将 Archives 里的备份和 Recovery 里的密钥分别另存。未包含照片、共享文件、其他应用卷和签名私钥。</p>
+                <code id="restoreExample"></code></div>
               </section>
               <section id="net" hidden>
                 <h2>网络与部署</h2>
@@ -1460,6 +1475,7 @@ SOFTWARE.
         </section>
       </div>
       <div id="screen"></div>
+      <div id="retryDesk" role="status" hidden><span id="retryNote"></span><button id="retryNow">立即重试</button><button id="retryLeave">退出桌面</button></div>
       <dialog id="auth">
         <form autocomplete="off" id="credentials">
           <h2>
@@ -1483,6 +1499,8 @@ SOFTWARE.
               autocomplete="off"
               required
           /></label>
+          <label class="retryChoice"><input type="checkbox" autocomplete="off" id="resumeMac">断线后自动登录 Mac</label>
+          <small>可选。仅在当前页面内存中保留 Mac 登录信息，离开桌面或刷新后清除。</small>
           <div class="row">
             <button id="abort" type="button">取消</button
             ><button class="primary">连接</button>

@@ -145,6 +145,7 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
         )
           throw Error("浏览器不支持 Opus 音频。");
         payload.sdp = sdp;
+        payload.prior = prior === true;
       }
     }
     if (op === "folder") {

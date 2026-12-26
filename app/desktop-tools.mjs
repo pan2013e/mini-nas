@@ -35,16 +35,16 @@ export function desktopTools(r, hideMenu) {
   <div data-list></div><small>将文件放入 Mac 发件夹后点刷新。传输完成后请自行整理，收件夹限 2 GiB。</small>
  </section>
  <section data-pane="sound">
-  <div class="shareLine"><div><b>播放 Mac 系统声音</b><small>包含应用声音、通知和通话。请在 Mac 确认。</small></div><button class="primary" data-voice="sound">开启</button></div>
+  <div class="shareLine"><div><b>播放 Mac 系统声音</b><small>包含应用声音、通知和通话。首次开启需在 Mac 确认。</small></div><button class="primary" data-voice="sound">开启</button></div>
   <label>本机收听音量 <output>60%</output><input type="range" value="60" min="0" max="100"></label>
   <small>仅调节这台浏览器的收听音量。若浏览器限制音量，请使用本机音量键。</small>
   <small data-speaker hidden></small>
  </section>
  <section data-pane="mic">
-  <div class="shareLine"><div><b>将浏览器麦克风发往 Mac</b><small>浏览器授权后，还需在 Mac 确认。</small></div><button class="primary" data-voice="mic">开启</button></div>
+  <div class="shareLine"><div><b>将浏览器麦克风发往 Mac</b><small>首次开启需浏览器和 Mac 授权。</small></div><button class="primary" data-voice="mic">开启</button></div>
   <ol>
     <li>在这台电脑或手机上允许浏览器使用麦克风。</li>
-    <li>在远端 Mac 点击「允许本次」。</li>
+    <li>若 Mac 弹窗，选择「本次登录允许」或「信任 30 天」。</li>
     <li>进入 Mac 通话或录音应用的音频设置，将输入选为 <b>Mini NAS Microphone</b>，对着手边设备说话，查看应用的输入电平。</li>
   </ol>
   <small>安装专用驱动后，授权时会临时切换默认输入，停止后恢复。使用默认输入的其他应用也可能听到声音。</small>
@@ -375,8 +375,8 @@ export function desktopTools(r, hideMenu) {
       await pc.setLocalDescription(offer);
       if (!current()) return;
       panel.close();
-      note(k, "请在 Mac 确认。");
-      r.inputWarning?.("请在 Mac 确认声音传输");
+      note(k, "正在连接声音…");
+      r.inputWarning?.("正在连接声音，如有弹窗请在 Mac 确认");
       s.sent = true;
       const { sdp } = await call("audioStart", k, offer.sdp);
       if (!current()) return;

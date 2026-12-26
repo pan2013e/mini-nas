@@ -1,0 +1,48 @@
+# Optional local encrypted backup worker. Only the API can reach its socket.
+services:
+  api:
+    environment:
+      CONSOLE_VAULT: "1"
+    volumes:
+      - vault-ipc:/vault-ipc:ro
+  vault:
+    image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+    command: ["node", "/job/vault.mjs", "serve"]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE, CHOWN]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    pids_limit: 48
+    environment:
+      MAC_UID: ${MAC_UID:?set MAC_UID}
+    labels:
+      mini-nas.protected: "true"
+      dev.orbstack.domains: ""
+    volumes:
+      - ./scripts/vault.mjs:/job/vault.mjs:ro
+      - ./data:/snapshot/data:ro
+      - ./local:/snapshot/local:ro
+      - ./secrets:/snapshot/secrets:ro
+      - ./.env:/snapshot/.env:ro
+      - type: bind
+        source: ./compose.override.yaml
+        target: /snapshot/compose.override.yaml
+        read_only: true
+        bind: {create_host_path: false}
+      - samba:/snapshot/samba:ro
+      - type: bind
+        source: ${MINI_VAULT_HOME:-${HOME}/Library/Application Support/Mini NAS}/Recovery/console.key
+        target: /recovery.key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${MINI_VAULT_HOME:-${HOME}/Library/Application Support/Mini NAS}/Archives
+        target: /archives
+        bind: {create_host_path: false}
+      - vault-ipc:/vault-ipc
+volumes:
+  vault-ipc:

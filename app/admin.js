@@ -265,8 +265,74 @@ export function admin({ $, put, el, api, icon, applied }) {
       };
     }
   }
+  let vaultPending = false;
+  async function vault(op = "list", name) {
+    if (vaultPending) return;
+    vaultPending = true;
+    $("makeBackup").disabled = true;
+    put(
+      "vaultNote",
+      op === "verify" ? "正在校验…" : op === "create" ? "正在生成并校验…" : "",
+    );
+    try {
+      const data = await api("backup", { op, name });
+      const rows = $("vaultRows");
+      rows.replaceChildren();
+      if (!data.enabled) {
+        put("vaultSummary", "尚未启用备份组件");
+        return;
+      }
+      put(
+        "vaultSummary",
+        data.count
+          ? "已保存 " +
+              data.count +
+              " 份 · 最近 " +
+              new Date(data.items[0].at).toLocaleString("zh-CN")
+          : "尚无备份",
+      );
+      put(
+        "vaultNote",
+        data.checked
+          ? (op === "create" ? "备份已创建并通过校验" : "完整性校验通过") +
+              " · " +
+              data.checked
+          : "最新 30 份 · 仅保存在本机",
+      );
+      const example = name || data.items[0]?.name;
+      put(
+        "restoreExample",
+        example
+          ? 'node scripts/vault.mjs restore "$HOME/Library/Application Support/Mini NAS/Archives/' +
+              example +
+              '" ./recovered --new-volume'
+          : "",
+      );
+      for (const f of data.items) {
+        const x = el("div");
+        x.append(
+          el("b", new Date(f.at).toLocaleString("zh-CN")),
+          el("small", f.name + " · " + Math.ceil(f.bytes / 1024) + " KiB"),
+        );
+        rows.append(
+          row(
+            x,
+            button("校验", () => vault("verify", f.name)),
+          ),
+        );
+      }
+      $("makeBackup").disabled = data.count >= 366;
+    } catch (e) {
+      put("vaultNote", e.message);
+      $("makeBackup").disabled = false;
+    } finally {
+      vaultPending = false;
+    }
+  }
+  $("makeBackup").onclick = () => vault("create");
   function select(id) {
-    $("apply").hidden = id === "net";
+    $("apply").hidden = id === "net" || id === "backup";
+    if (id === "backup") vault();
     for (const b of $("menu").children) {
       const yes = b.dataset.section === id;
       b.classList.toggle("selected", yes);
@@ -337,6 +403,38 @@ export function admin({ $, put, el, api, icon, applied }) {
     dirty = false;
     return true;
   }
+  function showBrowsers({ browsers = [] }) {
+    const list = $("trustedRows");
+    list.replaceChildren();
+    if (!browsers.length) list.textContent = "暂无跨登录授权";
+    for (const record of browsers) {
+      const detail = el("div");
+      detail.append(
+        el("b", record.label + (record.current ? " · 当前浏览器" : "")),
+        el("small", record.host),
+      );
+      for (const [scope, date] of Object.entries(record.until)) {
+        detail.append(
+          el(
+            "small",
+            { screen: "画面", sound: "听 Mac", mic: "麦克风" }[scope] +
+              " · " +
+              new Date(date).toLocaleString("zh-CN") +
+              " 到期",
+          ),
+        );
+      }
+      const revoke = button("撤销", async () => {
+        if (!confirm("撤销这个浏览器的授权，并断开其网页桌面？")) return;
+        try {
+          showBrowsers(await api("trust/revoke", { id: record.id }));
+        } catch (e) {
+          message("prefResult", e.message, true);
+        }
+      });
+      list.append(row(detail, revoke));
+    }
+  }
   async function loadSettings(stillHere) {
     model = null;
     $("prefForm").hidden = true;
@@ -345,6 +443,9 @@ export function admin({ $, put, el, api, icon, applied }) {
     if (!stillHere()) return;
     model = data;
     populate();
+    api("trust/list")
+      .then(showBrowsers)
+      .catch(() => put("trustedRows", "暂时无法读取授权。"));
     $("prefForm").hidden = false;
     $("apply").disabled = false;
     message("prefResult", "");
