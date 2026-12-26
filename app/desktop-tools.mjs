@@ -37,11 +37,17 @@ export function desktopTools(r, hideMenu) {
  <section data-pane="sound">
   <div class="shareLine"><div><b>播放 Mac 系统声音</b><small>包含应用声音、通知和通话。请在 Mac 确认。</small></div><button class="primary" data-voice="sound">开启</button></div>
   <label>本机收听音量 <output>60%</output><input type="range" value="60" min="0" max="100"></label>
-  <small>不改变 Mac 扬声器音量。浏览器如限制音量，请使用本机音量键。</small>
+  <small>仅调节这台浏览器的收听音量。若浏览器限制音量，请使用本机音量键。</small>
+  <small data-speaker hidden></small>
  </section>
  <section data-pane="mic">
-  <div class="shareLine"><div><b>将本机麦克风发往 Mac</b><small>浏览器授权后，还需在 Mac 确认。</small></div><button class="primary" data-voice="mic">开启</button></div>
-  <p>在 Mac 通话或录音应用中选择 <b>Mini NAS Microphone</b>。使用该输入的应用可能听到你周围的声音。</p>
+  <div class="shareLine"><div><b>将浏览器麦克风发往 Mac</b><small>浏览器授权后，还需在 Mac 确认。</small></div><button class="primary" data-voice="mic">开启</button></div>
+  <ol>
+    <li>在这台电脑或手机上允许浏览器使用麦克风。</li>
+    <li>在远端 Mac 点击「允许本次」。</li>
+    <li>进入 Mac 通话或录音应用的音频设置，将输入选为 <b>Mini NAS Microphone</b>，对着手边设备说话，查看应用的输入电平。</li>
+  </ol>
+  <small>设备只在开启后出现。若列表未更新，请重新打开应用的声音设置，并检查 Mac 上该应用的麦克风权限。</small>
   <small>不会更改默认设备。建议戴耳机，防止回声。关闭或断开后移除临时输入。</small>
  </section>
  <div role="status" aria-live="polite"></div>`;
@@ -65,6 +71,14 @@ export function desktopTools(r, hideMenu) {
     notes[key] = text;
     if (key === tab) status.textContent = text;
   };
+  r.refreshSpeaker = () => {
+    const field = q("[data-speaker]");
+    field.hidden = r.speakerMuted == null;
+    field.textContent = r.speakerMuted
+      ? "Mac 内置扬声器已静音。"
+      : "未确认机身静音，请检查 Mac 的声音设置。";
+  };
+  r.refreshSpeaker();
   function indicate() {
     const mic = voices.has("mic"),
       sound = voices.has("sound");
@@ -373,7 +387,24 @@ export function desktopTools(r, hideMenu) {
         if (!current() || s.checking) return;
         s.checking = true;
         try {
-          await call("audioAlive", k);
+          const info = await call("audioAlive", k);
+          if (!current()) return;
+          if (info.speakerMuted != null) {
+            r.speakerMuted = info.speakerMuted;
+            r.refreshSpeaker();
+          }
+          if (mic && info.decoded != null) {
+            const receiving = info.decoded > (s.lastDecoded ?? 0);
+            s.lastDecoded = info.decoded;
+            const source = receiving ? "Mac 正在接收音频" : "暂未收到新音频";
+            const usage =
+              info.micInUse == null
+                ? ""
+                : info.micInUse
+                  ? " · 虚拟输入使用中"
+                  : " · 暂无应用使用虚拟输入";
+            note(k, source + usage);
+          }
         } catch (e) {
           fail(e.message);
         } finally {
@@ -393,6 +424,7 @@ export function desktopTools(r, hideMenu) {
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    r.refreshSpeaker = null;
     controller.abort();
     for (const [k, s] of voices) stop(k, s, "已断开。");
     panel.remove();

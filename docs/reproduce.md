@@ -49,6 +49,10 @@ docker compose ps
 open "$HOME/Applications/Mini NAS Media.app"
 ```
 
+如需在网页桌面会话期间保持内置扬声器静音，使用 `./host/install-media.sh --mute-speaker` 替代上面的媒体安装命令，再重启 API。默认不启用。安装选项创建 `local/mute-built-in-speaker` 标记，后续正常更新会保留选择。移除此标记并重启 API 可停止保护。API 每五秒续期，最后一条会话断开后停止保护，API 意外退出后最多约十七秒停止保护。退出保护不自动解除静音。只有已识别 Mac 认证成功的会话才触发保护。
+
+可在仓库根目录执行 `swiftc host/Speaker.swift scripts/check-speaker.swift -o bin/check-speaker && bin/check-speaker` 检查设备筛选、多会话和过期逻辑。测试使用模拟状态，不修改真实设备。
+
 视频走浏览器到 Mac 私网 IPv4 或 Tailnet IPv4 的 UDP 直连，使用动态端口，没有公共 STUN/TURN 服务。网络策略须允许两个设备之间的 WebRTC UDP 通信。只允许 HTTPS 的路径仍可使用 VNC。屏幕由 ScreenCaptureKit 采集，VideoToolbox 进行 H.264 编码，最高 2560 × 1440，目标上限 60 fps，视频轨道只传画面。[文件与声音](../README.md#文件与声音) 需完成 Mac 屏幕共享认证，使用独立音频通道。旧部署需重新安装媒体助手并用启用了 compose.clipboard.yaml 的配置重建 api 和 web。升级可能需要重新添加录屏授权。键鼠仍由 VNC 传递。「WebRTC 画质」可选择自动或固定 720p、1080p、1440p。「WebRTC 帧率」可单独设为自动或固定 15、30、60 fps。更改画质和帧率沿用当前连接，原生尺寸不经过二次缩放，较低分辨率通过 VideoToolbox 的像素传输会话缩小。只允许一路视频，网页每三秒发送存活信号，失联后助手会自动停止采集。关闭网页时请使用「断开」。该功能不支持在登录窗口绕过 macOS 认证。
 
 ## 可选的主机监控与网络项目

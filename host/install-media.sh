@@ -17,7 +17,7 @@ domain="gui/$(id -u)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p "$bundle/Contents/MacOS"
 (cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "$bundle/Contents/MacOS/rtc" .)
-swiftc -swift-version 5 -O host/main.swift host/Video.swift host/Audio.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
+swiftc -swift-version 5 -O host/main.swift host/Video.swift host/Audio.swift host/Speaker.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
 python3 - "$bundle" "$target" "$label" "$build/agent.plist" <<'PY'
 import sys,plistlib
 from pathlib import Path
@@ -36,6 +36,10 @@ if [[ ${1:-} == --build-only ]];then
   mv "$bundle" "$build/$app"
   echo "$build/$app"
   exit 0
+fi
+if [[ ${1:-} == --mute-speaker ]]; then
+  mkdir -p local
+  touch local/mute-built-in-speaker
 fi
 test -f secrets/clip.key && test -d clip-ipc/out || exit 1
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" clip-ipc/media-in

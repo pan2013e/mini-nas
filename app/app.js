@@ -1036,6 +1036,12 @@ async function openViewer(version) {
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       event.stopImmediatePropagation();
+      if (event.data === "speaker-muted" || event.data === "speaker-unknown") {
+        r.speakerMuted = event.data === "speaker-muted";
+        r.refreshSpeaker?.();
+        if (!r.speakerMuted)
+          r.inputWarning?.("无法确认 Mac 内置扬声器静音，请检查系统声音设置。");
+      }
       if (event.data === "input-failed")
         r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
     });

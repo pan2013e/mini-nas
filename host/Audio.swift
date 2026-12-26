@@ -140,6 +140,7 @@ final class SoundSource: NSObject, SCStreamOutput, SCStreamDelegate {
     config.width = 16
     config.height = 16
     config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+    if #available(macOS 15.0, *) { config.captureMicrophone = false }
     config.capturesAudio = true
     config.excludesCurrentProcessAudio = true
     config.sampleRate = 48000
@@ -339,7 +340,8 @@ final class MicSink {
       return
     }
     link.expires = Date().addingTimeInterval(12)
-    finish(id, Response(decoded: link.sink?.decoded, signal: testing ? link.sink?.signal : nil))
+    let inUse = link.sink?.device.flatMap { LocalAudio.number($0.device, kAudioDevicePropertyDeviceIsRunningSomewhere).map { $0 != 0 } }
+    finish(id, Response(decoded: link.sink?.decoded, signal: testing ? link.sink?.signal : nil, micInUse: inUse, speakerMuted: speakerGuard.active ? speakerGuard.confirmed : nil))
   }
   func open(_ sdp: String) {
     guard current else { return }

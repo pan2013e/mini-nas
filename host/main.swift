@@ -26,7 +26,8 @@ let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
 struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?}
+let speakerGuard=MainActor.assumeIsolated { SpeakerGuard(simulate:testing) }
 var encoder:Encoder?
 var owner:String?
 var deadline=Date()
@@ -128,6 +129,9 @@ func setImage(_ data:Data)->Bool{
         finish(id,Response(ok:ok));return
     }
     switch request.op{
+    case "speakerHold","speakerRelease":
+        speakerGuard.update(session,hold:request.op=="speakerHold")
+        finish(id,Response(speakerMuted:speakerGuard.confirmed))
     case "status":finish(id,Response(authorized:testing || CGPreflightScreenCaptureAccess()))
     case "start":
         if #available(macOS 14.2,*), AudioLink.live.values.contains(where:{$0.requestID != nil}){
@@ -174,12 +178,13 @@ let source=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask
 source.setEventHandler{MainActor.assumeIsolated { consume() }}
 source.resume()
 let timer=Timer(timeInterval:1,repeats:true){_ in MainActor.assumeIsolated {
+    speakerGuard.tick()
     if owner != nil && Date()>deadline{stop("等待确认超时。")}
     if #available(macOS 14.2,*){
         for a in Array(AudioLink.live.values) where Date()>a.expires {a.stop("声音连接超时。")}
         if !AudioLink.live.isEmpty{return}
     }
-    if !testing && owner==nil && Date().timeIntervalSince(lastActivity)>8{exit(0)} }
+    if !testing && owner==nil && !speakerGuard.active && Date().timeIntervalSince(lastActivity)>8{exit(0)} }
 }
 RunLoop.main.add(timer,forMode:.common)
 RunLoop.main.add(timer,forMode:.modalPanel)

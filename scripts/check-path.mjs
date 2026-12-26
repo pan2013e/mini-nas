@@ -119,6 +119,10 @@ try {
   const name = "报告 01.txt";
   fs.writeFileSync(shared + "outgoing/" + name, example);
   fs.symlinkSync("/etc/hosts", shared + "outgoing/ignored");
+  await p.waitForFunction(
+    () =>
+      document.querySelector("#sharePanel [data-speaker]")?.hidden === false,
+  );
   await p.click("#shareTools");
   await p.waitForSelector("#sharePanel [data-list] button");
   assert.equal(await p.locator("[data-list] .shareLine").count(), 1);
@@ -194,6 +198,12 @@ try {
     );
     assert.equal(await p.locator("#sharePanel").isVisible(), false);
     await p.click("#shareTools");
+    if (k === "mic")
+      await p.waitForFunction(() =>
+        document
+          .querySelector("#sharePanel [role=status]")
+          .textContent.includes("Mac 正在接收音频"),
+      );
     await p.click(btn);
     await p.waitForFunction(
       (sel) =>

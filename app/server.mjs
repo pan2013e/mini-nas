@@ -661,6 +661,42 @@ async function handle(req, res) {
   }
   send(403, {});
 }
+// Hold only after the RFB server has authenticated this viewer. The browser
+// cannot request a speaker lease directly. API failure is bounded by the Mac TTL.
+const quietDesktop =
+  !!media && fs.existsSync("/settings/mute-built-in-speaker");
+function protectSpeaker(ws, req) {
+  let pending = false,
+    last;
+  const session = ws.mediaID;
+  const valid = () =>
+    ws.readyState === 1 && ui.desktop && active(ws.session, req);
+  const renew = async () => {
+    if (pending || !valid()) return;
+    pending = true;
+    try {
+      const result = await media({ op: "speakerHold", session }).catch(
+        () => null,
+      );
+      const muted = result?.speakerMuted === true;
+      if (valid() && last !== muted) {
+        last = muted;
+        ws.send(muted ? "speaker-muted" : "speaker-unknown", {
+          binary: false,
+          compress: false,
+        });
+      }
+    } finally {
+      pending = false;
+    }
+  };
+  const timer = setInterval(renew, 5000);
+  ws.once("close", () => {
+    clearInterval(timer);
+    media({ op: "speakerRelease", session }).catch(() => {});
+  });
+  void renew();
+}
 function attach(s) {
   s.on("request", (req, res) =>
     handle(req, res).catch(() => {
@@ -715,7 +751,10 @@ function attach(s) {
       const output = new Writable({
         highWaterMark: 128 * 1024,
         write(chunk, enc, done) {
+          const loggedIn = ws.desktopLogin.authenticated;
           ws.desktopLogin.server(chunk);
+          if (quietDesktop && !loggedIn && ws.desktopLogin.authenticated)
+            protectSpeaker(ws, req);
           ws.send(
             chunk,
             { binary: true, compress: ticket.compact && repetitive(chunk) },

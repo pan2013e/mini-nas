@@ -76,6 +76,8 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
         "alive",
         "stop",
         "status",
+        "speakerHold",
+        "speakerRelease",
         "audioStart",
         "audioAlive",
         "audioStop",
