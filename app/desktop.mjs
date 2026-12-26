@@ -230,6 +230,7 @@ export class Desktop extends RFB {
       flip(queued);
       this.timings.submit += performance.now() - start;
       this.timings.flips++;
+      if (!this.videoActive) this.visualUpdate();
     };
     if (this._decoders[0]) this._decoders[0] = rawRuns(this._decoders[0]);
     // Keep the noVNC render queue in order, without forming base64 strings.
@@ -485,7 +486,44 @@ export class Desktop extends RFB {
     this.qualityLevel = p.quality;
     this.compressionLevel = p.compression;
   }
+  visualUpdate() {
+    if (this.keyTime) {
+      const ms = performance.now() - this.keyTime;
+      if (ms < 3000) this.keyResponse = ms;
+      this.keyTime = 0;
+    }
+  }
+  markInput() {
+    const now = performance.now();
+    if (!this.keyTime || now - this.keyTime > 3000) this.keyTime = now;
+    // While a large rectangle is arriving, overlap the next incremental
+    // request with the current update. At most one outstanding prefetch.
+    if (
+      this.wan &&
+      this._FBU.rects > 0 &&
+      this.readyForAhead &&
+      !this.ahead &&
+      this.pipeline &&
+      !this.videoActive &&
+      !this._enabledContinuousUpdates &&
+      !document.hidden
+    ) {
+      queueMicrotask(() => {
+        if (
+          this._rfbConnectionState === "connected" &&
+          this._FBU.rects > 0 &&
+          !this.ahead &&
+          !this.videoActive &&
+          !this._enabledContinuousUpdates
+        ) {
+          this.requestNext();
+          this.ahead = true;
+        }
+      });
+    }
+  }
   requestNext() {
+    if (this.videoActive) return;
     RFB.messages.fbUpdateRequest(
       this._sock,
       true,
@@ -501,6 +539,7 @@ export class Desktop extends RFB {
     // more requests for the same frame or interfere with continuous updates.
     if (
       this.pipeline &&
+      !this.videoActive &&
       this.readyForAhead &&
       !this.ahead &&
       !this._enabledContinuousUpdates &&
@@ -516,6 +555,20 @@ export class Desktop extends RFB {
     const continuing = this._FBU.rects > 0;
     if (!continuing && this._sock.rQpeek8() !== 0) return super._normalMsg();
     if (!continuing) this._sock.rQshift8();
+    if (
+      this.wan &&
+      this.pipeline &&
+      !this.ahead &&
+      !this.videoActive &&
+      this.readyForAhead &&
+      !this._enabledContinuousUpdates &&
+      !document.hidden &&
+      !this._display.pending() &&
+      (continuing || this._sock.rQlen() >= 3)
+    ) {
+      this.requestNext();
+      this.ahead = true;
+    }
     if (!this._framebufferUpdate()) return false;
     if (!this._enabledContinuousUpdates && !this.ahead) this.requestNext();
     this.ahead = false;
@@ -542,9 +595,10 @@ function textTools(r, button, choice) {
     single = false;
   const controls = document.createElement("dialog");
   controls.className = "textBridge";
-  controls.innerHTML = `<form method="dialog"><div class="row"><h2>文本剪贴板</h2><button aria-label="关闭">关闭</button></div>
- <p>仅手动传递文本，最多 64 KiB。发送会替换远端 Mac 剪贴板。</p>
+  controls.innerHTML = `<form method="dialog"><div class="row"><h2>剪贴板</h2><button aria-label="关闭">关闭</button></div>
+ <p>发送会替换 Mac 剪贴板。文本最多 64 KiB。${r.sendImage ? "可在下方直接粘贴图片，PNG 最多 8 MiB。" : ""}</p>
  <textarea placeholder="可在这里粘贴中文、标点或多行文本" rows="6" spellcheck="false" autocomplete="off" aria-label="剪贴板文本"></textarea>
+ <div class="clipPreview" hidden><img alt="待发送图片"><button type="button" data-action="clear">移除图片</button></div>
  <div class="clipActions"><button type="button" data-action="read">读取 Mac 剪贴板</button><button type="button" data-action="local">复制到本机</button>
  <button type="button" data-action="write">写入 Mac</button><button type="button" data-action="insert" class="primary">发送并粘贴</button></div>
  <p>点选标点直接粘贴到 Mac</p><div class="punctuation"></div>
@@ -607,17 +661,106 @@ function textTools(r, button, choice) {
         flash("已复制到本机");
       }
     });
+  let picture = null;
+  const preview = controls.querySelector(".clipPreview"),
+    thumb = preview.querySelector("img");
+  function clearPicture() {
+    if (picture) URL.revokeObjectURL(thumb.src);
+    thumb.removeAttribute("src");
+    picture = null;
+    preview.hidden = true;
+    field.hidden = false;
+    for (const node of controls.querySelectorAll(
+      '[data-action="local"],[data-action="read"],.punctuation',
+    ))
+      node.hidden = false;
+  }
+  async function asPNG(blob) {
+    if (
+      !blob ||
+      !["image/png", "image/jpeg", "image/webp"].includes(blob.type) ||
+      blob.size > 8 * 1024 * 1024
+    )
+      throw Error("请粘贴 8 MiB 以内的 PNG、JPEG 或 WebP 图片。");
+    const bitmap = await createImageBitmap(blob);
+    try {
+      if (
+        bitmap.width > 8192 ||
+        bitmap.height > 8192 ||
+        bitmap.width * bitmap.height > 16777216
+      )
+        throw Error("图片过大，最多 1600 万像素。");
+      if (blob.type === "image/png") return blob;
+      const c = document.createElement("canvas");
+      c.width = bitmap.width;
+      c.height = bitmap.height;
+      c.getContext("2d").drawImage(bitmap, 0, 0);
+      const png = await new Promise((resolve) =>
+        c.toBlob(resolve, "image/png"),
+      );
+      if (!png || png.size > 8 * 1024 * 1024)
+        throw Error("转换为 PNG 后超过 8 MiB。");
+      return png;
+    } finally {
+      bitmap.close();
+    }
+  }
+  async function insertImage(blob, paste) {
+    if (disposed) return;
+    const fromPanel = controls.open;
+    if (fromPanel) status("正在发送图片…");
+    else flash("正在发送图片…");
+    await r.sendImage(blob);
+    if (disposed || (fromPanel && !controls.open)) return;
+    if (paste && !document.hidden && document.hasFocus()) {
+      if (controls.open) controls.close();
+      r.shortcut(118, "KeyV");
+      flash("图片已发送");
+    } else if (controls.open) status("图片已写入 Mac 剪贴板。");
+    else flash("图片已写入 Mac，可手动粘贴");
+  }
+  if (r.sendImage)
+    controls.addEventListener("paste", (event) => {
+      const file = Array.from(event.clipboardData?.files || []).find((f) =>
+        f.type.startsWith("image/"),
+      );
+      if (!file) return;
+      event.preventDefault();
+      guarded(async () => {
+        const png = await asPNG(file);
+        if (disposed || !controls.open) return;
+        clearPicture();
+        picture = png;
+        thumb.src = URL.createObjectURL(png);
+        preview.hidden = false;
+        field.hidden = true;
+        for (const node of controls.querySelectorAll(
+          '[data-action="local"],[data-action="read"],.punctuation',
+        ))
+          node.hidden = true;
+        status("图片 · " + Math.ceil(png.size / 1024) + " KiB · 仅发送至 Mac");
+      });
+    });
   const toMac = () =>
     guarded(async () => {
-      let value;
+      let value, image;
       try {
-        value = await navigator.clipboard.readText();
+        if (r.sendImage && navigator.clipboard?.read) {
+          const items = await navigator.clipboard.read();
+          const entry = items.find((item) => item.types.includes("image/png"));
+          if (entry) image = await entry.getType("image/png");
+          else {
+            const item = items.find((i) => i.types.includes("text/plain"));
+            if (item) value = await (await item.getType("text/plain")).text();
+          }
+        } else value = await navigator.clipboard.readText();
       } catch {
-        dialog("请按 Ctrl+V 把文本粘贴到此处，再点「发送并粘贴」。");
+        dialog("请按 Ctrl+V 粘贴到此处，再点「发送并粘贴」。");
         return;
       }
+      if (image) return insertImage(await asPNG(image), true);
       if (!value) {
-        dialog("本机剪贴板没有文本。");
+        dialog("未找到支持的剪贴板内容。");
         return;
       }
       await insert(value);
@@ -632,6 +775,7 @@ function textTools(r, button, choice) {
     }, 1800);
   }
   controls.addEventListener("close", () => {
+    clearPicture();
     field.value = "";
     status("");
     if (!disposed) r.focus();
@@ -640,6 +784,14 @@ function textTools(r, button, choice) {
     const k = e.target.dataset.action;
     if (!k) return;
     guarded(async () => {
+      if (k === "clear") {
+        clearPicture();
+        status("");
+        field.focus();
+        return;
+      }
+      if (picture && (k === "write" || k === "insert"))
+        return insertImage(picture, k === "insert");
       if (k === "read") {
         const response = await call({ op: "read" });
         if (!disposed && controls.open) {
@@ -659,11 +811,11 @@ function textTools(r, button, choice) {
     controls.querySelector(".punctuation").append(key);
   }
   if (call) {
-    button("剪贴板", "手动读取或发送纯文本", () =>
+    button("剪贴板", "手动传送剪贴板内容", () =>
       dialog("快捷键 Ctrl+Shift+C / Ctrl+Shift+V，仅在远程画面内有效。"),
     );
     button("复制", "复制 Mac 中的选区到本机 · Ctrl+Shift+C", fromMac);
-    button("粘贴", "将本机文本粘贴到 Mac · Ctrl+Shift+V", toMac);
+    button("粘贴", "将本机剪贴板粘贴到 Mac · Ctrl+Shift+V", toMac);
   }
   const modes = [
     ["native", "跟随 Mac"],
@@ -737,6 +889,7 @@ function textTools(r, button, choice) {
   panel.innerHTML = `<div class="row"><h2>快速输入</h2><button type="button" aria-label="取消输入">取消</button></div>
   <textarea autocomplete="off" spellcheck="false" rows="4" aria-label="本地输入" placeholder="先在这里输入或选字，再一次发送到 Mac"></textarea>
   <div class="row"><select aria-label="快速输入格式"><option value="plain">保留原文</option><option value="unicode">中文标点</option><option value="full">全角字符</option></select><button type="button" class="sendText primary">发送到 Mac</button></div>
+  <label class="draftRepeat"><input type="checkbox"> 连续输入，发送后保留本地输入框</label>
   <small role="status"></small>`;
   document.getElementById("viewer").append(panel);
   const draft = panel.querySelector("textarea"),
@@ -790,6 +943,12 @@ function textTools(r, button, choice) {
           const result = await call({ op: "type", text });
           if (disposed || !panel.open) return;
           if (result.authorized) {
+            if (panel.querySelector(".draftRepeat input")?.checked) {
+              draft.value = "";
+              draft.focus();
+              feedback.textContent = "已发送，可继续输入。Esc 退出。";
+              return;
+            }
             panel.close();
             return;
           }
@@ -830,6 +989,14 @@ function textTools(r, button, choice) {
   const handled = new Set();
   const keydown = (e) => {
     if (!e.isTrusted) return;
+    if (
+      !e.repeat &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      (e.key.length === 1 || ["Enter", "Backspace", "Delete"].includes(e.key))
+    )
+      r.markInput();
     const previous = afterDigit;
     afterDigit =
       !e.isComposing &&
@@ -890,6 +1057,20 @@ function textTools(r, button, choice) {
       for (const c of ch) r.typeTap(0x01000000 | c.codePointAt(0));
       return;
     }
+    if (
+      captured !== "paste" &&
+      r.orderedInput &&
+      !r.pendingKeys &&
+      original.charCodeAt(0) >= 32 &&
+      original.charCodeAt(0) <= 126
+    ) {
+      r.orderedInput({
+        op: captured === "native" ? "punctuation" : "type",
+        text: ch,
+        original: original.charCodeAt(0),
+      });
+      return;
+    }
     r.queueInput(async () => {
       if (disposed) return;
       if (captured === "paste") {
@@ -929,6 +1110,7 @@ function textTools(r, button, choice) {
     disposed = true;
     clearTimeout(note);
     field.value = "";
+    clearPicture();
     controls.remove();
     draft.value = "";
     panel.remove();
@@ -1057,6 +1239,7 @@ function controls(r, anchor) {
       localStorage.setItem("mini-wheel", v);
     },
   );
+  const clearVideo = videoControls(r, choice, menu, put);
   const cmd = button("⌘", "单击后按下一个键，或再次点击取消", () => {
     r.latch(!r.commandLatched);
     r.focus();
@@ -1276,6 +1459,7 @@ function controls(r, anchor) {
     document.removeEventListener("fullscreenchange", fullscreen);
     for (const event of ["keydown", "mousedown"])
       r._canvas.removeEventListener(event, focusKey, true);
+    clearVideo();
     clearText();
     clearTimeout(cursorTimer);
     r._canvas.removeEventListener("mousemove", move);
@@ -1286,6 +1470,214 @@ function controls(r, anchor) {
     document.getElementById("closeOptions").onclick = null;
     hide();
     inserted.forEach((el) => el.remove());
+  };
+}
+
+// Keep all keyboard and pointer events on the authenticated VNC canvas.
+// Video is an optional, view-only overlay. Never stop VNC before first paint.
+function videoControls(r, choice, menu, put) {
+  if (!r.media || !globalThis.RTCPeerConnection) return () => {};
+  const info = put(menu, document.createElement("small"));
+  info.className = "mediaInfo";
+  let active = null,
+    disposed = false;
+  const select = choice(
+    "画面传输",
+    [
+      ["vnc", "VNC · 清晰"],
+      ["rtc", "WebRTC · 外网"],
+    ],
+    "vnc",
+    (mode) => {
+      if (mode === "rtc") start();
+      else stop();
+    },
+  );
+  const canvas = r._canvas;
+  function stop(message = "") {
+    const s = active;
+    active = null;
+    select.value = "vnc";
+    info.textContent = message;
+    if (!s) return;
+    clearTimeout(s.timeout);
+    clearInterval(s.timer);
+    s.observer.disconnect();
+    s.pc.close();
+    s.video.srcObject = null;
+    s.video.remove();
+    r.videoStats = null;
+    if (s.requested) r.media("stop").catch(() => {});
+    if (r.videoActive) {
+      r.videoActive = false;
+      if (!disposed && r._rfbConnectionState === "connected") {
+        r.ahead = false;
+        RFB.messages.fbUpdateRequest(
+          r._sock,
+          false,
+          0,
+          0,
+          r._fbWidth,
+          r._fbHeight,
+        );
+      }
+    }
+    if (message && !disposed) {
+      r.inputWarning?.("已返回 VNC");
+      menu.hidden = false;
+      document
+        .getElementById("deskOptions")
+        .setAttribute("aria-expanded", "true");
+    }
+  }
+  async function start() {
+    if (active || disposed) return;
+    const pc = new RTCPeerConnection({ iceServers: [] }),
+      video = document.createElement("video");
+    const s = (active = {
+      pc,
+      video,
+      requested: false,
+      observer: new ResizeObserver(position),
+    });
+    function position() {
+      if (active !== s) return;
+      const box = canvas.getBoundingClientRect();
+      Object.assign(video.style, {
+        left: box.x + "px",
+        top: box.y + "px",
+        width: box.width + "px",
+        height: box.height + "px",
+      });
+    }
+    function fail(reason) {
+      if (active === s) stop(reason);
+    }
+    let last = 0,
+      bad = 0,
+      failures = 0;
+    async function heartbeat() {
+      if (active !== s || s.checking) return;
+      s.checking = true;
+      try {
+        await r.media("alive");
+        failures = 0;
+        const reports = await pc.getStats();
+        for (const v of reports.values())
+          if (v.type === "inbound-rtp" && v.kind === "video") {
+            if (!document.hidden && last && v.framesDecoded === last) bad++;
+            else bad = 0;
+            last = v.framesDecoded;
+            if (bad >= 2) return fail("视频停止更新，已恢复 VNC。");
+            if (active === s)
+              r.videoStats = {
+                w: v.frameWidth,
+                h: v.frameHeight,
+                fps: v.framesPerSecond || 0,
+                bytes: v.bytesReceived,
+                jitter: Math.round(1000 * v.jitter),
+                lost: v.packetsLost,
+                at: performance.now(),
+              };
+          }
+      } catch {
+        if (++failures >= 2) fail("媒体助手连接中断，已恢复 VNC。");
+      } finally {
+        s.checking = false;
+      }
+    }
+    try {
+      info.textContent = "请在 Mac 桌面确认本次屏幕传输。";
+      r.inputWarning?.("请在 Mac 确认传输");
+      video.className = "wanVideo";
+      video.muted = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.hidden = true;
+      document.getElementById("viewer").append(video);
+      s.observer.observe(canvas);
+      s.observer.observe(document.getElementById("screen"));
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed")
+          fail("无法建立直连，请检查 Tailnet 或局域网。");
+      };
+      pc.ontrack = ({ track }) => {
+        if (active !== s) return;
+        track.onended = () => fail("视频轨道已关闭。");
+        video.srcObject = new MediaStream([track]);
+        video.play().catch(() => fail("浏览器不允许播放视频。"));
+      };
+      const painted = () => {
+        if (active !== s) return;
+        if (!r.videoActive) {
+          if (
+            !video.videoWidth ||
+            Math.abs(
+              video.videoWidth / video.videoHeight - r._fbWidth / r._fbHeight,
+            ) > 0.02
+          )
+            return fail("主屏幕与 VNC 画面尺寸不匹配。");
+          clearTimeout(s.timeout);
+          position();
+          video.hidden = false;
+          r.videoActive = true;
+          if (r._enabledContinuousUpdates) {
+            RFB.messages.enableContinuousUpdates(
+              r._sock,
+              false,
+              0,
+              0,
+              r._fbWidth,
+              r._fbHeight,
+            );
+            r._enabledContinuousUpdates = false;
+          }
+          info.textContent = "WebRTC · H.264 · 直连";
+          s.timer = setInterval(heartbeat, 3000);
+          heartbeat();
+        }
+        r.visualUpdate();
+        video.requestVideoFrameCallback(painted);
+      };
+      video.requestVideoFrameCallback(painted);
+      const receiver = pc.addTransceiver("video", { direction: "recvonly" });
+      const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs || [];
+      const h264 = codecs.filter(
+        (c) =>
+          c.mimeType.toLowerCase() === "video/h264" &&
+          c.sdpFmtpLine?.includes("packetization-mode=1"),
+      );
+      if (!h264.length) throw Error("浏览器缺少 H.264 支持。");
+      receiver.setCodecPreferences([
+        ...h264,
+        ...codecs.filter((c) => c.mimeType === "video/rtx"),
+      ]);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (active !== s) return;
+      s.requested = true;
+      const { sdp } = await r.media("start", offer.sdp);
+      if (active !== s) return;
+      s.timeout = setTimeout(() => fail("视频首帧超时，已保留 VNC。"), 10500);
+      await pc.setRemoteDescription({ type: "answer", sdp });
+    } catch (e) {
+      fail(e.message || "WebRTC 不可用。");
+    }
+  }
+  const scroll = () => {
+    if (active && r.videoActive) {
+      const b = canvas.getBoundingClientRect();
+      active.video.style.left = b.x + "px";
+      active.video.style.top = b.y + "px";
+    }
+  };
+  document.getElementById("screen").addEventListener("scroll", scroll, true);
+  return () => {
+    disposed = true;
+    stop();
+    document
+      .getElementById("screen")
+      .removeEventListener("scroll", scroll, true);
   };
 }
 
@@ -1300,12 +1692,15 @@ export function monitor(r, output) {
   for (const [key, label] of Object.entries({
     size: "桌面分辨率",
     network: "HTTP 往返",
+
     engine: "ZRLE 解码器",
     decode: "解压与解码 / 块",
     paint: "位图绘制 / 块",
     wait: "排队与传递 / 块",
     flip: "画面提交 / 次",
     peak: "队列峰值 / 限流次数",
+    response: "按键至下一次更新",
+    input: "标点输入",
   })) {
     const term = document.createElement("dt"),
       value = document.createElement("dd");
@@ -1322,7 +1717,8 @@ export function monitor(r, output) {
     if (panel.open) panel.scrollIntoView({ block: "nearest" });
   };
   const avg = (sum, count) => (count ? (sum / count).toFixed(2) + " ms" : "—");
-  let sampleTime = "";
+  let sampleTime = "",
+    prevVideo = null;
   let last = performance.now(),
     bytes = r.received,
     updates = r.updates,
@@ -1357,6 +1753,9 @@ export function monitor(r, output) {
     fields.size.textContent = r._fbWidth + " × " + r._fbHeight;
     fields.network.textContent =
       latency === null ? "暂不可用" : latency + " ms";
+    fields.response.textContent =
+      r.keyResponse === undefined ? "—" : Math.round(r.keyResponse) + " ms";
+    fields.input.textContent = r.orderedInput ? "WebSocket" : "HTTP / VNC";
     fields.engine.textContent = r.usedWorker
       ? r.simd
         ? "WASM SIMD"
@@ -1383,6 +1782,43 @@ export function monitor(r, output) {
           : "分块计时仅适用于 ZRLE 后台解码") +
         "。耗时取最近活跃时段均值，不含屏幕刷新。";
     }
+    r.wan = latency > 45 || r.slow > 0;
+    if (r.videoActive) {
+      const v = r.videoStats;
+      if (v && (!prevVideo || v.at !== prevVideo.at)) {
+        if (prevVideo)
+          v.rate = Math.max(
+            0,
+            ((v.bytes - prevVideo.bytes) * 8) / 1000 / (v.at - prevVideo.at),
+          );
+        prevVideo = v;
+      }
+      fields.engine.textContent = "暂停";
+      for (const k of ["wait", "paint", "peak", "flip", "decode"])
+        fields[k].textContent = "—";
+      note.textContent = v
+        ? "视频抖动 " +
+          v.jitter +
+          " ms · 累计丢包 " +
+          v.lost +
+          "。按键至更新为近似值。"
+        : "等待 WebRTC 统计…";
+      output.textContent =
+        "WebRTC · H.264" +
+        (v
+          ? " · " +
+            v.w +
+            "×" +
+            v.h +
+            " · " +
+            v.fps +
+            " fps" +
+            (v.rate !== undefined ? " · " + v.rate.toFixed(1) + " Mb/s" : "")
+          : "");
+      output.title = "视频接收速率与解码帧率";
+      return;
+    }
+    prevVideo = null;
     if (r.mode === "auto") {
       const slow = latency > 65 || mbps > 25;
       const next = slow ? 6 : Math.max(0, r.slow - 1);

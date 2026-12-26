@@ -90,14 +90,15 @@ let session = "",
   index,
   rfb;
 const gi = (n) => (n / 1073741824).toFixed(1);
-async function api(path, data = {}) {
+async function api(path, data = {}, imageSession) {
   const r = await fetch("/" + path, {
     method: "POST",
     headers: {
-      "Content-Type": "application/json",
+      "Content-Type": imageSession ? "image/png" : "application/json",
+      ...(imageSession ? { "X-Desktop": imageSession } : {}),
       Authorization: "Bearer " + session,
     },
-    body: JSON.stringify(data),
+    body: imageSession ? data : JSON.stringify(data),
   });
 
   if (r.status === 401 && session) {
@@ -965,14 +966,26 @@ async function openViewer(version) {
     const saved = localStorage.getItem("mini-desktop-quality");
     if (["auto", "9", "6", "3", "compat"].includes(saved))
       $("quality").value = saved;
-    const { t, clipboard } = await api("ticket", {
+    const { t, clipboard, mediaID, orderedInput } = await api("ticket", {
       compact: $("quality").value !== "compat",
     });
     if (version !== routing || $("viewer").hidden) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
+    socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      event.stopImmediatePropagation();
+      if (event.data === "input-failed")
+        r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
+    });
     const r = (rfb = new Desktop($("screen"), socket));
     put("scale", "原始尺寸");
     if (clipboard) r.clipboardRequest = (data) => api("clipboard", data);
+    if (orderedInput)
+      r.orderedInput = (cmd) => socket.send(JSON.stringify(cmd));
+    if (mediaID) {
+      r.sendImage = (png) => api("clipboard/image", png, mediaID);
+      r.media = (op, sdp) => api("video", { session: mediaID, op, sdp });
+    }
     r.tune($("quality").value);
     r.addEventListener("credentialsrequired", (e) => {
       const user = e.detail.types.includes("username");

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Build in a disposable directory. Install explicitly, only after tests pass.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+mkdir -p bin
+build=$(mktemp -d bin/media.XXXXXXXX)
+app='Mini NAS Media.app'
+bundle="$build/$app"
+target="$HOME/Applications/$app"
+label=dev.local.mini-nas-media
+domain="gui/$(id -u)"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+mkdir -p "$bundle/Contents/MacOS"
+(cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "../../$bundle/Contents/MacOS/rtc" .)
+swiftc -swift-version 5 -O host/main.swift host/Video.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
+python3 - "$bundle" "$target" "$label" "$build/agent.plist" <<'PY'
+import sys,plistlib
+from pathlib import Path
+bundle,target,label,agent=sys.argv[1:]
+root=Path.cwd()
+name='Mini NAS Media'
+Path(bundle,'Contents','Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.local.mininas.media',CFBundleExecutable=name,CFBundleDisplayName=name,CFBundleName=name,LSUIElement=True,CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',NSLocalNetworkUsageDescription='Send the requested screen video to the local browser.')))
+Path(agent).write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=[str(Path(target,'Contents','MacOS',name)),str(root)],QueueDirectories=[str(root/'clip-ipc/media-in')],ThrottleInterval=1,LimitLoadToSessionType='Aqua')))
+PY
+xattr -cr "$bundle"
+codesign -fs - "$bundle/Contents/MacOS/rtc"
+codesign -fs - "$bundle"
+codesign --verify --strict --deep "$bundle"
+plutil -lint "$build/agent.plist"
+if [[ ${1:-} == --build-only ]];then echo "$bundle";exit 0;fi
+test -f secrets/clip.key && test -d clip-ipc/out || exit 1
+mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" clip-ipc/media-in
+chmod 700 clip-ipc/media-in
+if [[ -e "$target" ]];then
+ test "$(/usr/libexec/PlistBuddy -c Print:CFBundleIdentifier "$target/Contents/Info.plist")" = dev.local.mininas.media
+fi
+if launchctl print "$domain/$label" >/dev/null 2>&1;then launchctl bootout "$domain/$label";fi
+if [[ -d "$target" ]];then mv "$target" "$build/previous.app";fi
+if [[ -f "$plist" ]];then cp -p "$plist" "$build/previous.plist";fi
+mv "$bundle" "$target"
+cp "$build/agent.plist" "$plist"
+launchctl bootstrap "$domain" "$plist"
+echo "Installed. Open Mini NAS Media to request screen recording permission for WebRTC."

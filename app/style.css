@@ -1976,3 +1976,31 @@ textarea {
   color: #afbac8;
   line-height: 1.55;
 }
+#viewer .wanVideo {
+  position: fixed;
+  pointer-events: none;
+  object-fit: fill;
+  z-index: 1;
+}
+#deskMenu .mediaInfo {
+  display: block;
+  color: #efbc94;
+  margin-top: 6px;
+  white-space: normal;
+}
+.clipPreview img {
+  display: block;
+  width: 100%;
+  max-height: 30vh;
+  object-fit: contain;
+  background: #f1f3f6;
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+.quickType .draftRepeat {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin-top: 12px;
+}

@@ -1,5 +1,6 @@
-import { bridge } from "./clipboard.mjs";
-const clipboard = bridge();
+import { bridge, mediaBridge, maxImage } from "./clipboard.mjs";
+const clipboard = bridge(),
+  media = mediaBridge();
 import { readConfig, mayRequest } from "./policy.mjs";
 import fs from "node:fs";
 import { load, update } from "./shares.mjs";
@@ -292,6 +293,45 @@ function preferences() {
     protectedProjects: settings.protectedProjects,
   };
 }
+let imageBusy = false;
+function mediaViewer(id, req, session) {
+  if (!media || !ui.desktop || !active(id, req)) return;
+  return Array.from(viewers()).find(
+    (ws) => ws.session === id && ws.readyState === 1 && ws.mediaID === session,
+  );
+}
+async function uploadImage(req, send) {
+  const id = req.headers.authorization?.split(" ")[1],
+    session = req.headers["x-desktop"];
+  if (
+    !site(req) ||
+    req.headers["content-type"] !== "image/png" ||
+    !mediaViewer(id, req, session)
+  )
+    return send(403, {});
+  if (imageBusy) return send(429, { error: "另一张图片正在传输。" });
+  imageBusy = true;
+  try {
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > maxImage) return send(413, {});
+      chunks.push(chunk);
+    }
+    if (!mediaViewer(id, req, session)) return send(403, {});
+    const result = await media({
+      op: "image",
+      image: Buffer.concat(chunks),
+      session,
+    });
+    return send(result.error ? 400 : 200, result);
+  } catch (e) {
+    return send(400, { error: e.message });
+  } finally {
+    imageBusy = false;
+  }
+}
 let editing = false;
 async function handle(req, res) {
   const send = (code, data) => {
@@ -301,6 +341,7 @@ async function handle(req, res) {
   const url = req.url;
   if (req.method === "GET" && url === "/health") return send(200, { ok: true });
   if (req.method !== "POST") return send(404, {});
+  if (url === "/clipboard/image") return uploadImage(req, send);
   req.setEncoding("utf8");
   if (
     req.method !== "POST" ||
@@ -463,6 +504,25 @@ async function handle(req, res) {
     }
     return send(200, await pending);
   }
+  if (url === "/video") {
+    const { op, session, sdp } = data;
+    const viewer = mediaViewer(id, req, session);
+    if (!viewer || !["start", "alive", "stop"].includes(op))
+      return send(403, {});
+    if (op === "start" && viewer.video)
+      return send(409, { error: "视频已启动。" });
+    if (op === "start") viewer.video = true;
+    if (op === "stop") viewer.video = false;
+    try {
+      const result = await media({ op, session, sdp });
+      if (!mediaViewer(id, req, session)) return send(403, {});
+      if (result.error) viewer.video = false;
+      return send(result.error ? 400 : 200, result);
+    } catch (e) {
+      if (op === "start") viewer.video = false;
+      return send(400, { error: e.message });
+    }
+  }
   if (url === "/clipboard") {
     if (
       !ui.desktop ||
@@ -482,12 +542,19 @@ async function handle(req, res) {
   }
   if (ui.desktop && url === "/ticket") {
     const t = token();
+    const mediaID = media ? token() : null;
     tickets.set(t, {
+      mediaID,
       id,
       compact: data.compact === true,
       until: Date.now() + 20000,
     });
-    return send(200, { t, clipboard: !!clipboard });
+    return send(200, {
+      t,
+      clipboard: !!clipboard,
+      mediaID,
+      orderedInput: !!clipboard,
+    });
   }
   if (
     url === "/manage" &&
@@ -535,8 +602,16 @@ function attach(s) {
     const server = ticket.compact ? compactWss : wss;
     server.handleUpgrade(req, socket, head, (ws) => {
       ws.session = ticket.id;
+      ws.mediaID = ticket.mediaID;
+      ws.once("close", () => {
+        if (ws.video && media)
+          media({ op: "stop", session: ws.mediaID }).catch(() => {});
+      });
       const rfb = net.connect(5900, "host.docker.internal"),
-        pipe = createWebSocketStream(ws);
+        pipe = createWebSocketStream(ws, {
+          readableObjectMode: true,
+          readableHighWaterMark: 8,
+        });
       socket.setNoDelay(true);
       rfb.setNoDelay(true);
       const close = () => {
@@ -559,7 +634,54 @@ function attach(s) {
         },
       });
       output.on("error", close);
-      pipe.pipe(rfb).pipe(output);
+      // Binary messages remain RFB. Ordered text controls share this socket
+      // so later keystrokes only wait for the local agent, never a WAN reply.
+      const input = new Writable({
+        objectMode: true,
+        highWaterMark: 8,
+        write(chunk, _, done) {
+          if (ws.readyState !== 1 || !active(ws.session, req))
+            return done(Error("closed"));
+          if (Buffer.isBuffer(chunk)) return rfb.write(chunk, done);
+          let cmd;
+          try {
+            if (!clipboard || chunk.length > 512) throw Error();
+            cmd = JSON.parse(chunk);
+            if (
+              !["type", "punctuation"].includes(cmd.op) ||
+              typeof cmd.text !== "string" ||
+              cmd.text.length > 8 ||
+              !Number.isInteger(cmd.original) ||
+              cmd.original < 32 ||
+              cmd.original > 126
+            )
+              throw Error();
+          } catch {
+            return done(Error("invalid input"));
+          }
+          const warn = () => {
+            if (ws.readyState === 1)
+              ws.send("input-failed", { binary: false, compress: false });
+            done();
+          };
+          clipboard({ op: cmd.op, text: cmd.text }).then((result) => {
+            if (ws.readyState !== 1 || !active(ws.session, req))
+              return done(Error("closed"));
+            if (cmd.op === "punctuation" && result.chinese === false) {
+              const pair = Buffer.alloc(16);
+              pair[0] = pair[8] = 4;
+              pair[1] = 1;
+              pair.writeUInt32BE(cmd.original, 4);
+              pair.writeUInt32BE(cmd.original, 12);
+              rfb.write(pair, done);
+            } else if (result.authorized) done();
+            else warn();
+          }, warn);
+        },
+      });
+      input.on("error", close);
+      pipe.pipe(input);
+      rfb.pipe(output);
     });
   });
   return s;

@@ -36,54 +36,117 @@ export function bridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
     const passive = op === "cursor" || op === "inputStatus";
     if (!passive && busy) throw Error("另一个输入操作尚未完成。");
     if (!passive) busy = true;
-    const id = crypto.randomBytes(16).toString("hex");
-    const temp = dir + "/." + id,
-      request = dir + "/in/" + id,
-      reply = dir + "/out/" + id;
     try {
-      const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-      cipher.setAAD(Buffer.from("in:" + id));
-      const data = JSON.stringify({
-        op,
-        time: Date.now() / 1000,
-        text: op === "write" || typing ? text : undefined,
-        change: Number.isSafeInteger(change) ? change : undefined,
-      });
-      const packet = Buffer.concat([
-        iv,
-        cipher.update(data, "utf8"),
-        cipher.final(),
-        cipher.getAuthTag(),
-      ]);
-      fs.writeFileSync(temp, packet, { mode: 0o600, flag: "wx" });
-      fs.renameSync(temp, request);
-      const until = Date.now() + 4000;
-      while (!fs.existsSync(reply) && Date.now() < until)
-        await sleep(typing ? 3 : 12);
-      if (!fs.existsSync(reply)) throw Error("timeout");
-      const body = fs.readFileSync(reply);
-      const decipher = crypto.createDecipheriv(
-        "aes-256-gcm",
+      return await exchange(
+        dir,
         key,
-        body.subarray(0, 12),
+        "",
+        {
+          op,
+          text: op === "write" || typing ? text : undefined,
+          change: Number.isSafeInteger(change) ? change : undefined,
+        },
+        4000,
+        typing ? 3 : 12,
       );
-      decipher.setAAD(Buffer.from("out:" + id));
-      decipher.setAuthTag(body.subarray(-16));
-      return JSON.parse(
-        Buffer.concat([
-          decipher.update(body.subarray(12, -16)),
-          decipher.final(),
-        ]),
-      );
-    } catch {
-      throw Error("Mac 剪贴板助手未响应，请检查本机授权。");
     } finally {
       if (!passive) busy = false;
-      for (const file of [temp, request, reply])
-        try {
-          fs.unlinkSync(file);
-        } catch {}
     }
   };
+}
+export const maxImage = 8 * 1024 * 1024;
+export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
+  if (!fs.existsSync(secret) || !fs.existsSync(dir + "/media-in")) return null;
+  const key = fs.readFileSync(secret);
+  if (key.length !== 32) throw Error("Invalid media key");
+  return async ({ op, session, sdp, image }) => {
+    if (
+      !["image", "start", "alive", "stop", "status"].includes(op) ||
+      !/^[a-f0-9]{64}$/.test(session)
+    )
+      throw Error("无效的媒体操作。");
+    const payload = { op, session };
+    if (op === "image") {
+      if (
+        !Buffer.isBuffer(image) ||
+        image.length > maxImage ||
+        image.length < 33 ||
+        !image.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
+        image.toString("ascii", 12, 16) !== "IHDR"
+      )
+        throw Error("仅支持 8 MiB 以内的 PNG 图片。");
+      const w = image.readUInt32BE(16),
+        h = image.readUInt32BE(20);
+      if (!w || !h || w > 8192 || h > 8192 || w * h > 16777216)
+        throw Error("图片尺寸过大。");
+      payload.image = image.toString("base64");
+    }
+    if (op === "start") {
+      if (
+        typeof sdp !== "string" ||
+        sdp.length > 65535 ||
+        !sdp.startsWith("v=0") ||
+        !sdp.includes("m=video ") ||
+        !sdp.includes("H264/90000")
+      )
+        throw Error("浏览器未提供 H.264。");
+      payload.sdp = sdp;
+    }
+    return exchange(
+      dir,
+      key,
+      "media-",
+      payload,
+      op === "start" ? 42000 : 8000,
+      op === "start" ? 75 : 20,
+    );
+  };
+}
+async function exchange(dir, key, prefix, payload, timeout, interval) {
+  const id = crypto.randomBytes(16).toString("hex");
+  const temp = dir + "/." + id,
+    request = dir + "/" + prefix + "in/" + id,
+    reply = dir + "/out/" + id;
+  try {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(Buffer.from(prefix + "in:" + id));
+    const data = JSON.stringify({ ...payload, time: Date.now() / 1000 });
+    const packet = Buffer.concat([
+      iv,
+      cipher.update(data, "utf8"),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    fs.writeFileSync(temp, packet, { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, request);
+    const until = Date.now() + timeout;
+    while (!fs.existsSync(reply) && Date.now() < until) await sleep(interval);
+    if (!fs.existsSync(reply)) throw Error("timeout");
+    const body = fs.readFileSync(reply);
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      key,
+      body.subarray(0, 12),
+    );
+    decipher.setAAD(Buffer.from(prefix + "out:" + id));
+    decipher.setAuthTag(body.subarray(-16));
+    return JSON.parse(
+      Buffer.concat([
+        decipher.update(body.subarray(12, -16)),
+        decipher.final(),
+      ]),
+    );
+  } catch {
+    throw Error(
+      prefix
+        ? "Mac 媒体助手未响应。"
+        : "Mac 剪贴板助手未响应，请检查本机授权。",
+    );
+  } finally {
+    for (const file of [temp, request, reply])
+      try {
+        fs.unlinkSync(file);
+      } catch {}
+  }
 }

@@ -1,0 +1,161 @@
+// On-demand macOS media agent. The existing keyboard helper is not re-signed.
+import AppKit
+import Foundation
+import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
+
+let app=NSApplication.shared
+app.setActivationPolicy(.accessory)
+let args=CommandLine.arguments
+if args.count<2 || (args[1].hasPrefix("-") && args[1] != "--status") {
+    if !CGPreflightScreenCaptureAccess(){_ = CGRequestScreenCaptureAccess()}
+    exit(0)
+}
+if args[1]=="--status" {print(CGPreflightScreenCaptureAccess() ? "granted":"pending");exit(0)}
+umask(0o077)
+signal(SIGPIPE,SIG_IGN)
+let testing=args.contains("--test")
+let base=URL(fileURLWithPath:args[1],isDirectory:true)
+let ipc=base.appendingPathComponent("clip-ipc")
+let inbox=ipc.appendingPathComponent("media-in")
+let keyData=try Data(contentsOf:base.appendingPathComponent("secrets/clip.key"))
+guard keyData.count==32 else{exit(1)}
+let key=SymmetricKey(data:keyData)
+let fm=FileManager.default
+let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
+let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
+struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?}
+var encoder:Encoder?
+var owner:String?
+var deadline=Date()
+var pending:String?
+var lastActivity=Date()
+var alert:NSAlert?
+@Sendable func finish(_ id:String,_ response:Response){
+    guard let body=try? JSONEncoder().encode(response),
+        let sealed=try? AES.GCM.seal(body,using:key,authenticating:Data(("media-out:"+id).utf8)).combined else{return}
+    let file=ipc.appendingPathComponent("out/"+id)
+    try? sealed.write(to:file,options:.atomic)
+}
+@MainActor func stop(_ error:String){
+    if let id=pending{finish(id,Response(ok:false,error:error))}
+    pending=nil;owner=nil
+    encoder?.stop();encoder=nil
+    if let alert=alert{alert.window.orderOut(nil);app.abortModal()}
+    alert=nil
+    lastActivity=Date()
+}
+func setImage(_ data:Data)->Bool{
+    guard data.count<=8*1024*1024,
+          let src=CGImageSourceCreateWithData(data as CFData,nil),
+          CGImageSourceGetType(src) as String? == UTType.png.identifier,
+          CGImageSourceGetCount(src)==1,
+          let meta=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
+          let w=meta[kCGImagePropertyPixelWidth] as? Int,let h=meta[kCGImagePropertyPixelHeight] as? Int,
+          w>0,h>0,w<=8192,h<=8192,w*h<=16777216,
+          let image=CGImageSourceCreateImageAtIndex(src,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+          CGImageSourceGetStatus(src) == .statusComplete else{return false}
+    // Encode a clean PNG. Do not forward arbitrary ancillary data.
+    let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:])
+    guard let png=png,!png.isEmpty else{return false}
+    board.clearContents()
+    guard board.setData(png,forType:.png) else{return false}
+    if testing { return board.data(forType:.png)==png }
+    return true
+}
+@MainActor func begin(_ sdp:String,id:String){
+    guard pending==id else{return}
+    if !testing {
+        let dialog=NSAlert()
+        dialog.messageText="允许本次网页桌面传输主屏幕？"
+        dialog.informativeText="仅当你刚在 Mini NAS 选择 WebRTC 时允许。仅发送画面，不采集声音。"
+        dialog.addButton(withTitle:"取消")
+        dialog.addButton(withTitle:"允许本次")
+        alert=dialog
+        app.activate(ignoringOtherApps:true)
+        let choice=dialog.runModal()
+        alert=nil
+        guard pending==id else{return}
+        guard choice == .alertSecondButtonReturn else{stop("Mac 未同意此次屏幕传输。");return}
+    }
+    let video=Encoder()
+    encoder=video
+    video.onFailure={ [weak video] in
+        if video != nil && video===encoder{stop("视频编码或连接失败。")}
+    }
+    do {
+        try video.begin(sdp,helper:helper){answer in
+            guard pending==id else{return}
+            guard let answer=answer else{stop("无法协商 WebRTC。");return}
+            Task { @MainActor in
+                do {
+                    try await video.capture(test:testing)
+                    guard pending==id else{video.stop();return}
+                    deadline=Date().addingTimeInterval(15)
+                    pending=nil
+                    finish(id,Response(sdp:answer))
+                }catch{if pending==id{stop("无法启动屏幕采集，请检查录屏权限。")}}
+            }
+        }
+    }catch{stop("无法启动视频组件。")}
+}
+@MainActor func handle(_ request:Request,id:String){
+    lastActivity=Date()
+    guard abs(Date().timeIntervalSince1970-request.time)<8 else{return}
+    if request.op=="image",let data=request.image{
+        if setImage(data){finish(id,Response())}
+        else{finish(id,Response(ok:false,error:"无法写入图片，请检查 PNG 格式或尺寸。"))}
+        return
+    }
+    guard let session=request.session,session.count==64 else{return}
+    switch request.op{
+    case "status":finish(id,Response(authorized:testing || CGPreflightScreenCaptureAccess()))
+    case "start":
+        guard testing || CGPreflightScreenCaptureAccess() else{
+            finish(id,Response(ok:false,error:"请先给 Mini NAS Media 开启屏幕录制权限。",authorized:false));return
+        }
+        guard owner==nil,let sdp=request.sdp,sdp.utf8.count<65536 else{
+            finish(id,Response(ok:false,error:"已有视频会话或请求无效。"));return
+        }
+        pending=id;owner=session
+        deadline=Date().addingTimeInterval(35)
+        DispatchQueue.main.async{begin(sdp,id:id)}
+    case "alive" where owner==session && pending==nil:
+        deadline=Date().addingTimeInterval(12)
+        finish(id,Response())
+    case "stop" where owner==session:
+        stop("已取消");finish(id,Response())
+    default:finish(id,Response(ok:false,error:"视频会话已结束。"))
+    }
+}
+@MainActor func process(_ url:URL)throws{
+    let id=url.lastPathComponent
+    guard id.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else{return}
+    defer{try? fm.removeItem(at:url)}
+    let attrs=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+    guard attrs.isRegularFile==true,attrs.isSymbolicLink != true,(attrs.fileSize ?? 0)<12*1024*1024 else{return}
+    let packet=try Data(contentsOf:url)
+    let data=try AES.GCM.open(AES.GCM.SealedBox(combined:packet),using:key,authenticating:Data(("media-in:"+id).utf8))
+    let req=try JSONDecoder().decode(Request.self,from:data)
+    handle(req,id:id)
+}
+@MainActor func consume(){
+    autoreleasepool {
+        for file in (try? fm.contentsOfDirectory(at:inbox,includingPropertiesForKeys:nil)) ?? [] {try? process(file)}
+    }
+}
+let fd=open(inbox.path,O_EVTONLY)
+guard fd>=0 else{exit(1)}
+let source=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:.write,queue:.main)
+source.setEventHandler{MainActor.assumeIsolated { consume() }}
+source.resume()
+let timer=Timer(timeInterval:1,repeats:true){_ in MainActor.assumeIsolated {
+    if owner != nil && Date()>deadline{stop("等待确认超时。")}
+    if !testing && owner==nil && Date().timeIntervalSince(lastActivity)>8{exit(0)} }
+}
+RunLoop.main.add(timer,forMode:.common)
+RunLoop.main.add(timer,forMode:.modalPanel)
+MainActor.assumeIsolated {consume()}
+app.run()
