@@ -117,7 +117,15 @@ broker 挂载 Docker socket，具有高权限。只读挂载本身无法限制 D
 
 在 Windows Chrome 或 Edge 上，Win 默认发送 Command，Ctrl 继续发送 Control。「⌘」按钮可用于下一次按键，「发送组合键」可直接发送 ⌘ Tab、⌘ 空格等。可选的「捕获按键」需要全屏和浏览器授权。Windows 保留的系统操作仍然可能无法拦截。遇到键码不匹配时，可以切换 Win 键对应的 Meta 或 Alt 键码。窗口失去焦点时自动释放修饰键。
 
+### 手机触控
+
+使用以触屏为主的手机浏览器打开 `/desktop`。登录 Mac 后，可直接点击画面，长按约半秒后松开为右键。竖屏下方的触控板可单指移动、轻点左键、双指滚动。点「拖动」按住左键，移动后点「松开」。横屏会在高度不足时让出触控板区域。双指捏合画面可放大到 4 倍，放大后双指平移，底部倍率按钮可在适应屏幕与放大间切换。只改变本地显示。
+
+点「键盘」打开系统输入法，发送选字完成后的文本。快捷键栏提供 Esc、Tab、方向键、退格、回车，点 ⌘ 后下一键与 Command 组合。中文建议启用 Mini NAS Input。对于不支持直接输入的应用，可使用「快速输入」和剪贴板。键盘、输入法和手势已用 Chromium 触屏模拟测试，实际手机的键盘和系统保留手势可能有差异。
+
 ### 外网视频与打字
+
+桌面客户端依赖按需并行预加载，申请连接票据与加载脚本并行。普通模式下鼠标移动最多每 8 毫秒发送一次，出现发送积压时回到 noVNC 的节奏。WebRTC 性能诊断显示最近统计区间每帧在接收缓冲区停留的平均时间与平均解码耗时。两者均不包含完整网络与显示链路。
 
 默认使用 VNC。安装可选的 Mini NAS Media 并授权后，可在「选项 → 画面传输」选择 WebRTC。首次开启时，在 Mac 弹窗中点击「本次登录允许」。首帧到达后才暂停 VNC 画面请求，键鼠始终保留。视频会缩放到最高 1080p、30 fps，优先减轻大面积更新时的传输负担。局域网阅读小字时可切回 VNC。
 
@@ -183,6 +191,6 @@ Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，
 
 SIMD 模块已内嵌到 `app/zrle.mjs`，部署无需编译器或外网。修改 `wasm/unpack.c` 后用带 wasm32 支持的 Clang 运行 `node scripts/build-zrle.mjs`。同一编译器版本可加 `--check` 校验。使用 `node scripts/check-animation.mjs` 验证三种路径的像素摘要与异常输入。仅解码 Worker 的响应策略允许 `wasm-unsafe-eval`，主页面保留脚本限制。
 
-可选的浏览器回归测试需要 Chrome 和 playwright-core 1.66.1。安装应用依赖后，在仓库根目录运行 `npm install --no-save --package-lock=false playwright-core@1.66.1` 和 `node scripts/check-desktop.mjs`。脚本只使用合成帧和模拟输入，检查连续 ZRLE 解码、画面一致性、Windows 修饰键及滚轮事件，不使用正式账号或连接真实桌面。
+可选的浏览器回归测试需要 Chrome 和 playwright-core 1.66.1。安装应用依赖后，在仓库根目录运行 `npm install --no-save --package-lock=false playwright-core@1.66.1` 和 `node scripts/check-desktop.mjs`。脚本只使用合成帧和模拟输入，检查连续 ZRLE 解码、画面一致性、Windows 修饰键、滚轮、触控和手机输入法，不使用正式账号或连接真实桌面。运行 `TOUCH_ONLY=1 DESKTOP_DELAY_MS=100 node scripts/check-desktop.mjs` 可为模块与票据请求分别加入 100 毫秒的模拟等待，查看发起桌面 WebSocket 之前的冷启动耗时。
 
 浏览器客户端使用 [noVNC](https://github.com/novnc/noVNC) 和 [ws](https://github.com/websockets/ws)。内联图标来自 [Lucide](https://lucide.dev/) 与 [Simple Icons](https://simpleicons.org/)，许可说明见 HTML 源文件。品牌名称和图标归各自所有者。

@@ -1,5 +1,14 @@
-import { inflate } from "/novnc/vendor/pako/lib/zlib/inflate.js";
-import Inflate from "/novnc/core/inflator.js";
+// A native worker should be ready after one fetch. Fetching noVNC and
+// pako again here can lose the race against the first framebuffer update.
+const nativeWorker =
+  typeof document === "undefined" && typeof DecompressionStream !== "undefined";
+let inflate, Inflate;
+if (!nativeWorker) {
+  [{ inflate }, { default: Inflate }] = await Promise.all([
+    import("/novnc/vendor/pako/lib/zlib/inflate.js"),
+    import("/novnc/core/inflator.js"),
+  ]);
+}
 // Keep the server's single ZRLE zlib history for the connection. Inflate each
 // rectangle in bulk, unpack 64px tiles into strips and issue one blit per strip.
 export function fastZRLE(base) {
@@ -11,7 +20,7 @@ export function fastZRLE(base) {
   const little = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
   return {
     decodeRect(x, y, w, h, sock, display, depth) {
-      if (depth !== 24 || !little || !decoder?.strm)
+      if (depth !== 24 || !little || (!sock.inflated && !decoder?.strm))
         return base.decodeRect(x, y, w, h, sock, display, depth);
       if (length === null) {
         if (sock.rQwait("ZRLE length", 4)) return false;
@@ -302,9 +311,9 @@ export function nativeStream(arena = null) {
 // One worker per active session preserves the server's deflate dictionary.
 // Return transferable bitmaps. The noVNC render queue owns paint ordering.
 if (typeof document === "undefined") {
-  const decoder = fastZRLE({ _inflator: new Inflate() });
+  const native = nativeWorker;
+  const decoder = fastZRLE({ _inflator: native ? null : new Inflate() });
   let canvas, ctx;
-  const native = typeof DecompressionStream !== "undefined";
   const arena = native ? simdArena() : null;
   const decode = native ? nativeStream(arena) : null;
   let queue = Promise.resolve(),

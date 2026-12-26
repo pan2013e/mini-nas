@@ -845,6 +845,47 @@ for (const [path, section] of Object.entries(sections)) {
   document.querySelector('#menu [data-section="' + section + '"]').onclick =
     () => navigate(path);
 }
+// Resolve the module graph while the user is about to open the viewer.
+// No desktop connection, authentication or ticket is created on hover.
+let desktopModule;
+function loadDesktop() {
+  if (!desktopModule) {
+    desktopModule = import("/desktop.mjs");
+    // Start the roots of noVNC's deeper import chains together. These are
+    // already dependencies of the pinned client. Do not fetch on dashboard load.
+    for (const src of [
+      "/zrle.mjs",
+      "/novnc/core/rfb.js",
+      "/novnc/core/input/util.js",
+      "/novnc/core/input/keysymdef.js",
+      "/novnc/core/input/vkeys.js",
+      "/novnc/core/input/fixedkeys.js",
+      "/novnc/core/input/domkeytable.js",
+      "/novnc/core/crypto/crypto.js",
+      "/novnc/core/crypto/bigint.js",
+      "/novnc/core/display.js",
+      "/novnc/core/deflator.js",
+      "/novnc/vendor/pako/lib/zlib/deflate.js",
+      "/novnc/vendor/pako/lib/zlib/inflate.js",
+      "/novnc/vendor/pako/lib/zlib/inffast.js",
+      "/novnc/vendor/pako/lib/zlib/inftrees.js",
+    ]) {
+      const link = document.createElement("link");
+      link.rel = "modulepreload";
+      link.href = src;
+      document.head.append(link);
+    }
+  }
+  return desktopModule;
+}
+for (const kind of ["pointerenter", "focus", "touchstart"])
+  $("desktop").addEventListener(
+    kind,
+    () => {
+      if (!$("desktop").hidden) loadDesktop().catch(() => {});
+    },
+    { once: true, passive: true },
+  );
 $("desktop").onclick = () => navigate("/desktop");
 $("reload").onclick = () => {
   navigate(currentPath || "/dashboard", { reload: true });
@@ -962,16 +1003,20 @@ async function openViewer(version) {
   clearInterval(latencyTimer);
   put("state", "连接中…");
   try {
-    const { Desktop, monitor } = await import("/desktop.mjs");
     const saved = localStorage.getItem("mini-desktop-quality");
     if (["auto", "9", "6", "3", "compat"].includes(saved))
       $("quality").value = saved;
-    const { t, clipboard, mediaID, orderedInput, screenApproved } = await api(
-      "ticket",
-      {
-        compact: $("quality").value !== "compat",
-      },
-    );
+    const ticket = () =>
+      api("ticket", { compact: $("quality").value !== "compat" });
+    const start = performance.now();
+    const [{ Desktop, monitor }, initial] = await Promise.all([
+      loadDesktop(),
+      ticket(),
+    ]);
+    if (version !== routing || $("viewer").hidden) return;
+    // Tickets expire after 20 s. A cold client can take longer to load noVNC.
+    const { t, clipboard, mediaID, orderedInput, screenApproved } =
+      performance.now() - start < 15000 ? initial : await ticket();
     if (version !== routing || $("viewer").hidden) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
     socket.addEventListener("message", (event) => {

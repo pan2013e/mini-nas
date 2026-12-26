@@ -2043,3 +2043,223 @@ textarea {
   background: #353b46;
   color: #ffb580;
 }
+
+.playbackTiming {
+  color: #eef1f5;
+  font-size: 12px;
+  margin: 8px 0;
+}
+#viewer.touchViewer {
+  top: var(--viewY, 0px);
+  bottom: auto;
+  height: var(--viewH, 100dvh);
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #16191f;
+}
+.touchViewer #screen,
+#touchPad {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+.touchViewer #screen > div {
+  overflow: hidden !important;
+  scrollbar-width: none;
+}
+.touchViewer #screen canvas {
+  flex: none;
+}
+#viewer.touchViewer .tools {
+  height: 46px;
+  flex: none;
+  gap: 4px;
+  padding: 0 max(7px, env(safe-area-inset-right)) 0
+    max(7px, env(safe-area-inset-left));
+  z-index: 5;
+}
+#viewer.touchViewer .tools button {
+  min-height: 36px;
+  padding: 6px 9px;
+}
+.touchViewer #deskMenu {
+  max-height: calc(var(--viewH, 100dvh) - 60px);
+  overscroll-behavior: contain;
+}
+.touchViewer #deskMenu #widthMode {
+  max-width: none;
+}
+.touchViewer #scale,
+#viewer.touchViewer #cmdLatch,
+#viewer.touchViewer .tools #full:disabled {
+  display: none;
+}
+#viewer.touchViewer .deskEnd button {
+  min-width: 38px;
+}
+#viewer.touchViewer #screen {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+}
+#viewer.touchViewer.hasPad #screen {
+  flex: none;
+  height: min(56.25vw, var(--viewH, 100dvh) - 158px);
+}
+#touchDock {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  flex: none;
+  background: #181b21;
+  border-top: 1px solid #363a42;
+  padding: 6px max(8px, env(safe-area-inset-right))
+    max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  z-index: 3;
+}
+.hasPad #touchDock {
+  flex: 1;
+  padding-top: 10px;
+  gap: 10px;
+}
+#touchPad {
+  display: none;
+}
+.hasPad #touchPad {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+  border-radius: 15px;
+  border: 1px solid #383e48;
+  color: #a8b0be;
+  box-shadow: inset 0 2px 10px #0002;
+  background:
+    radial-gradient(#464c5677 0.8px, transparent 1px) 50% 50% / 15px 15px,
+    #20242c;
+  font-size: 12px;
+}
+#touchPad strong {
+  font-size: 15px;
+  font-weight: 550;
+  color: #d1d6df;
+}
+#touchPad svg {
+  color: #f1a568;
+}
+#touchPointer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  filter: drop-shadow(0 2px 2px #0007);
+  pointer-events: none;
+  will-change: transform;
+}
+#touchPointer.dragging path {
+  fill: #ff9a55;
+}
+#touchDock .touchActions,
+#touchDock .touchKeys,
+#touchDock .touchTyping {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+}
+#touchDock [hidden],
+#viewer #touchNote[hidden] {
+  display: none;
+}
+#touchDock button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #f0f2f6;
+  background: #30353f;
+  font-size: 14px;
+  font-weight: 500;
+  border: 1px solid #ffffff0b;
+  padding: 0 3px;
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  gap: 4px;
+  border-radius: 9px;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#touchDock button:active,
+#touchDock button[aria-pressed="true"] {
+  color: #ffb17b;
+  background: #563421;
+  border-color: #b66736;
+}
+#touchDock [data-tap="keyboard"] {
+  background: #f28c4a;
+  color: #23170f;
+  flex: 1.4;
+  font-weight: 600;
+}
+#touchDock [data-tap="done"] {
+  color: #ffb17b;
+}
+#touchDock #touchInput {
+  min-width: 0;
+  flex: 3;
+  background: #232932;
+  color: #fff;
+  padding: 0 8px;
+  height: 40px;
+  font-size: 16px;
+  border-color: #555d6b;
+}
+#touchNote {
+  position: absolute;
+  top: 55px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #15181eee;
+  color: #f8f9fb;
+  border: 1px solid #ffffff29;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 4;
+  white-space: nowrap;
+}
+@media (pointer: coarse), (hover: none) {
+  #viewer #credentials input,
+  #viewer .textBridge textarea {
+    font-size: 16px;
+  }
+  #viewer dialog {
+    max-height: 85dvh;
+    overflow: auto;
+  }
+  #viewer #auth {
+    width: min(94vw, 420px);
+  }
+}
+@media (max-height: 470px) {
+  #viewer.touchViewer .tools {
+    height: 40px;
+  }
+  #touchDock button,
+  #touchDock #touchInput {
+    height: 36px;
+  }
+  #touchDock {
+    gap: 4px;
+    padding-block: 4px;
+  }
+}

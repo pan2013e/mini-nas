@@ -99,10 +99,15 @@ const browser = await chromium.launch({
 });
 const url = "https://desktop.test";
 const hashes = [];
+const delayMs = Number(process.env.DESKTOP_DELAY_MS || 0);
 try {
-  for (const mode of ["compat", "fallback", "auto"]) {
+  for (const mode of process.env.TOUCH_ONLY
+    ? ["touch"]
+    : ["compat", "fallback", "auto", "touch"]) {
     const page = await browser.newPage({
       viewport: { width: 1500, height: 925 },
+      hasTouch: mode === "touch",
+      isMobile: mode === "touch",
     });
     page.setDefaultTimeout(10000);
     page.on("pageerror", (e) => console.log("error", e.message));
@@ -114,9 +119,11 @@ try {
       d.dismiss();
     });
     await page.addInitScript((mode) => {
-      Object.defineProperty(navigator, "platform", { get: () => "Win32" });
+      Object.defineProperty(navigator, "platform", {
+        get: () => (mode === "touch" ? "iPhone" : "Win32"),
+      });
       Object.defineProperty(navigator, "userAgentData", {
-        get: () => ({ platform: "Windows" }),
+        get: () => ({ platform: mode === "touch" ? "iOS" : "Windows" }),
       });
       localStorage.setItem(
         "mini-desktop-quality",
@@ -147,9 +154,18 @@ try {
     let loginCount = 0;
     let hint = "text";
     let remoteChinese = true;
+    let startDesktop;
     await page.route("**/*", async (r) => {
       const path = new URL(r.request().url()).pathname;
       if (!r.request().url().startsWith(url)) return r.abort();
+      if (
+        delayMs > 0 &&
+        (path === "/ticket" ||
+          path === "/desktop.mjs" ||
+          path === "/zrle.mjs" ||
+          path.startsWith("/novnc/"))
+      )
+        await new Promise((ok) => setTimeout(ok, delayMs));
       if (path === "/login") loginCount++;
       if (path === "/users" && r.request().method() === "POST")
         return r.fulfill({ json: { users: [] } });
@@ -192,7 +208,11 @@ try {
           json: {
             "/login": { id: "test" },
             "/status": status,
-            "/ticket": { t: "demo", clipboard: true },
+            "/ticket": {
+              t: "demo",
+              clipboard: true,
+              orderedInput: mode === "touch",
+            },
             "/health": { ok: true },
           }[path],
         });
@@ -222,10 +242,17 @@ try {
             : "text/html; charset=utf-8",
       });
     });
+    let lastPointer = [];
     let pressed = [],
       wheels = [],
       times = [];
     await page.routeWebSocket("wss://desktop.test/vnc/demo", (ws) => {
+      if (delayMs > 0)
+        console.log(
+          "Desktop cold connection preparation",
+          Math.round(performance.now() - startDesktop),
+          "ms",
+        );
       let stage = 0,
         index = 0,
         prev = 0;
@@ -251,6 +278,10 @@ try {
           ws.send(header);
           return;
         }
+        if (typeof chunk === "string") {
+          direct.push(JSON.parse(chunk).text);
+          return;
+        }
         const data = Buffer.from(chunk);
         if (data[0] === 3) {
           if (prev) times.push(Date.now() - prev);
@@ -269,7 +300,10 @@ try {
           for (let i = 0; i < data.length; i += 8)
             pressed.push([data[i + 1], data.readUInt32BE(i + 4)]);
         if (data[0] === 5)
-          for (let i = 0; i < data.length; i += 6) wheels.push(data[i + 1]);
+          for (let i = 0; i < data.length; i += 6) {
+            wheels.push(data[i + 1]);
+            lastPointer = [data.readUInt16BE(i + 2), data.readUInt16BE(i + 4)];
+          }
       });
       ws.send(Buffer.from("RFB 003.008\n"));
     });
@@ -347,7 +381,10 @@ try {
         },
       });
     });
-    await page.click("#desktop");
+    if (delayMs > 0) {
+      startDesktop = performance.now();
+      await page.evaluate(() => document.getElementById("desktop").click());
+    } else await page.click("#desktop");
     await page.waitForFunction(() =>
       document.querySelector("#streamStats").textContent.includes("ZRLE"),
     );
@@ -363,7 +400,10 @@ try {
     assert.equal(times.length, frames.length);
     if (mode !== "compat") {
       const values = await page.locator("#deskMetrics dd").allTextContents();
-      assert.equal(values[2], mode === "auto" ? "WASM SIMD" : "JS · 后台线程");
+      assert.equal(
+        values[2],
+        mode === "fallback" ? "JS · 后台线程" : "WASM SIMD",
+      );
       for (const text of values.slice(3, 7))
         assert.match(text, /^\d+\.\d+ ms$/);
       assert.match(values[7], /^8 块 \/ [1-9]\d* 次$/);
@@ -577,10 +617,166 @@ try {
       }
       console.log("single-row toolbar passed");
     }
+    if (mode === "touch") {
+      // Show the repository's fictional demo in previews only, after the
+      // frame checksum has been recorded. Do not capture a real desktop.
+      if (process.env.PREVIEW_DIR) {
+        await page.evaluate(
+          async (src) => {
+            const el = document.querySelector("#screen canvas");
+            const demo = new Image();
+            demo.src = src;
+            await demo.decode();
+            el.getContext("2d").drawImage(
+              demo,
+              0,
+              0,
+              el.width,
+              (el.width * demo.height) / demo.width,
+            );
+          },
+          "data:image/png;base64," +
+            fs.readFileSync("docs/dashboard.png").toString("base64"),
+        );
+      }
+      const dock = page.locator("#touchDock");
+      await dock.waitFor();
+      const cdp = await page.context().newCDPSession(page);
+      const fingers = (type, ...points) =>
+        cdp.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+        });
+      const tap = (key) => page.tap('[data-tap="' + key + '"]');
+      const wait = () => page.waitForTimeout(100);
+      const preview = async (id) => {
+        if (process.env.PREVIEW_DIR)
+          await page.screenshot({
+            path: process.env.PREVIEW_DIR + "/touch-" + id + ".png",
+          });
+      };
+      for (const [width, height] of [
+        [320, 640],
+        [844, 390],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.waitForTimeout(300);
+        const dims = await page.evaluate(() =>
+          [".tools", "#touchDock", "#screen canvas"].map((sel) => {
+            const el = document.querySelector(sel),
+              b = el.getBoundingClientRect();
+            return [
+              el.scrollWidth <= el.clientWidth + 1,
+              b.left >= -1,
+              b.right <= innerWidth + 1,
+              b.bottom <= innerHeight + 1,
+              b.height,
+            ];
+          }),
+        );
+        console.log("touch layout", width, dims);
+        await preview(width);
+        for (const row of dims)
+          assert.ok(row.slice(0, 4).every(Boolean) && row[4] > 30);
+      }
+      const c = await page.locator("#screen canvas").boundingBox();
+      const pad = await page.locator("#touchPad").boundingBox();
+      wheels = [];
+      await page.touchscreen.tap(c.x + c.width / 4, c.y + c.height / 2);
+      await wait();
+      assert.deepEqual(wheels, [1, 0]);
+      assert.ok(
+        Math.abs(lastPointer[0] - W / 4) < 10 &&
+          Math.abs(lastPointer[1] - H / 2) < 10,
+      );
+      await tap("secondary");
+      await wait();
+      assert.deepEqual(wheels.slice(-2), [4, 0]);
+      await fingers("touchStart", [165, 155]);
+      await page.waitForTimeout(570);
+      await fingers("touchEnd");
+      await wait();
+      assert.deepEqual(wheels.slice(-2), [4, 0]);
+      wheels = [];
+      await tap("drag");
+      await fingers("touchStart", [90, pad.y + 160]);
+      await fingers("touchMove", [126, pad.y + 161]);
+      await fingers("touchEnd");
+      await tap("drag");
+      await wait();
+      assert.ok(wheels[0] === 1 && wheels.length >= 3 && wheels.at(-1) === 0);
+      wheels = [];
+      await fingers("touchStart", [140, pad.y + 170], [200, pad.y + 170]);
+      await fingers("touchMove", [140, pad.y + 110], [200, pad.y + 110]);
+      await fingers("touchEnd");
+      await wait();
+      assert.ok(wheels.includes(16) && !wheels.includes(1));
+      await fingers("touchStart", [125, 156], [255, 156]);
+      await fingers("touchMove", [55, 156], [325, 156]);
+      await fingers("touchEnd");
+      await wait();
+      assert.ok(
+        (await page.locator("#screen canvas").boundingBox()).width >
+          c.width * 1.9,
+      );
+      await tap("zoom");
+      await wait();
+      assert.ok(
+        Math.abs(
+          (await page.locator("#screen canvas").boundingBox()).width - c.width,
+        ) < 3,
+      );
+      await tap("drag");
+      await fingers("touchStart", [110, pad.y + 110]);
+      await fingers("touchCancel");
+      await wait();
+      assert.equal(wheels.at(-1), 0);
+      pressed = [];
+      await tap("keyboard");
+      await wait();
+      assert.equal(
+        await page.evaluate(() => document.activeElement.id),
+        "touchInput",
+      );
+      await page.keyboard.insertText("x");
+      await page.keyboard.press("Backspace");
+      await cdp.send("Input.imeSetComposition", {
+        text: "zhong",
+        selectionStart: 5,
+        selectionEnd: 5,
+      });
+      await cdp.send("Input.insertText", { text: "中" });
+      await tap("enter");
+      await tap("cmd");
+      await page.keyboard.insertText("a");
+      await wait();
+      console.log("mobile keys", pressed, direct);
+      assert.deepEqual(
+        pressed.filter((v) => v[0] === 1).map((v) => v[1]),
+        [120, 65288, 65293, 65515, 97],
+      );
+      assert.equal(direct.join(""), "中");
+      await page.setViewportSize({ width: 390, height: 458 });
+      await wait();
+      await preview("typing");
+      await tap("done");
+      await wait();
+      assert.ok(await page.locator("#touchInput").isHidden());
+      await page.tap("#deskOptions");
+      await wait();
+      await preview("options");
+      await page.tap("#closeOptions");
+      await page.tap("#leave");
+      assert.equal(await dock.count(), 0);
+      console.log(
+        "touch pointer, right click, drag/cancel, scroll, zoom, IME, keyboard and disconnect passed",
+      );
+    }
+
     await page.close();
   }
-  assert.equal(hashes[0], hashes[1]);
-  assert.equal(hashes[0], hashes[2]);
+  for (const hash of hashes) assert.equal(hash, hashes[0]);
   console.log("full canvas identical");
 } finally {
   await browser.close();

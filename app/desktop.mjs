@@ -318,6 +318,26 @@ export class Desktop extends RFB {
     if (this.owed.some(Boolean))
       this.wheelTimer = setTimeout(() => this.drainWheel(), 7);
   }
+  // Keep noVNC's flush-on-click semantics while shortening its 17 ms gate
+  // on an uncongested socket. Coalesce moves only, never keys or buttons.
+  _handleMouseMove(x, y) {
+    if (!this.pipeline || this._sock._websocket?.bufferedAmount > 4096)
+      return super._handleMouseMove(x, y);
+    this._mousePos = { x, y };
+    if (this._mouseMoveTimer != null) return;
+    const wait = 8 - (Date.now() - this._mouseLastMoveTime);
+    if (wait <= 0 || wait > 8) this._handleDelayedMouseMove();
+    else
+      this._mouseMoveTimer = setTimeout(
+        () => this._handleDelayedMouseMove(),
+        wait,
+      );
+  }
+  _updateScale() {
+    super._updateScale();
+    if (this.touchZoom > 1 && this.scaleViewport)
+      this._display.scale *= this.touchZoom;
+  }
   _handleMouse(ev) {
     if (ev.type === "mousedown" || ev.type === "mouseup") this.stopWheel();
     super._handleMouse(ev);
@@ -586,6 +606,7 @@ function textTools(r, button, choice) {
     call({ op: "inputStatus" })
       .then((v) => {
         r.hasInputAPI = typeof v.authorized === "boolean";
+        r.nativeText = v.authorized === true;
       })
       .catch(() => {});
 
@@ -767,6 +788,7 @@ function textTools(r, button, choice) {
     });
   let note;
   function flash(text) {
+    r.touchNotice?.(text);
     clearTimeout(note);
     const state = document.getElementById("state");
     state.textContent = text;
@@ -1203,6 +1225,7 @@ function controls(r, anchor) {
       r.clipboardRequest({ op: "inputStatus" })
         .then((v) => {
           r.hasInputAPI = typeof v.authorized === "boolean";
+          r.nativeText = v.authorized === true;
           status.textContent = v.authorized
             ? "Mac 直接输入已授权"
             : "Mac 直接输入未授权";
@@ -1323,6 +1346,7 @@ function controls(r, anchor) {
       },
     );
   const clearText = textTools(r, button, choice);
+  const clearTouch = touchControls(r);
   choice(
     "鼠标样式",
     [
@@ -1437,7 +1461,11 @@ function controls(r, anchor) {
     }
   }
   let capture = null;
-  if (navigator.keyboard?.lock && document.fullscreenEnabled) {
+  if (
+    !document.getElementById("touchDock") &&
+    navigator.keyboard?.lock &&
+    document.fullscreenEnabled
+  ) {
     capture = button(
       "捕获按键",
       "进入全屏并请求浏览器将支持的快捷键发送到远端。Esc 可退出全屏。",
@@ -1494,6 +1522,7 @@ function controls(r, anchor) {
     document.removeEventListener("fullscreenchange", fullscreen);
     for (const event of ["keydown", "mousedown"])
       r._canvas.removeEventListener(event, focusKey, true);
+    clearTouch();
     clearVideo();
     clearText();
     clearTimeout(cursorTimer);
@@ -1578,6 +1607,16 @@ function videoControls(r, choice, menu, put) {
     function position() {
       if (active !== s) return;
       const box = canvas.getBoundingClientRect();
+      const viewport = r._screen.getBoundingClientRect();
+      const crop = [
+        viewport.top - box.top,
+        box.right - viewport.right,
+        box.bottom - viewport.bottom,
+        viewport.left - box.left,
+      ]
+        .map((n) => Math.max(0, n) + "px")
+        .join(" ");
+      video.style.clipPath = "inset(" + crop + ")";
       Object.assign(video.style, {
         left: box.x + "px",
         top: box.y + "px",
@@ -1585,9 +1624,11 @@ function videoControls(r, choice, menu, put) {
         height: box.height + "px",
       });
     }
+    s.position = position;
     function fail(reason) {
       if (active === s) stop(reason);
     }
+    let previous = null;
     let last = 0,
       bad = 0,
       failures = 0;
@@ -1598,6 +1639,14 @@ function videoControls(r, choice, menu, put) {
         await r.media("alive");
         failures = 0;
         const reports = await pc.getStats();
+        const interval = (v, total, count) => {
+          const before = previous?.ssrc === v.ssrc ? previous : null;
+          const n = v[count] - (before?.[count] ?? 0);
+          const elapsed = v[total] - (before?.[total] ?? 0);
+          return n > 0 && Number.isFinite(elapsed) && elapsed >= 0
+            ? (1000 * elapsed) / n
+            : null;
+        };
         for (const v of reports.values())
           if (v.type === "inbound-rtp" && v.kind === "video") {
             if (!document.hidden && last && v.framesDecoded === last) bad++;
@@ -1610,10 +1659,17 @@ function videoControls(r, choice, menu, put) {
                 h: v.frameHeight,
                 fps: v.framesPerSecond || 0,
                 bytes: v.bytesReceived,
+                buffered: interval(
+                  v,
+                  "jitterBufferDelay",
+                  "jitterBufferEmittedCount",
+                ),
+                decoding: interval(v, "totalDecodeTime", "framesDecoded"),
                 jitter: Math.round(1000 * v.jitter),
                 lost: v.packetsLost,
                 at: performance.now(),
               };
+            previous = v;
           }
       } catch {
         if (++failures >= 2) fail("媒体助手连接中断，已恢复 VNC。");
@@ -1705,19 +1761,481 @@ function videoControls(r, choice, menu, put) {
     }
   }
   const scroll = () => {
-    if (active && r.videoActive) {
-      const b = canvas.getBoundingClientRect();
-      active.video.style.left = b.x + "px";
-      active.video.style.top = b.y + "px";
-    }
+    if (r.videoActive) active?.position();
   };
+  r.positionVideo = scroll;
   document.getElementById("screen").addEventListener("scroll", scroll, true);
   return () => {
     disposed = true;
+    r.positionVideo = null;
     stop();
     document
       .getElementById("screen")
       .removeEventListener("scroll", scroll, true);
+  };
+}
+
+// Touch phones use a relative pad in the portrait letterbox and absolute
+// positioning on the display. Keep a single pointer in framebuffer units.
+function touchControls(r) {
+  if (
+    !navigator.maxTouchPoints ||
+    !matchMedia("(pointer: coarse), (hover: none)").matches
+  )
+    return () => {};
+  const viewer = document.getElementById("viewer"),
+    screen = document.getElementById("screen"),
+    canvas = r._canvas,
+    scroller = r._screen;
+  const cleanup = new AbortController();
+  const on = (el, event, fn, options = {}) =>
+    el.addEventListener(event, fn, { ...options, signal: cleanup.signal });
+  const dock = document.createElement("section");
+  dock.id = "touchDock";
+  dock.setAttribute("aria-label", "触控操作");
+  dock.innerHTML = `
+    <div id="touchPad" aria-label="触控板">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <rect x="2.5" y="5" width="27" height="22" rx="4"/><path d="M3 21h26M16 21v6M13 16v-5m6 5v-5" stroke-linecap="round"/>
+      </svg>
+      <strong>触控板</strong>
+      <span>单指移动 · 轻点左键 · 双指滚动</span>
+      <span>在画面上双指缩放或平移</span>
+    </div>
+    <div class="touchTyping" hidden>
+      <input id="touchInput" aria-label="远程键盘输入" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="enter">
+      <button data-tap="enter">回车</button>
+      <button data-tap="done">收起</button>
+    </div>
+    <div class="touchKeys" hidden>
+      <button data-tap="esc">Esc</button><button data-tap="tab">Tab</button>
+      <button data-tap="cmd" aria-label="Command" aria-pressed="false">⌘</button>
+      <button data-tap="left" aria-label="左">←</button><button data-tap="up" aria-label="上">↑</button>
+      <button data-tap="down" aria-label="下">↓</button><button data-tap="right" aria-label="右">→</button>
+      <button data-tap="erase" aria-label="退格">⌫</button>
+    </div>
+    <div class="touchActions">
+      <button data-tap="primary">左键</button><button data-tap="secondary">右键</button>
+      <button data-tap="drag" aria-pressed="false">拖动</button>
+      <button data-tap="zoom" aria-label="缩放画面">1×</button>
+      <button data-tap="keyboard"><svg width="18" height="16" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="1" y="2" width="22" height="16" rx="3"/><path d="M5 7h2m2 0h2m2 0h2m2 0h2M5 10h2m2 0h2m2 0h2m2 0h2M8 14h8"/></svg>键盘</button>
+    </div>`;
+  const pad = dock.querySelector("#touchPad"),
+    field = dock.querySelector("input"),
+    typing = dock.querySelector(".touchTyping"),
+    keys = dock.querySelector(".touchKeys"),
+    actions = dock.querySelector(".touchActions");
+  const button = (name) => dock.querySelector('[data-tap="' + name + '"]');
+  const cursor = document.createElement("div");
+  cursor.id = "touchPointer";
+  cursor.innerHTML =
+    '<svg viewBox="0 0 24 28" width="22" height="26" aria-hidden="true"><path d="M2 2 21 15l-9 1-5 8Z" fill="#fff" stroke="#141820" stroke-width="2" stroke-linejoin="round"/></svg>';
+  const hint = document.createElement("div");
+  hint.id = "touchNote";
+  hint.hidden = true;
+  hint.setAttribute("role", "status");
+  viewer.append(dock, cursor, hint);
+  viewer.classList.add("touchViewer");
+  const mode = document.getElementById("widthMode");
+  document.getElementById("full").disabled = !document.fullscreenEnabled;
+  const modeLabel = document.createElement("label");
+  modeLabel.textContent = "标点与全角输入";
+  modeLabel.append(mode);
+  document.getElementById("deskFields").append(modeLabel);
+  let x = 0.5,
+    y = 0.5,
+    gesture = null,
+    drag = false,
+    zoom = 1,
+    cmd = false,
+    ime = false,
+    blurTimer,
+    noticeTimer;
+  const clamp = (v, min = 0, max = 1) => Math.max(min, Math.min(max, v));
+  const box = () => canvas.getBoundingClientRect();
+  const coords = () => [
+    Math.min(r._fbWidth - 1, Math.floor(x * r._fbWidth)),
+    Math.min(r._fbHeight - 1, Math.floor(y * r._fbHeight)),
+  ];
+  function paint() {
+    const b = box(),
+      v = screen.getBoundingClientRect();
+    const px = b.left + x * b.width,
+      py = b.top + y * b.height;
+    cursor.hidden =
+      !b.width || px < v.left || px > v.right || py < v.top || py > v.bottom;
+    cursor.style.transform = "translate3d(" + px + "px," + py + "px,0)";
+  }
+  function notice(text) {
+    clearTimeout(noticeTimer);
+    hint.textContent = text;
+    hint.hidden = false;
+    noticeTimer = setTimeout(() => (hint.hidden = true), 2300);
+  }
+  r.touchNotice = notice;
+  function pointer(mask) {
+    if (r._rfbConnectionState !== "connected" || r._viewOnly) return;
+    const [px, py] = coords();
+    RFB.messages.pointerEvent(r._sock, px, py, mask);
+  }
+  function dragging(next) {
+    if (drag === next) return;
+    drag = next;
+    r.stopWheel();
+    pointer(next ? 1 : 0);
+    button("drag").setAttribute("aria-pressed", String(next));
+    button("drag").textContent = next ? "松开" : "拖动";
+    cursor.classList.toggle("dragging", next);
+    if (next) notice("已按住左键，移动后点「松开」");
+    else hint.hidden = true;
+  }
+  function click(mask) {
+    r.stopWheel();
+    if (drag) {
+      dragging(false);
+      return;
+    }
+    pointer(mask);
+    pointer(0);
+  }
+  function scroll(dx, dy) {
+    if (drag) return;
+    const b = box();
+    r._handleWheel({
+      stopPropagation() {},
+      preventDefault() {},
+      clientX: b.x + x * b.width,
+      clientY: b.y + y * b.height,
+      buttons: 0,
+      deltaMode: 0,
+      deltaX: (dx * 12) / r.wheelSpeed,
+      deltaY: (dy * 12) / r.wheelSpeed,
+    });
+  }
+  function magnify(level, point, target) {
+    const old = zoom;
+    zoom = r.touchZoom = clamp(level, 1, 4);
+    if (old !== zoom) r._display.scale *= zoom / old;
+    button("zoom").textContent = Number(zoom.toFixed(1)) + "×";
+    const b = box();
+    scroller.scrollLeft += b.left + point.x * b.width - target.x;
+    scroller.scrollTop += b.top + point.y * b.height - target.y;
+    paint();
+  }
+  const mid = ([a, b]) => ({
+    x: (a.clientX + b.clientX) / 2,
+    y: (a.clientY + b.clientY) / 2,
+    d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+  });
+  function handle(e) {
+    if (!e.isTrusted) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopImmediatePropagation();
+    const points = Array.from(e.touches),
+      onPad = e.currentTarget === pad;
+    if (e.type === "touchcancel" || points.length > 2) {
+      reset();
+      return;
+    }
+    if (e.type === "touchstart") {
+      r.stopWheel();
+      if (typing.hidden && !document.querySelector("#viewer dialog[open]"))
+        r.focus({ preventScroll: true });
+      const b = box();
+      if (!b.width || !b.height) return;
+      if (points.length === 2) {
+        const p = mid(points);
+        gesture = {
+          multi: true,
+          start: p,
+          last: p,
+          level: zoom,
+          anchor: { x: (p.x - b.x) / b.width, y: (p.y - b.y) / b.height },
+        };
+      } else {
+        const { clientX: u, clientY: v } = points[0];
+        if (
+          !onPad &&
+          (u < b.left || v < b.top || u > b.right || v > b.bottom)
+        ) {
+          gesture = null;
+          return;
+        }
+        gesture = { u, v, start: performance.now(), px: x, py: y };
+      }
+      return;
+    }
+    const g = gesture;
+    if (!g) return;
+    if (g.multi) {
+      if (points.length < 2) {
+        gesture = null;
+        return;
+      }
+      const p = mid(points);
+      if (!g.kind) {
+        if (!onPad && Math.abs(p.d - g.start.d) > 9) g.kind = "zoom";
+        else if (Math.hypot(p.x - g.start.x, p.y - g.start.y) > 6)
+          g.kind = !onPad && zoom > 1 ? "pan" : "scroll";
+        else return;
+      }
+      if (g.kind === "scroll") scroll(g.last.x - p.x, g.last.y - p.y);
+      else
+        magnify(
+          g.kind === "zoom"
+            ? (g.level * p.d) / Math.max(g.start.d, 1)
+            : g.level,
+          g.anchor,
+          p,
+        );
+      g.last = p;
+      return;
+    }
+    const pt = points[0] || e.changedTouches[0];
+    if (!pt) return;
+    const b = box(),
+      dx = pt.clientX - g.u,
+      dy = pt.clientY - g.v;
+    if (Math.hypot(dx, dy) > 5) g.moved = true;
+    if (!onPad) {
+      x = clamp((pt.clientX - b.x) / b.width);
+      y = clamp((pt.clientY - b.y) / b.height);
+    } else if (g.moved) {
+      x = clamp(g.px + (dx * 1.28) / b.width);
+      y = clamp(g.py + (dy * 1.28) / b.height);
+      // Keep the pointer in view when moving beyond a zoomed edge.
+      const v = screen.getBoundingClientRect();
+      const u = b.x + x * b.width,
+        t = b.y + y * b.height;
+      scroller.scrollLeft += u - clamp(u, v.left + 12, v.right - 12);
+      scroller.scrollTop += t - clamp(t, v.top + 12, v.bottom - 12);
+    }
+    paint();
+    if (g.moved) {
+      pointer(drag ? 1 : 0);
+    }
+    if (e.type === "touchend") {
+      gesture = null;
+      if (!g.moved) click(performance.now() - g.start > 500 ? 4 : 1);
+    }
+  }
+  for (const el of [screen, pad]) {
+    for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"])
+      on(el, type, handle, { capture: true, passive: false });
+    on(el, "contextmenu", (e) => e.preventDefault(), { capture: true });
+  }
+  const commands = {
+    enter: 0xff0d,
+    tab: 0xff09,
+    esc: 0xff1b,
+    erase: 0xff08,
+    left: 0xff51,
+    up: 0xff52,
+    right: 0xff53,
+    down: 0xff54,
+  };
+  function modifier(value) {
+    cmd = value;
+    button("cmd").setAttribute("aria-pressed", String(value));
+  }
+  function sendKey(code) {
+    r.markInput();
+    if (cmd) r.sendKey(r.command, "MetaLeft", true);
+    r.typeTap(code);
+    if (cmd) {
+      r.sendKey(r.command, "MetaLeft", false);
+      modifier(false);
+    }
+  }
+  function sendText(text) {
+    if (!text) return;
+    if (text.length > 256) {
+      notice("长文本请使用快速输入");
+      return;
+    }
+    for (const c of text) {
+      if (c === "\r" || c === "\n") {
+        sendKey(commands.enter);
+        continue;
+      }
+      const code = c.codePointAt(0);
+      if (code < 32 || code === 127) continue;
+      if (code <= 126 || cmd) {
+        sendKey(code <= 126 ? code : 0x01000000 + code);
+        continue;
+      }
+      r.markInput();
+      if (r.orderedInput && r.nativeText)
+        r.orderedInput({ op: "type", text: c, original: 32 });
+      else r.typeTap(0x01000000 + code);
+    }
+  }
+  // Keep a sentinel so empty-field backspace still creates a deletion.
+  const empty = "\u200b";
+  function clear() {
+    field.value = empty;
+    field.setSelectionRange(1, 1);
+  }
+  function keyboard(open, refocus = true) {
+    if (open === !typing.hidden) return;
+    dragging(false);
+    modifier(false);
+    ime = false;
+    typing.hidden = keys.hidden = !open;
+    actions.hidden = open;
+    viewer.classList.toggle("typingNow", open);
+    if (open) {
+      clear();
+      field.focus({ preventScroll: true });
+      clear();
+    } else {
+      field.value = "";
+      field.blur();
+      if (refocus) r.focus({ preventScroll: true });
+    }
+  }
+  on(field, "compositionstart", () => (ime = true));
+  on(field, "compositionend", (e) => {
+    ime = false;
+    // Consume the committed value once, after the final input event.
+    setTimeout(() => {
+      if (
+        typing.hidden ||
+        cleanup.signal.aborted ||
+        ime ||
+        field.value === empty
+      )
+        return;
+      sendText(field.value.replace(empty, ""));
+      clear();
+    });
+  });
+  on(field, "keydown", (e) => {
+    if (ime || e.isComposing || e.keyCode === 229) return;
+    const special = {
+      Backspace: "erase",
+      Enter: "enter",
+      Escape: "esc",
+      Tab: "tab",
+      ArrowLeft: "left",
+      ArrowUp: "up",
+      ArrowRight: "right",
+      ArrowDown: "down",
+    }[e.key];
+    if (special) {
+      e.preventDefault();
+      sendKey(commands[special]);
+      clear();
+    }
+  });
+  on(field, "beforeinput", (e) => {
+    if (ime || e.isComposing || !e.cancelable) return;
+    if (
+      ["insertParagraph", "insertLineBreak", "deleteContentBackward"].includes(
+        e.inputType,
+      )
+    ) {
+      e.preventDefault();
+      sendKey(
+        e.inputType === "deleteContentBackward"
+          ? commands.erase
+          : commands.enter,
+      );
+      clear();
+    }
+  });
+  on(field, "input", (e) => {
+    if (ime || e.isComposing || typing.hidden || !e.isTrusted) return;
+    if (e.inputType === "deleteContentBackward") sendKey(commands.erase);
+    else sendText(field.value.replace(empty, ""));
+    clear();
+  });
+  on(field, "blur", () => {
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
+      if (!dock.contains(document.activeElement)) keyboard(false, false);
+    }, 80);
+  });
+  on(dock, "pointerdown", (e) => {
+    if (!typing.hidden && e.target.closest("button")) e.preventDefault();
+  });
+  on(dock, "click", (e) => {
+    const name = e.target.closest("button")?.dataset.tap;
+    if (!name) return;
+    if (name === "keyboard" || name === "done") {
+      keyboard(name === "keyboard");
+      return;
+    }
+    if (name === "cmd") modifier(!cmd);
+    else if (commands[name]) sendKey(commands[name]);
+    else if (name === "drag") dragging(!drag);
+    else if (name === "zoom") {
+      const v = screen.getBoundingClientRect();
+      magnify(
+        zoom > 1 ? 1 : 2,
+        { x, y },
+        { x: v.x + v.width / 2, y: v.y + v.height / 2 },
+      );
+    } else click(name === "secondary" ? 4 : 1);
+    if (!typing.hidden) field.focus({ preventScroll: true });
+  });
+  function reset() {
+    gesture = null;
+    dragging(false);
+    r.stopWheel();
+    modifier(false);
+  }
+  on(window, "blur", reset);
+  on(window, "orientationchange", reset);
+  on(document, "visibilitychange", reset);
+  on(
+    viewer,
+    "pointerdown",
+    (e) => {
+      if (e.target.closest(".tools")) reset();
+    },
+    { capture: true },
+  );
+  on(scroller, "scroll", paint, { passive: true });
+  const viewport = window.visualViewport;
+  function resize() {
+    const h = viewport?.height || innerHeight;
+    viewer.style.setProperty("--viewH", h + "px");
+    viewer.style.setProperty("--viewY", (viewport?.offsetTop || 0) + "px");
+    viewer.classList.toggle(
+      "hasPad",
+      h > innerWidth * 0.57 + 255 && innerWidth <= 1024,
+    );
+    paint();
+  }
+  if (viewport) {
+    on(viewport, "resize", resize);
+    on(viewport, "scroll", resize);
+  }
+  on(window, "resize", resize);
+  const ro = new ResizeObserver(() => {
+    paint();
+    r.positionVideo?.();
+  });
+  ro.observe(canvas);
+  ro.observe(screen);
+  resize();
+  return () => {
+    reset();
+    cleanup.abort();
+    clearTimeout(blurTimer);
+    clearTimeout(noticeTimer);
+    r.touchNotice = null;
+    ro.disconnect();
+    field.value = "";
+    viewer.classList.remove("touchViewer", "hasPad", "typingNow");
+    document.getElementById("full").disabled = false;
+    viewer.style.removeProperty("--viewH");
+    viewer.style.removeProperty("--viewY");
+    dock.remove();
+    cursor.remove();
+    hint.remove();
+    modeLabel.remove();
   };
 }
 
@@ -1749,9 +2267,12 @@ export function monitor(r, output) {
     value.textContent = "—";
     metrics.append(term, value);
   }
+  const playback = document.createElement("div");
+  playback.className = "playbackTiming";
+  playback.hidden = true;
   const note = document.createElement("p");
   note.textContent = "等待画面更新";
-  panel.append(heading, metrics, note);
+  panel.append(heading, metrics, playback, note);
   output.after(panel);
   panel.ontoggle = () => {
     if (panel.open) panel.scrollIntoView({ block: "nearest" });
@@ -1823,8 +2344,12 @@ export function monitor(r, output) {
         "。耗时取最近活跃时段均值，不含屏幕刷新。";
     }
     r.wan = latency > 45 || r.slow > 0;
+    playback.hidden = !r.videoActive;
     if (r.videoActive) {
       const v = r.videoStats;
+      const ms = (n) => (Number.isFinite(n) ? n.toFixed(1) + " ms" : "—");
+      playback.textContent =
+        "视频缓冲 " + ms(v?.buffered) + " · 解码 " + ms(v?.decoding);
       if (v && (!prevVideo || v.at !== prevVideo.at)) {
         if (prevVideo)
           v.rate = Math.max(

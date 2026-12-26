@@ -31,6 +31,8 @@ const b = await chromium.launch({
 try {
   const p = await b.newPage({
     ignoreHTTPSErrors: true,
+    hasTouch: true,
+    isMobile: true,
     viewport: { width: 1360, height: 850 },
   });
   p.setDefaultTimeout(16000);
@@ -127,6 +129,7 @@ try {
   );
   console.log("private PNG >128K success");
   await p.click('.textBridge button[aria-label="关闭"]');
+  await p.click("#deskOptions");
   await p.selectOption("#widthMode", "unicode");
   await p.focus("#screen canvas");
   await p.keyboard.type("a,b!c.");
@@ -147,7 +150,36 @@ try {
       document.querySelector(".wanVideo")?.currentTime > 1 &&
       !document.querySelector(".wanVideo").hidden,
   );
-  await p.waitForTimeout(3200);
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.tap('[data-tap="zoom"]');
+  await p.waitForTimeout(200);
+  const verifyTouchVideo = () =>
+    p.evaluate(() => {
+      const video = document.querySelector(".wanVideo").getBoundingClientRect();
+      const canvas = document
+        .querySelector("#screen canvas")
+        .getBoundingClientRect();
+      return (
+        ["x", "y", "width", "height"].every(
+          (k) => Math.abs(video[k] - canvas[k]) < 1,
+        ) && video.width > innerWidth * 1.8
+      );
+    });
+  assert.ok(await verifyTouchVideo(), "zoomed video must follow canvas");
+  await p.touchscreen.tap(165, 150);
+  await p.tap('[data-tap="zoom"]');
+  await p.tap('[data-tap="keyboard"]');
+  await p.keyboard.insertText("输入");
+  await p.tap('[data-tap="done"]');
+  await p.waitForTimeout(3400);
+  assert.match(
+    await p.locator(".playbackTiming").textContent(),
+    /视频缓冲 [0-9.]+ ms · 解码 [0-9.]+ ms/,
+  );
+  console.log(
+    "Touch video alignment and telemetry",
+    await p.locator(".playbackTiming").textContent(),
+  );
   console.log(await p.locator("#streamStats").textContent());
   await p.route("**/video", (r) =>
     r.request().postDataJSON()?.op === "alive"
@@ -157,6 +189,8 @@ try {
   await p.waitForSelector(".wanVideo", { state: "detached" });
   await p.waitForTimeout(2200);
   assert.equal(await p.locator("#state").innerText(), "已连接");
+  await p.tap('[data-tap="secondary"]');
+  await p.setViewportSize({ width: 1360, height: 850 });
   console.log("VNC restored");
   assert.deepEqual(remember, [true]);
   await p.unroute("**/video");
