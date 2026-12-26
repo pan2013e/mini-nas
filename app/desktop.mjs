@@ -208,6 +208,15 @@ export class Desktop extends RFB {
     const speed = Number(localStorage.getItem("mini-wheel"));
     this.wheelSpeed = speeds.includes(speed) ? speed : 24;
     this.updates = 0;
+    this.vncRate = "auto";
+    this.pullCeiling = 60;
+    this.lastPull = -Infinity;
+    this.frameStart = null;
+    this.pullTimer = null;
+    this.bufferedMs = 0;
+    this.addEventListener("disconnect", () => this.cancelPull(), {
+      once: true,
+    });
     this.received = 0;
     this.encoding = "";
     this.pipeline = true;
@@ -516,6 +525,12 @@ export class Desktop extends RFB {
   markInput() {
     const now = performance.now();
     if (!this.keyTime || now - this.keyTime > 3000) this.keyTime = now;
+    // In auto mode do not hold an input echo behind a scheduled update.
+    if (this.vncRate === "auto" && this.pullTimer !== null) {
+      queueMicrotask(() => {
+        if (this.pullTimer !== null) this.requestNext(true);
+      });
+    }
     // While a large rectangle is arriving, overlap the next incremental
     // request with the current update. At most one outstanding prefetch.
     if (
@@ -536,14 +551,37 @@ export class Desktop extends RFB {
           !this.videoActive &&
           !this._enabledContinuousUpdates
         ) {
-          this.requestNext();
+          this.requestNext(this.vncRate === "auto");
           this.ahead = true;
         }
       });
     }
   }
-  requestNext() {
-    if (this.videoActive) return;
+  cancelPull() {
+    clearTimeout(this.pullTimer);
+    this.pullTimer = null;
+  }
+  get avoidPrefetch() {
+    return this.vncRate === "auto" && this.overloaded;
+  }
+  get pullRate() {
+    return this.vncRate === "auto" ? this.pullCeiling : Number(this.vncRate);
+  }
+  requestNext(urgent = false) {
+    this.cancelPull();
+    if (
+      this.videoActive ||
+      this._enabledContinuousUpdates ||
+      this._rfbConnectionState !== "connected"
+    )
+      return;
+    const now = performance.now();
+    const delay = 1000 / this.pullRate - (now - this.lastPull);
+    if (!urgent && this.pipeline && delay > 0) {
+      this.pullTimer = setTimeout(() => this.requestNext(), Math.ceil(delay));
+      return;
+    }
+    this.lastPull = now;
     RFB.messages.fbUpdateRequest(
       this._sock,
       true,
@@ -561,6 +599,7 @@ export class Desktop extends RFB {
       this.pipeline &&
       !this.videoActive &&
       this.readyForAhead &&
+      !this.avoidPrefetch &&
       !this.ahead &&
       !this._enabledContinuousUpdates &&
       !this._display.pending() &&
@@ -575,9 +614,11 @@ export class Desktop extends RFB {
     const continuing = this._FBU.rects > 0;
     if (!continuing && this._sock.rQpeek8() !== 0) return super._normalMsg();
     if (!continuing) this._sock.rQshift8();
+    if (this.frameStart === null) this.frameStart = performance.now();
     if (
       this.wan &&
       this.pipeline &&
+      !this.avoidPrefetch &&
       !this.ahead &&
       !this.videoActive &&
       this.readyForAhead &&
@@ -590,6 +631,17 @@ export class Desktop extends RFB {
       this.ahead = true;
     }
     if (!this._framebufferUpdate()) return false;
+    // Measure actual time between first byte and complete update. An idle
+    // desktop waiting for a change should never count as slow transport.
+    const ms = performance.now() - this.frameStart;
+    this.frameStart = null;
+    if (this.readyForAhead) {
+      this.bufferedMs = 0.7 * this.bufferedMs + 0.3 * ms;
+      this.pullCeiling =
+        this.bufferedMs > 55 ? 15 : this.bufferedMs > 22 ? 30 : 60;
+      if (this.bufferedMs > 85) this.overloaded = true;
+      else if (this.bufferedMs < 38) this.overloaded = false;
+    }
     if (!this._enabledContinuousUpdates && !this.ahead) this.requestNext();
     this.ahead = false;
     this.readyForAhead = true;
@@ -1297,6 +1349,25 @@ function controls(r, anchor) {
       localStorage.setItem("mini-wheel", v);
     },
   );
+  const rateKey = "mini-vnc-rate";
+  const pullOptions = [
+    ["auto", "自动 · 最高 60"],
+    ["60", "60 次/秒"],
+    ["30", "30 次/秒"],
+    ["15", "15 次/秒"],
+  ];
+  try {
+    const saved = localStorage.getItem(rateKey);
+    if (pullOptions.some(([value]) => value === saved)) r.vncRate = saved;
+  } catch {}
+  const vncRate = choice("VNC 请求上限", pullOptions, r.vncRate, (value) => {
+    r.vncRate = value;
+    if (r.pullTimer !== null) r.requestNext();
+    try {
+      localStorage.setItem(rateKey, value);
+    } catch {}
+  });
+  r.vncRateControl = vncRate;
   const clearVideo = videoControls(r, choice, menu, put);
   const cmd = button("⌘", "单击后按下一个键，或再次点击取消", () => {
     r.latch(!r.commandLatched);
@@ -1541,24 +1612,39 @@ function controls(r, anchor) {
 // loss average. A quiet screen is not a sign of congestion.
 export class AdaptiveVideo {
   height = 1080;
+  fps = 30;
   good = 0;
   poor = 0;
   cooldown = 0;
-  sample(now, prev, stats) {
-    if (
-      !prev ||
-      now.ssrc !== prev.ssrc ||
-      now.framesDecoded <= prev.framesDecoded
-    )
-      return;
-    if (this.cooldown > 0) {
-      this.cooldown--;
-      return;
-    }
+  constructor(startupMs = 0) {
+    // Just a cold-start hint. Subsequent decisions use the actual video path.
+    if (startupMs >= 115) this.height = 720;
+    if (startupMs >= 150) this.fps = 15;
+  }
+  sample(now, prev, stats, autoSize = true, autoRate = true) {
+    if (!prev || now.ssrc !== prev.ssrc) return;
     const received = now.packetsReceived - prev.packetsReceived;
     if (!(received > 0)) return;
     const lost = Math.max(0, (now.packetsLost ?? 0) - (prev.packetsLost ?? 0));
     const loss = lost / (received + lost);
+    // Respond to a stalled decoder or a saturated bottleneck immediately,
+    // even during cooldown. Ignore idle screens and tiny sample artifacts.
+    if (
+      (received + lost >= 60 && loss >= 0.1) ||
+      stats.buffered >= 400 ||
+      (received >= 80 && now.framesDecoded === prev.framesDecoded)
+    ) {
+      if (autoSize) this.height = 720;
+      if (autoRate) this.fps = 15;
+      this.cooldown = 1;
+      this.good = this.poor = 0;
+      return;
+    }
+    if (now.framesDecoded <= prev.framesDecoded) return;
+    if (this.cooldown > 0) {
+      this.cooldown--;
+      return;
+    }
     const drops = Math.max(
       0,
       (now.framesDropped ?? 0) - (prev.framesDropped ?? 0),
@@ -1567,8 +1653,8 @@ export class AdaptiveVideo {
     const congested =
       loss >= 0.03 ||
       stats.jitter >= 45 ||
-      stats.buffered >= 100 ||
-      stats.decoding >= 28 ||
+      stats.buffered >= 85 ||
+      stats.decoding >= (this.fps === 60 ? 16 : 28) ||
       (drops >= 3 && drops / (drops + decoded) > 0.12);
     const healthy =
       loss < 0.01 &&
@@ -1576,17 +1662,27 @@ export class AdaptiveVideo {
       stats.buffered != null &&
       stats.buffered < 55 &&
       stats.decoding != null &&
-      stats.decoding < 20 &&
+      stats.decoding <
+        (autoRate && (!autoSize || this.height === 1440) && this.fps === 30
+          ? 12
+          : 20) &&
       drops <= 1;
     this.poor = congested ? this.poor + 1 : 0;
     this.good = healthy ? this.good + 1 : 0;
-    if (this.poor >= 2 && this.height > 720) {
-      this.height -= 360;
-      this.cooldown = 1;
-    } else if (this.good >= 3 && this.height < 1440) {
-      this.height += 360;
-      this.cooldown = 1;
+    // Change only one dimension at a time. Keep text sharp when the
+    // network slows down, and never change an explicitly fixed dimension.
+    if (this.poor >= 2) {
+      if (autoRate && this.fps === 60) this.fps = 30;
+      else if (autoSize && this.height > 720) this.height -= 360;
+      else if (autoRate && this.fps === 30) this.fps = 15;
+      else return;
+    } else if (this.good >= 3) {
+      if (autoRate && this.fps === 15) this.fps = 30;
+      else if (autoSize && this.height < 1440) this.height += 360;
+      else if (autoRate && this.fps === 30) this.fps = 60;
+      else return;
     } else return;
+    this.cooldown = 1;
     this.good = this.poor = 0;
   }
 }
@@ -1639,27 +1735,56 @@ function videoControls(r, choice, menu, put) {
     ["1080", "1080p · 均衡"],
     ["720", "720p · 省流量"],
   ];
-  let quality = "auto";
-  try {
-    const saved = localStorage.getItem(videoKey);
-    if (options.some(([value]) => value === saved)) quality = saved;
-  } catch {}
-  const vncRow = document.getElementById("quality").parentElement;
-  const videoQuality = choice("WebRTC 画质", options, quality, (value) => {
-    quality = value;
+  const fpsKey = "mini-webrtc-fps";
+  const rates = [
+    ["auto", "自动 · 最高 60 fps"],
+    ["60", "60 fps · 流畅"],
+    ["30", "30 fps · 均衡"],
+    ["15", "15 fps · 省流量"],
+  ];
+  function savedChoice(key, items) {
     try {
-      localStorage.setItem(videoKey, value);
+      const saved = localStorage.getItem(key);
+      if (items.some(([value]) => value === saved)) return saved;
+    } catch {}
+    return "auto";
+  }
+  let quality = savedChoice(videoKey, options),
+    frameRate = savedChoice(fpsKey, rates);
+  const vncRow = document.getElementById("quality").parentElement;
+  function profileForSession(startup = 0) {
+    const profile = new AdaptiveVideo(startup);
+    if (quality !== "auto") profile.height = Number(quality);
+    if (frameRate !== "auto") profile.fps = Number(frameRate);
+    return profile;
+  }
+  function updateProfile(key, value) {
+    try {
+      localStorage.setItem(key, value);
     } catch {
-      r.inputWarning?.("浏览器无法保存视频画质");
+      r.inputWarning?.("浏览器无法保存视频偏好");
     }
     if (active) {
-      active.auto = new AdaptiveVideo();
+      const next = profileForSession();
+      if (key === fpsKey) next.height = active.auto.height;
+      else next.fps = active.auto.fps;
+      active.auto = next;
       if (r.videoActive) active.refresh();
     }
+  }
+  const videoQuality = choice("WebRTC 画质", options, quality, (value) => {
+    quality = value;
+    updateProfile(videoKey, value);
+  });
+  const videoFPS = choice("WebRTC 帧率", rates, frameRate, (value) => {
+    frameRate = value;
+    updateProfile(fpsKey, value);
   });
   function qualityRow(video) {
     vncRow.hidden = video;
+    r.vncRateControl.parentElement.hidden = video;
     videoQuality.parentElement.hidden = !video;
+    videoFPS.parentElement.hidden = !video;
   }
   qualityRow(false);
   const canvas = r._canvas;
@@ -1737,7 +1862,7 @@ function videoControls(r, choice, menu, put) {
       video,
       requested: false,
       observer: new ResizeObserver(position),
-      auto: new AdaptiveVideo(),
+      auto: profileForSession(r.ticketRTT),
     });
     function position() {
       if (active !== s) return;
@@ -1767,8 +1892,7 @@ function videoControls(r, choice, menu, put) {
     let last = 0,
       bad = 0,
       failures = 0;
-    const desired = () =>
-      quality === "auto" ? s.auto.height : Number(quality);
+
     s.refresh = () => {
       if (s.checking) s.refreshPending = true;
       else heartbeat(true);
@@ -1777,10 +1901,12 @@ function videoControls(r, choice, menu, put) {
       if (active !== s || s.checking) return;
       s.checking = true;
       try {
-        const height = desired();
-        await r.media("alive", undefined, height);
+        const { height, fps } = s.auto;
+        await r.media("alive", undefined, height, fps);
         if (active !== s) return;
         failures = 0;
+        s.limit = fps;
+        s.showSize?.();
         if (manual) {
           previous = null;
           return;
@@ -1802,7 +1928,16 @@ function videoControls(r, choice, menu, put) {
             if (bad >= 2) return fail("视频停止更新，已恢复 VNC。");
             if (active === s)
               r.videoStats = {
-                fps: v.framesPerSecond || 0,
+                fps:
+                  previous?.ssrc === v.ssrc && v.timestamp > previous.timestamp
+                    ? Math.max(
+                        0,
+                        Math.round(
+                          (1000 * (v.framesDecoded - previous.framesDecoded)) /
+                            (v.timestamp - previous.timestamp),
+                        ),
+                      )
+                    : null,
                 bytes: v.bytesReceived,
                 buffered: interval(
                   v,
@@ -1814,9 +1949,21 @@ function videoControls(r, choice, menu, put) {
                 lost: v.packetsLost,
                 at: performance.now(),
               };
-            if (active === s && quality === "auto" && !document.hidden) {
-              s.auto.sample(v, previous, r.videoStats);
-              if (desired() !== height) s.refreshPending = true;
+            if (
+              active === s &&
+              !s.refreshPending &&
+              !document.hidden &&
+              (quality === "auto" || frameRate === "auto")
+            ) {
+              s.auto.sample(
+                v,
+                previous,
+                r.videoStats,
+                quality === "auto",
+                frameRate === "auto",
+              );
+              if (s.auto.height !== height || s.auto.fps !== fps)
+                s.refreshPending = true;
             }
             previous = v;
           }
@@ -1869,6 +2016,7 @@ function videoControls(r, choice, menu, put) {
           position();
           video.hidden = false;
           r.videoActive = true;
+          r.cancelPull();
           // Automatic fallback and teardown never overwrite a manual choice.
           if (!restoring) remember("rtc");
           if (r._enabledContinuousUpdates) {
@@ -1886,8 +2034,15 @@ function videoControls(r, choice, menu, put) {
             if (active !== s) return;
             r.videoSize = { w: video.videoWidth, h: video.videoHeight };
             info.textContent =
-              "H.264 · 直连 · " + video.videoWidth + " × " + video.videoHeight;
+              "H.264 · " +
+              video.videoWidth +
+              " × " +
+              video.videoHeight +
+              " · 上限 " +
+              s.limit +
+              " fps";
           };
+          s.showSize = showSize;
           video.onresize = showSize;
           showSize();
           s.timer = setInterval(heartbeat, 3000);
@@ -1913,7 +2068,8 @@ function videoControls(r, choice, menu, put) {
       await pc.setLocalDescription(offer);
       if (active !== s) return;
       s.requested = true;
-      const { sdp } = await r.media("start", offer.sdp, desired());
+      s.limit = s.auto.fps;
+      const { sdp } = await r.media("start", offer.sdp, s.auto.height, s.limit);
       r.screenApproved = true;
       if (active !== s) return;
       s.timeout = setTimeout(() => fail("视频首帧超时，已保留 VNC。"), 10500);
@@ -2541,7 +2697,7 @@ export function monitor(r, output) {
         (r.videoSize ? " · " + r.videoSize.w + "×" + r.videoSize.h : "") +
         (v
           ? " · " +
-            v.fps +
+            (v.fps ?? "—") +
             " fps" +
             (v.rate !== undefined ? " · " + v.rate.toFixed(1) + " Mb/s" : "")
           : "");
@@ -2549,8 +2705,22 @@ export function monitor(r, output) {
       return;
     }
     prevVideo = null;
+    r.vncRateControl.disabled = !r.pipeline || r._enabledContinuousUpdates;
+    playback.hidden = false;
+    playback.textContent = !r.pipeline
+      ? "兼容模式 · 原始请求节奏"
+      : r._enabledContinuousUpdates
+        ? "服务端连续推送"
+        : "VNC 请求上限 " +
+          r.pullRate +
+          " 次/秒 · 增量处理 " +
+          Math.round(r.bufferedMs) +
+          " ms";
     if (r.mode === "auto") {
-      const slow = latency > 65 || mbps > 25;
+      const slow =
+        r.bufferedMs > 35 ||
+        (latency > 90 && mbps > 8) ||
+        (m.rects > 0 && m.wait / m.rects > 24);
       const next = slow ? 6 : Math.max(0, r.slow - 1);
       const change = !!r.slow !== !!next;
       r.slow = next;

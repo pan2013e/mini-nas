@@ -22,6 +22,10 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var minimumRate=1_500_000
     private var maximumRate=9_000_000
     private var requestedHeight=0
+    private var requestedFPS=30
+    private var captureFPS=30
+    private var changingFPS=false
+    private var synthetic=false
     var count:Int64=0
     var size=(0,0)
     var line=Data()
@@ -76,16 +80,19 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         let scale=min(1.0,Double(limit)/Double(height),Double(limit)*16/9/Double(width))
         return (Int((Double(width)*scale/2).rounded())*2,Int((Double(height)*scale/2).rounded())*2)
     }
-    private func configure(height limit:Int)throws {
-        guard [720,1080,1440].contains(limit),sourceSize.0>0,sourceSize.1>0 else { throw MediaError.failed }
+    private func configure(height limit:Int,fps:Int)throws {
+        guard [15,30,60].contains(fps),[720,1080,1440].contains(limit),sourceSize.0>0,sourceSize.1>0 else { throw MediaError.failed }
         let (width,height)=fit(sourceSize.0,sourceSize.1,limit:limit)
-        if size == (width,height) {requestedHeight=limit;return}
-        let rates:(Int,Int,Int)
+        if size == (width,height) && fps==requestedFPS {requestedHeight=limit;return}
+        let base:(Int,Int,Int)
         switch height {
-        case ...720: rates=(750_000,2_500_000,4_000_000)
-        case ...1080: rates=(1_500_000,6_000_000,9_000_000)
-        default: rates=(3_000_000,12_000_000,16_000_000)
+        case ...720: base=(750_000,2_500_000,4_000_000)
+        case ...1080: base=(1_500_000,6_000_000,9_000_000)
+        default: base=(3_000_000,12_000_000,16_000_000)
         }
+        // Preserve detail during motion without doubling the rate for 60 fps.
+        let percent = fps == 60 ? 150 : (fps == 15 ? 75 : 100)
+        let rates=(base.0*percent/100,base.1*percent/100,base.2*percent/100)
         var newPool:CVPixelBufferPool?
         if sourceSize != (width,height){
             if transfer==nil {
@@ -106,8 +113,8 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
           kVTCompressionPropertyKey_AllowFrameReordering:false,
           kVTCompressionPropertyKey_ProfileLevel:kVTProfileLevel_H264_Baseline_AutoLevel,
           kVTCompressionPropertyKey_AverageBitRate:rates.1,
-          kVTCompressionPropertyKey_ExpectedFrameRate:30,
-          kVTCompressionPropertyKey_MaxKeyFrameInterval:45,
+          kVTCompressionPropertyKey_ExpectedFrameRate:fps,
+          kVTCompressionPropertyKey_MaxKeyFrameInterval:fps*3/2,
           kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration:1.5]
         guard VTSessionSetProperties(vt,propertyDictionary:properties as CFDictionary)==noErr,
             VTCompressionSessionPrepareToEncodeFrames(vt)==noErr else{throw MediaError.failed}
@@ -120,13 +127,56 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         pool=newPool
         size=(width,height)
         requestedHeight=limit
+        requestedFPS=fps
         force=true
     }
-    func changeHeight(_ height:Int){
+    private func configuration(_ width:Int,_ height:Int,_ fps:Int)->SCStreamConfiguration{
+        let config=SCStreamConfiguration()
+        config.width=width
+        config.height=height
+        config.minimumFrameInterval=CMTime(value:1,timescale:CMTimeScale(fps))
+        config.queueDepth=3
+        config.showsCursor=false
+        config.capturesAudio=false
+        config.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        return config
+    }
+    private func cadence(_ fps:Int)->DispatchTimeInterval {
+        return .nanoseconds(1_000_000_000/fps)
+    }
+    // Serialize ScreenCaptureKit updates even if the user switches rapidly.
+    // A pending update is followed only by the latest requested cadence.
+    private func syncCapture(){
+        guard active,!changingFPS,captureFPS != requestedFPS else{return}
+        let fps=requestedFPS
+        if synthetic {
+            testTimer?.schedule(deadline:.now(),repeating:cadence(fps))
+            captureFPS=fps
+            return
+        }
+        guard let stream=stream else{return}
+        changingFPS=true
+        let next=configuration(sourceSize.0,sourceSize.1,fps)
+        stream.updateConfiguration(next){[weak self] error in
+            guard let self=self else{return}
+            self.queue.async{
+                self.changingFPS=false
+                guard self.active else{return}
+                if error != nil {DispatchQueue.main.async{self.onFailure?()};return}
+                self.captureFPS=fps
+                self.syncCapture()
+            }
+        }
+    }
+    func changeVideo(height:Int?,fps:Int?){
         queue.async { [weak self] in
-            guard let self=self,self.active,height != self.requestedHeight else{return}
+            guard let self=self,self.active else{return}
+            let targetHeight=height ?? self.requestedHeight
+            let targetFPS=fps ?? self.requestedFPS
+            guard targetHeight != self.requestedHeight || targetFPS != self.requestedFPS else{return}
             do {
-                try self.configure(height:height)
+                try self.configure(height:targetHeight,fps:targetFPS)
+                self.syncCapture()
                 if let frame=self.lastFrame {self.encode(frame)}
             }catch{ DispatchQueue.main.async{ self.onFailure?() } }
         }
@@ -145,12 +195,15 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         return dest
     }
     // ScreenCaptureKit only starts after the native confirmation dialog.
-    @MainActor func capture(test:Bool,height:Int) async throws {
+    @MainActor func capture(test:Bool,height:Int,fps:Int) async throws {
+        synthetic=test
+        captureFPS=fps
         if test {
-            try queue.sync { sourceSize=(2560,1440);try configure(height:height) }
+            try queue.sync { sourceSize=(2560,1440);try configure(height:height,fps:fps) }
             let t=DispatchSource.makeTimerSource(queue:queue)
             testTimer=t
-            t.schedule(deadline:.now(),repeating:.milliseconds(33))
+            t.schedule(deadline:.now(),repeating:cadence(fps))
+            let strideOffsets=Array(stride(from:45,to:1120,by:58))
             t.setEventHandler{ [weak self] in
                 guard let self=self else{return}
                 var pixel:CVPixelBuffer?
@@ -159,7 +212,19 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
                 CVPixelBufferLockBaseAddress(pixel,[])
                 for plane in 0..<2{
                     let length=CVPixelBufferGetBytesPerRowOfPlane(pixel,plane)*CVPixelBufferGetHeightOfPlane(pixel,plane)
-                    memset(CVPixelBufferGetBaseAddressOfPlane(pixel,plane),plane==0 ? Int32(60+self.count%120):128,length)
+                    memset(CVPixelBufferGetBaseAddressOfPlane(pixel,plane),plane==0 ? 45:128,length)
+                }
+                // Synthetic moving window with high-contrast text-like rows.
+                if let y=CVPixelBufferGetBaseAddressOfPlane(pixel,0){
+                    let stride=CVPixelBufferGetBytesPerRowOfPlane(pixel,0)
+                    let x=abs((Int(self.count)*11)%2112-1056)
+                    for row in 0..<920{
+                        let p=y.advanced(by:(row+180)*stride+x+160)
+                        memset(p,row<52 ? 118:222,1200)
+                        if row>80 && row%24<8 {
+                            for start in strideOffsets {memset(p.advanced(by:start),35,30+start%17)}
+                        }
+                    }
                 }
                 CVPixelBufferUnlockBaseAddress(pixel,[])
                 self.encode(pixel)
@@ -171,15 +236,8 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let display=available.displays.first(where:{$0.displayID==CGMainDisplayID()}),
               let mode=CGDisplayCopyDisplayMode(display.displayID),process.isRunning else {throw MediaError.failed}
         let native=fit(mode.pixelWidth,mode.pixelHeight,limit:1440)
-        let config=SCStreamConfiguration()
-        config.width=native.0
-        config.height=native.1
-        config.minimumFrameInterval=CMTime(value:1,timescale:30)
-        config.queueDepth=3
-        config.showsCursor=false
-        config.capturesAudio=false
-        config.pixelFormat=kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        try queue.sync { sourceSize=native;try configure(height:height) }
+        let config=configuration(native.0,native.1,fps)
+        try queue.sync { sourceSize=native;try configure(height:height,fps:fps) }
         let filter=SCContentFilter(display:display,excludingWindows:[])
         let capture=SCStream(filter:filter,configuration:config,delegate:self)
         stream=capture

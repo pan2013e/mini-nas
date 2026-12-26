@@ -100,10 +100,15 @@ const browser = await chromium.launch({
 const url = "https://desktop.test";
 const hashes = [];
 const delayMs = Number(process.env.DESKTOP_DELAY_MS || 0);
+const mbps = Number(process.env.VNC_MBPS || 0),
+  rtt = Number(process.env.VNC_RTT || 0),
+  cap = process.env.VNC_CAP || "auto";
 try {
-  for (const mode of process.env.TOUCH_ONLY
-    ? ["touch"]
-    : ["compat", "fallback", "auto", "touch"]) {
+  for (const mode of mbps
+    ? ["compat", "touch"]
+    : process.env.TOUCH_ONLY
+      ? ["touch"]
+      : ["compat", "fallback", "auto", "touch"]) {
     const page = await browser.newPage({
       viewport: { width: 1500, height: 925 },
       hasTouch: mode === "touch",
@@ -118,6 +123,10 @@ try {
       console.log("dialog", d.message());
       d.dismiss();
     });
+    await page.addInitScript(
+      (cap) => localStorage.setItem("mini-vnc-rate", cap),
+      cap,
+    );
     await page.addInitScript((mode) => {
       Object.defineProperty(navigator, "platform", {
         get: () => (mode === "touch" ? "iPhone" : "Win32"),
@@ -242,6 +251,8 @@ try {
             : "text/html; charset=utf-8",
       });
     });
+    let wire = 0,
+      completedAt = 0;
     let lastPointer = [];
     let pressed = [],
       wheels = [],
@@ -288,6 +299,22 @@ try {
           if (index >= frames.length) return;
           const frame = frames[index++];
           prev = Date.now();
+          if (mbps) {
+            const start = Math.max(
+              wire,
+              Date.now() + rtt + (index === 1 ? 300 : 0),
+            );
+            wire = start + (frame.length * 8) / 1000 / mbps;
+            setTimeout(
+              () => ws.send(frame.subarray(0, 45)),
+              start - Date.now(),
+            );
+            setTimeout(() => {
+              ws.send(frame.subarray(45));
+              completedAt = Date.now();
+            }, wire - Date.now());
+            return;
+          }
           const transmit = () => {
             ws.send(frame.subarray(0, 18));
             ws.send(frame.subarray(18, 45));
@@ -388,6 +415,26 @@ try {
     await page.waitForFunction(() =>
       document.querySelector("#streamStats").textContent.includes("ZRLE"),
     );
+    if (mbps) {
+      const until = Date.now() + 15000;
+      while (
+        (times.length < frames.length || completedAt < wire - 3) &&
+        Date.now() < until
+      )
+        await page.waitForTimeout(50);
+      await page.waitForTimeout(250);
+      console.log("VNC simulation", {
+        mbps,
+        rtt,
+        cap,
+        requests: times.length,
+        intervals: times,
+      });
+      assert.equal(times.length, frames.length);
+      if (cap !== "auto" && mode !== "compat")
+        assert.ok(times.slice(2).every((n) => n >= 1000 / Number(cap) - 8));
+      assert.equal(await page.getByLabel("VNC 请求上限").inputValue(), cap);
+    }
     const hash = await page.evaluate(async () => {
       const c = document.querySelector("#screen canvas");
       const p = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
@@ -398,7 +445,7 @@ try {
     hashes.push(hash);
     console.log(mode, "updates", times.length);
     assert.equal(times.length, frames.length);
-    if (mode !== "compat") {
+    if (mode !== "compat" && !mbps) {
       const values = await page.locator("#deskMetrics dd").allTextContents();
       assert.equal(
         values[2],
@@ -617,7 +664,7 @@ try {
       }
       console.log("single-row toolbar passed");
     }
-    if (mode === "touch") {
+    if (mode === "touch" && !mbps) {
       // Show the repository's fictional demo in previews only, after the
       // frame checksum has been recorded. Do not capture a real desktop.
       if (process.env.PREVIEW_DIR) {

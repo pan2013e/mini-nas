@@ -49,7 +49,7 @@ docker compose ps
 open "$HOME/Applications/Mini NAS Media.app"
 ```
 
-视频走浏览器到 Mac 私网 IPv4 或 Tailnet IPv4 的 UDP 直连，使用动态端口，没有公共 STUN/TURN 服务。网络策略须允许两个设备之间的 WebRTC UDP 通信。只允许 HTTPS 的路径仍可使用 VNC。屏幕由 ScreenCaptureKit 采集，VideoToolbox 进行 H.264 编码，最高 2560 × 1440，目标上限 30 fps，不传音频。键鼠仍由 VNC 传递。「WebRTC 画质」可选择自动或固定 720p、1080p、1440p。更改画质沿用当前连接，原生尺寸不经过二次缩放，较低分辨率通过 VideoToolbox 的像素传输会话缩小。只允许一路视频，网页每三秒发送存活信号，失联后助手会自动停止采集。关闭网页时请使用「断开」。该功能不支持在登录窗口绕过 macOS 认证。
+视频走浏览器到 Mac 私网 IPv4 或 Tailnet IPv4 的 UDP 直连，使用动态端口，没有公共 STUN/TURN 服务。网络策略须允许两个设备之间的 WebRTC UDP 通信。只允许 HTTPS 的路径仍可使用 VNC。屏幕由 ScreenCaptureKit 采集，VideoToolbox 进行 H.264 编码，最高 2560 × 1440，目标上限 60 fps，不传音频。键鼠仍由 VNC 传递。「WebRTC 画质」可选择自动或固定 720p、1080p、1440p。「WebRTC 帧率」可单独设为自动或固定 15、30、60 fps。更改画质和帧率沿用当前连接，原生尺寸不经过二次缩放，较低分辨率通过 VideoToolbox 的像素传输会话缩小。只允许一路视频，网页每三秒发送存活信号，失联后助手会自动停止采集。关闭网页时请使用「断开」。该功能不支持在登录窗口绕过 macOS 认证。
 
 ## 可选的主机监控与网络项目
 

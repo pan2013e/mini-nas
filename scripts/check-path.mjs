@@ -181,6 +181,88 @@ try {
     heights,
     [1080, 1080, 1440, 1440, 1440, 1440, 1440, 1080, 1080, 1080, 720],
   );
+  const starts = await p.evaluate(async () => {
+    const { AdaptiveVideo } = await import("/desktop.mjs");
+    const results = [20, 75, 120, 160].map((ms) => {
+      const a = new AdaptiveVideo(ms);
+      return [a.height, a.fps];
+    });
+    const a = new AdaptiveVideo();
+    a.height = 1440;
+    a.fps = 60;
+    a.sample(
+      { ssrc: 1, packetsLost: 21, packetsReceived: 90, framesDecoded: 3 },
+      { ssrc: 1, packetsLost: 0, packetsReceived: 0, framesDecoded: 0 },
+      { jitter: 50, buffered: 500, decoding: 5 },
+    );
+    results.push([a.height, a.fps]);
+    return results;
+  });
+  assert.deepEqual(starts, [
+    [1080, 30],
+    [1080, 30],
+    [720, 30],
+    [720, 15],
+    [720, 15],
+  ]);
+  const decisions = await p.evaluate(async () => {
+    const { AdaptiveVideo } = await import("/desktop.mjs");
+    const policy = new AdaptiveVideo();
+    policy.height = 1440;
+    const report = (loss, autoHeight, autoFPS) => {
+      const prev = {
+        ssrc: 1,
+        packetsReceived: 10,
+        packetsLost: 0,
+        framesDecoded: 10,
+      };
+      const now = {
+        ...prev,
+        packetsReceived: 110,
+        packetsLost: loss,
+        framesDecoded: 100,
+      };
+      policy.sample(
+        now,
+        prev,
+        { buffered: 8, jitter: 5, decoding: 3 },
+        autoHeight,
+        autoFPS,
+      );
+      return [policy.height, policy.fps];
+    };
+    const stable = [0, 0, 0].map((n) => report(n, true, true)).at(-1);
+    const slow = [5, 5, 5].map((n) => report(n, true, true)).at(-1);
+    const fixed = [5, 5, 5].map((n) => report(n, false, true)).at(-1);
+    const locked = [5, 5, 5].map((n) => report(n, true, false)).at(-1);
+    return [stable, slow, fixed, locked];
+  });
+  assert.deepEqual(decisions, [
+    [1440, 60],
+    [1440, 30],
+    [1440, 15],
+    [1080, 15],
+  ]);
+  const fps = p.getByLabel("WebRTC 帧率");
+  const verifyFPS = async (target) => {
+    await p.waitForFunction(
+      (target) => {
+        const stats = document.querySelector("#streamStats").textContent;
+        const n = Number(stats.match(/(\d+) fps/)?.[1]);
+        return (
+          stats.includes("2560×1440") &&
+          n > target * 0.8 &&
+          n < target * 1.18 &&
+          document
+            .querySelector(".mediaInfo")
+            .textContent.includes("上限 " + target + " fps")
+        );
+      },
+      target,
+      { timeout: 30000 },
+    );
+    console.log("Live cadence", await p.locator("#streamStats").textContent());
+  };
   const quality = p.getByLabel("WebRTC 画质");
   const decoded = (height) =>
     p.waitForFunction(
@@ -195,6 +277,13 @@ try {
   await decoded(1080);
   await decoded(1440);
   console.log("Automatic 1080p to 1440p promotion verified");
+  assert.equal(await fps.inputValue(), "auto");
+  await verifyFPS(60);
+  for (const rate of [15, 30, 60]) {
+    await p.click("#deskOptions");
+    await fps.selectOption(String(rate));
+    await verifyFPS(rate);
+  }
   for (const h of [720, 1080, 1440]) {
     await p.click("#deskOptions");
     assert.ok(await p.locator("#quality").isHidden());
@@ -247,6 +336,7 @@ try {
   await p.setViewportSize({ width: 1360, height: 850 });
   assert.equal(await selection(), "vnc");
   assert.ok(await quality.evaluate((el) => el.parentElement.hidden));
+  assert.ok(await fps.evaluate((el) => el.parentElement.hidden));
   assert.equal(await preference(), "rtc");
   console.log("VNC fallback preserved WebRTC preference");
   assert.deepEqual(remember, [true]);
@@ -258,6 +348,7 @@ try {
     await p.waitForSelector(".wanVideo:not([hidden])");
     assert.equal(await selection(), "rtc");
     assert.equal(await quality.inputValue(), "1440");
+    assert.equal(await fps.inputValue(), "60");
     await decoded(1440);
   };
   await p.reload();

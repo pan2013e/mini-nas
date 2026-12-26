@@ -507,12 +507,14 @@ async function handle(req, res) {
     return send(200, await pending);
   }
   if (url === "/video") {
-    const { op, session, sdp, height } = data;
+    const { op, session, sdp, height, fps } = data;
     const viewer = mediaViewer(id, req, session);
     if (!viewer || !["start", "alive", "stop"].includes(op))
       return send(403, {});
     if (height !== undefined && ![720, 1080, 1440].includes(height))
       return send(400, { error: "不支持该画质。" });
+    if (fps !== undefined && ![15, 30, 60].includes(fps))
+      return send(400, { error: "不支持该帧率。" });
     if (op === "start" && viewer.video)
       return send(409, { error: "视频已启动。" });
     if (op === "start") viewer.video = true;
@@ -523,7 +525,7 @@ async function handle(req, res) {
       const login = sessions.get(id);
       const prior =
         viewer.desktopLogin.authenticated && login.screenApproved === true;
-      const result = await media({ op, session, sdp, prior, height });
+      const result = await media({ op, session, sdp, prior, height, fps });
       if (!mediaViewer(id, req, session)) return send(403, {});
       if (result.error) viewer.video = false;
       if (

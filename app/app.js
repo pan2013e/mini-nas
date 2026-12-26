@@ -1006,8 +1006,15 @@ async function openViewer(version) {
     const saved = localStorage.getItem("mini-desktop-quality");
     if (["auto", "9", "6", "3", "compat"].includes(saved))
       $("quality").value = saved;
-    const ticket = () =>
-      api("ticket", { compact: $("quality").value !== "compat" });
+    let ticketRTT;
+    const ticket = async () => {
+      const start = performance.now();
+      const value = await api("ticket", {
+        compact: $("quality").value !== "compat",
+      });
+      ticketRTT = performance.now() - start;
+      return value;
+    };
     const start = performance.now();
     const [{ Desktop, monitor }, initial] = await Promise.all([
       loadDesktop(),
@@ -1026,6 +1033,7 @@ async function openViewer(version) {
         r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
     });
     const r = (rfb = new Desktop($("screen"), socket));
+    r.ticketRTT = ticketRTT;
     put("scale", "原始尺寸");
     if (clipboard) r.clipboardRequest = (data) => api("clipboard", data);
     if (orderedInput)
@@ -1033,8 +1041,8 @@ async function openViewer(version) {
     if (mediaID) {
       r.screenApproved = screenApproved;
       r.sendImage = (png) => api("clipboard/image", png, mediaID);
-      r.media = (op, sdp, height) =>
-        api("video", { session: mediaID, op, sdp, height });
+      r.media = (op, sdp, height, fps) =>
+        api("video", { session: mediaID, op, sdp, height, fps });
     }
     r.tune($("quality").value);
     r.addEventListener("credentialsrequired", (e) => {

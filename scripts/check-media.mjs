@@ -72,7 +72,14 @@ try {
     return offer.sdp;
   });
   await assert.rejects(media({ op: "start", sdp, session, height: 4320 }));
-  const answer = await media({ op: "start", sdp, session, height: 1440 });
+  await assert.rejects(media({ op: "start", sdp, session, fps: 120 }));
+  const answer = await media({
+    op: "start",
+    sdp,
+    session,
+    height: 1440,
+    fps: 60,
+  });
   if (answer.error) throw Error(answer.error);
   assert.match(answer.sdp, /a=candidate:/);
   await p.evaluate(
@@ -115,6 +122,42 @@ try {
     console.log("Received", (height * 16) / 9, "×", height);
   };
   await verify(1440);
+  // Measure actual received frames over wall time, never the requested rate.
+  async function measure(target, ms) {
+    await p.waitForTimeout(550);
+    const report = await p.evaluate(async (ms) => {
+      async function videoStats() {
+        return [...(await pc.getStats()).values()].find(
+          (s) => s.type === "inbound-rtp" && s.kind === "video",
+        );
+      }
+      const a = await videoStats();
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      const b = await videoStats();
+      return {
+        width: b.frameWidth,
+        height: b.frameHeight,
+        decoded: b.framesDecoded - a.framesDecoded,
+        seconds: (b.timestamp - a.timestamp) / 1000,
+        dropped: b.framesDropped - a.framesDropped,
+        lost: b.packetsLost - a.packetsLost,
+      };
+    }, ms);
+    const fps = report.decoded / report.seconds;
+    console.log("Target", target, "actual fps", fps.toFixed(2), report);
+    assert.equal(report.width, 2560);
+    assert.equal(report.height, 1440);
+    assert.ok(
+      fps > target * 0.75 && fps < target * 1.18,
+      "unexpected decoded cadence",
+    );
+  }
+  await measure(60, 5000);
+  for (const fps of [15, 30, 60]) {
+    assert.ok((await media({ op: "alive", session, height: 1440, fps })).ok);
+    await measure(fps, 1900);
+  }
+  await assert.rejects(media({ op: "alive", session, fps: "60" }));
   for (const height of [720, 1080, 1440]) {
     assert.ok((await media({ op: "alive", session, height })).ok);
     await verify(height);

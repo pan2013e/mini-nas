@@ -25,7 +25,7 @@ let key=SymmetricKey(data:keyData)
 let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
-struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?}
+struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?}
 struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?}
 var encoder:Encoder?
 var owner:String?
@@ -65,7 +65,7 @@ func setImage(_ data:Data)->Bool{
     if testing { return board.data(forType:.png)==png }
     return true
 }
-@MainActor func begin(_ sdp:String,id:String,prior:Bool,height:Int){
+@MainActor func begin(_ sdp:String,id:String,prior:Bool,height:Int,fps:Int){
     guard pending==id else{return}
     if !testing && !prior {
         let dialog=NSAlert()
@@ -91,7 +91,7 @@ func setImage(_ data:Data)->Bool{
             guard let answer=answer else{stop("无法协商 WebRTC。");return}
             Task { @MainActor in
                 do {
-                    try await video.capture(test:testing,height:height)
+                    try await video.capture(test:testing,height:height,fps:fps)
                     guard pending==id else{video.stop();return}
                     deadline=Date().addingTimeInterval(15)
                     pending=nil
@@ -113,6 +113,9 @@ func setImage(_ data:Data)->Bool{
     if let height=request.height,![720,1080,1440].contains(height){
         finish(id,Response(ok:false,error:"视频画质无效。"));return
     }
+    if let fps=request.fps,![15,30,60].contains(fps){
+        finish(id,Response(ok:false,error:"视频帧率无效。"));return
+    }
     switch request.op{
     case "status":finish(id,Response(authorized:testing || CGPreflightScreenCaptureAccess()))
     case "start":
@@ -124,9 +127,9 @@ func setImage(_ data:Data)->Bool{
         }
         pending=id;owner=session
         deadline=Date().addingTimeInterval(35)
-        DispatchQueue.main.async{begin(sdp,id:id,prior:request.prior==true,height:request.height ?? 1080)}
+        DispatchQueue.main.async{begin(sdp,id:id,prior:request.prior==true,height:request.height ?? 1080,fps:request.fps ?? 30)}
     case "alive" where owner==session && pending==nil:
-        if let height=request.height{encoder?.changeHeight(height)}
+        encoder?.changeVideo(height:request.height,fps:request.fps)
         deadline=Date().addingTimeInterval(12)
         finish(id,Response())
     case "stop" where owner==session:
