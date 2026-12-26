@@ -1022,8 +1022,15 @@ async function openViewer(version) {
     ]);
     if (version !== routing || $("viewer").hidden) return;
     // Tickets expire after 20 s. A cold client can take longer to load noVNC.
-    const { t, clipboard, mediaID, orderedInput, screenApproved } =
-      performance.now() - start < 15000 ? initial : await ticket();
+    const {
+      t,
+      clipboard,
+      mediaID,
+      orderedInput,
+      screenApproved,
+      filesEnabled,
+      audioEnabled,
+    } = performance.now() - start < 15000 ? initial : await ticket();
     if (version !== routing || $("viewer").hidden) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
     socket.addEventListener("message", (event) => {
@@ -1039,6 +1046,18 @@ async function openViewer(version) {
     if (orderedInput)
       r.orderedInput = (cmd) => socket.send(JSON.stringify(cmd));
     if (mediaID) {
+      if (filesEnabled || audioEnabled)
+        r.tools = {
+          audio: audioEnabled,
+          call: (op, channel, sdp) =>
+            api("desktop-tools", { session: mediaID, op, channel, sdp }),
+          file: filesEnabled
+            ? (xhr) => {
+                xhr.setRequestHeader("X-Desktop", mediaID);
+                xhr.setRequestHeader("Authorization", "Bearer " + session);
+              }
+            : null,
+        };
       r.screenApproved = screenApproved;
       r.sendImage = (png) => api("clipboard/image", png, mediaID);
       r.media = (op, sdp, height, fps) =>

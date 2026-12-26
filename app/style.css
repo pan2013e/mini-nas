@@ -2268,3 +2268,140 @@ textarea {
     padding-block: 4px;
   }
 }
+
+/* File exchange and independently controlled audio stay out of the options grid. */
+#shareTools i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #fff;
+}
+#viewer .tools #shareTools[data-mic="true"] {
+  background: #b12037;
+  color: #fff;
+}
+#viewer #sharePanel {
+  width: min(510px, 95vw);
+  max-height: 90dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  overflow: auto;
+  box-shadow: 0 20px 70px #0004;
+}
+#sharePanel .shareHead,
+#sharePanel .shareLine,
+#sharePanel nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#sharePanel .shareHead {
+  padding: 16px 20px 10px;
+  justify-content: space-between;
+  font-size: 17px;
+}
+#sharePanel button {
+  padding: 7px 10px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+#sharePanel nav {
+  padding: 0 14px 12px;
+  border-bottom: 1px solid #e8eaec;
+}
+#sharePanel nav button {
+  flex: 1;
+  border: 0;
+  font-weight: 600;
+}
+#viewer #sharePanel nav button[aria-pressed="true"] {
+  background: #fff0e7;
+  color: #ab3d12;
+}
+#sharePanel section {
+  padding: 18px;
+}
+#sharePanel small {
+  display: block;
+  font-size: 12px;
+  color: #676f7c;
+  line-height: 1.65;
+  margin: 5px 0;
+}
+#sharePanel .shareDrop {
+  background: #fff9f5;
+  border: 1px dashed #e4a37d;
+  text-align: center;
+  border-radius: 12px;
+  padding: 18px 8px;
+}
+#sharePanel .shareDrop small {
+  margin-bottom: 12px;
+}
+#sharePanel .shareLine {
+  margin: 10px 0;
+}
+#sharePanel .shareLine > div,
+#sharePanel .shareLine > b {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#sharePanel progress,
+#sharePanel input[type="range"] {
+  width: 100%;
+  padding: 0;
+  accent-color: #db551d;
+}
+#sharePanel [data-list] {
+  overflow-y: auto;
+  max-height: 25dvh;
+  color: #555e6e;
+  font-size: 13px;
+}
+#sharePanel [role="status"] {
+  border-top: 1px solid #e6e9ec;
+  padding: 12px 18px;
+  background: #f7f8fa;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: #505968;
+}
+#sharePanel [data-voice][aria-pressed="true"] {
+  background: #ae1831;
+}
+#sharePanel label {
+  display: block;
+  margin-top: 20px;
+}
+#sharePanel output {
+  float: right;
+}
+#sharePanel [hidden],
+#shareTools i[hidden] {
+  display: none;
+}
+@media (max-width: 1100px) {
+  #shareTools span {
+    display: none;
+  }
+}
+@media (max-width: 420px) {
+  #viewer.touchViewer .tools #shareTools {
+    min-width: 30px;
+    padding-inline: 6px;
+  }
+  #sharePanel section {
+    padding: 12px;
+  }
+  #sharePanel button {
+    padding: 7px 8px;
+  }
+  #sharePanel nav {
+    gap: 2px;
+  }
+}
+#sharePanel .shareDrop button + button {
+  margin-left: 7px;
+}

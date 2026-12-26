@@ -47,10 +47,11 @@ python3 host/install-stats.py --health --dry-run
 swiftc -O host/clipboard.swift -o bin/test-input
 plutil -lint bin/dev.local.mini-nas-health.plist
 if [[ ${CHECK_MEDIA:-0} == 1 ]];then
-  mkdir -m 700 clip-ipc/media-in
+  mkdir -m 700 clip-ipc/media-in clip-ipc/files clip-ipc/files/{received,outgoing}
   npm install --prefix . --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
   bundle=$(host/install-media.sh --build-only | tail -1)
   node scripts/check-media.mjs "$bundle/Contents/MacOS/Mini NAS Media"
+  node scripts/check-audio.mjs "$bundle/Contents/MacOS/Mini NAS Media"
   node scripts/check-desktop.mjs
 fi
 # Require an isolated project even if a caller exported Compose variables.

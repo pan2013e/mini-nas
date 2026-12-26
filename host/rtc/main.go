@@ -1,5 +1,5 @@
 // One send-only peer per approved desktop. The parent writes one length-prefixed
-// offer, then length-prefixed H.264 access units. Never persist SDP or pixels.
+// offer, then length-prefixed H.264 access units or Opus packets. Never persist SDP or pixels.
 package main
 
 import (
@@ -43,6 +43,12 @@ func run() error {
 		return err
 	}
 	offer := string(data)
+	mic := len(os.Args) == 2 && os.Args[1] == "--mic"
+	audio := mic || (len(os.Args) == 2 && os.Args[1] == "--audio")
+	kind, codec := "m=video ", "H264/90000"
+	if audio {
+		kind, codec = "m=audio ", "opus/48000/2"
+	}
 	// Only the browser initiates ICE checks. Ignore all supplied destinations.
 	lines := []string{}
 	sections := 0
@@ -50,8 +56,8 @@ func run() error {
 		line = strings.TrimRight(line, "\r")
 		if strings.HasPrefix(line, "m=") {
 			sections++
-			if !strings.HasPrefix(line, "m=video ") {
-				return errors.New("not video")
+			if !strings.HasPrefix(line, kind) {
+				return errors.New("unexpected track")
 			}
 		}
 		if !strings.HasPrefix(line, "a=candidate:") && line != "a=end-of-candidates" {
@@ -69,9 +75,14 @@ func run() error {
 	se.SetInterfaceFilter(func(s string) bool { return strings.HasPrefix(s, "en") || strings.HasPrefix(s, "utun") })
 	se.SetICETimeouts(5*time.Second, 10*time.Second, 2*time.Second)
 	netState := &link{origin: time.Now()}
-	api, err := netState.api(se)
-	if err != nil {
-		return err
+	var api *webrtc.API
+	if audio {
+		api = webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	} else {
+		api, err = netState.api(se)
+		if err != nil {
+			return err
+		}
 	}
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -85,13 +96,27 @@ func run() error {
 			fmt.Println("C")
 		}
 	})
-	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "desktop")
-	if err != nil {
-		return err
-	}
-	sender, err := pc.AddTrack(track)
-	if err != nil {
-		return err
+	var sound *webrtc.TrackLocalStaticSample
+	var track *webrtc.TrackLocalStaticRTP
+	var sender *webrtc.RTPSender
+	if mic {
+		if err = micTrack(pc); err != nil {
+			return err
+		}
+	} else if audio {
+		sound, err = soundTrack(pc)
+		if err != nil {
+			return err
+		}
+	} else {
+		track, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "desktop")
+		if err != nil {
+			return err
+		}
+		sender, err = pc.AddTrack(track)
+		if err != nil {
+			return err
+		}
 	}
 	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: strings.Join(lines, "\r\n")}); err != nil {
 		return err
@@ -110,11 +135,18 @@ func run() error {
 		return errors.New("gather timeout")
 	}
 	sdp := pc.LocalDescription().SDP
-	if !strings.Contains(sdp, "a=candidate:") || !strings.Contains(sdp, "H264/90000") {
+	if !strings.Contains(sdp, "a=candidate:") || !strings.Contains(sdp, codec) {
 		return errors.New("no candidate or codec")
 	}
 	if err = json.NewEncoder(os.Stdout).Encode(map[string]string{"sdp": sdp}); err != nil {
 		return err
+	}
+	if mic {
+		_, err = input.ReadByte()
+		return err
+	}
+	if audio {
+		return sendSound(pc, sound, input)
 	}
 	origin := time.Now()
 	go func() {

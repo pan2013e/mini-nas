@@ -294,6 +294,12 @@ function preferences() {
     protectedProjects: settings.protectedProjects,
   };
 }
+import { exchangeFiles } from "./transfers.mjs";
+const transfer = exchangeFiles();
+const filesEnabled =
+  !!media &&
+  fs.existsSync("/clip-ipc/files/received") &&
+  fs.existsSync("/clip-ipc/files/outgoing");
 let imageBusy = false;
 function mediaViewer(id, req, session) {
   if (!media || !ui.desktop || !active(id, req)) return;
@@ -342,6 +348,25 @@ async function handle(req, res) {
   const url = req.url;
   if (req.method === "GET" && url === "/health") return send(200, { ok: true });
   if (req.method !== "POST") return send(404, {});
+  if (url === "/desktop-file") {
+    const login = req.headers.authorization?.split(" ")[1],
+      session = req.headers["x-desktop"];
+    if (
+      !filesEnabled ||
+      !site(req) ||
+      !session ||
+      req.headers["content-type"] !== "application/octet-stream"
+    )
+      return send(403, {});
+    const viewer = mediaViewer(login, req, session);
+    return transfer(
+      req,
+      res,
+      send,
+      viewer,
+      () => !!viewer && mediaViewer(login, req, session) === viewer,
+    );
+  }
   if (url === "/clipboard/image") return uploadImage(req, send);
   req.setEncoding("utf8");
   if (
@@ -506,6 +531,41 @@ async function handle(req, res) {
     }
     return send(200, await pending);
   }
+  if (url === "/desktop-tools") {
+    const { op, channel, sdp, session } = data;
+    const viewer = mediaViewer(id, req, session);
+    if (!viewer?.desktopLogin.authenticated)
+      return send(403, { error: "需要已登录的 Mac 桌面。" });
+    if (
+      op === "folder"
+        ? !filesEnabled
+        : !["audioStart", "audioAlive", "audioStop"].includes(op) ||
+          !["mic", "sound"].includes(channel)
+    )
+      return send(403, {});
+    if (op === "audioStart") {
+      if (viewer.voices.has(channel))
+        return send(409, { error: "声音连接已启动。" });
+      viewer.voices.add(channel);
+    }
+    try {
+      const reply = await media({ op, session, channel, sdp });
+      if (mediaViewer(id, req, session) !== viewer) {
+        if (op === "audioStart")
+          media({ op: "audioStop", channel, session }).catch(() => {});
+        return send(403, {});
+      }
+      if (op === "audioStop" || (op === "audioStart" && !reply.ok))
+        viewer.voices.delete(channel);
+      return send(reply.ok ? 200 : 400, reply);
+    } catch (e) {
+      if (op === "audioStart") {
+        viewer.voices.delete(channel);
+        media({ op: "audioStop", channel, session }).catch(() => {});
+      }
+      return send(400, { error: e.message });
+    }
+  }
   if (url === "/video") {
     const { op, session, sdp, height, fps } = data;
     const viewer = mediaViewer(id, req, session);
@@ -574,6 +634,8 @@ async function handle(req, res) {
       clipboard: !!clipboard,
       mediaID,
       orderedInput: !!clipboard,
+      filesEnabled,
+      audioEnabled: !!media,
       screenApproved: sessions.get(id).screenApproved === true,
     });
   }
@@ -625,7 +687,12 @@ function attach(s) {
       ws.session = ticket.id;
       ws.mediaID = ticket.mediaID;
       ws.desktopLogin = new DesktopLogin();
+      ws.voices = new Set();
       ws.once("close", () => {
+        for (const channel of ws.voices)
+          media({ op: "audioStop", channel, session: ws.mediaID }).catch(
+            () => {},
+          );
         if (ws.video && media)
           media({ op: "stop", session: ws.mediaID }).catch(() => {});
       });

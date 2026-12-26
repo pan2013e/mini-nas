@@ -25,8 +25,8 @@ let key=SymmetricKey(data:keyData)
 let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
-struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?}
+struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?}
 var encoder:Encoder?
 var owner:String?
 var deadline=Date()
@@ -116,9 +116,23 @@ func setImage(_ data:Data)->Bool{
     if let fps=request.fps,![15,30,60].contains(fps){
         finish(id,Response(ok:false,error:"视频帧率无效。"));return
     }
+    if ["audioStart","audioAlive","audioStop"].contains(request.op){
+        if #available(macOS 14.2,*){AudioLink.handle(request,session,id)}
+        else{finish(id,Response(ok:false,error:"声音功能需要 macOS 14.2 或更新版本。"))}
+        return
+    }
+    if request.op=="folder" {
+        guard let channel=request.channel,["received","outgoing"].contains(channel) else{finish(id,Response(ok:false));return}
+        let path=ipc.appendingPathComponent("files/"+channel)
+        let ok=testing || (path.resolvingSymlinksInPath().path==path.path && fm.fileExists(atPath:path.path) && NSWorkspace.shared.open(path))
+        finish(id,Response(ok:ok));return
+    }
     switch request.op{
     case "status":finish(id,Response(authorized:testing || CGPreflightScreenCaptureAccess()))
     case "start":
+        if #available(macOS 14.2,*), AudioLink.live.values.contains(where:{$0.requestID != nil}){
+            finish(id,Response(ok:false,error:"请先完成声音授权。"));return
+        }
         guard testing || CGPreflightScreenCaptureAccess() else{
             finish(id,Response(ok:false,error:"请先给 Mini NAS Media 开启屏幕录制权限。",authorized:false));return
         }
@@ -161,9 +175,22 @@ source.setEventHandler{MainActor.assumeIsolated { consume() }}
 source.resume()
 let timer=Timer(timeInterval:1,repeats:true){_ in MainActor.assumeIsolated {
     if owner != nil && Date()>deadline{stop("等待确认超时。")}
+    if #available(macOS 14.2,*){
+        for a in Array(AudioLink.live.values) where Date()>a.expires {a.stop("声音连接超时。")}
+        if !AudioLink.live.isEmpty{return}
+    }
     if !testing && owner==nil && Date().timeIntervalSince(lastActivity)>8{exit(0)} }
 }
 RunLoop.main.add(timer,forMode:.common)
 RunLoop.main.add(timer,forMode:.modalPanel)
+signal(SIGTERM,SIG_IGN)
+let shutdown=DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main)
+shutdown.setEventHandler{
+    MainActor.assumeIsolated {
+        if #available(macOS 14.2,*){for a in Array(AudioLink.live.values){a.stop()}}
+        stop("助手已关闭。");exit(0)
+    }
+}
+shutdown.resume()
 MainActor.assumeIsolated {consume()}
 app.run()

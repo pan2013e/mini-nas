@@ -17,14 +17,14 @@ domain="gui/$(id -u)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p "$bundle/Contents/MacOS"
 (cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "$bundle/Contents/MacOS/rtc" .)
-swiftc -swift-version 5 -O host/main.swift host/Video.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
+swiftc -swift-version 5 -O host/main.swift host/Video.swift host/Audio.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
 python3 - "$bundle" "$target" "$label" "$build/agent.plist" <<'PY'
 import sys,plistlib
 from pathlib import Path
 bundle,target,label,agent=sys.argv[1:]
 root=Path.cwd()
 name='Mini NAS Media'
-Path(bundle,'Contents','Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.local.mininas.media',CFBundleExecutable=name,CFBundleDisplayName=name,CFBundleName=name,LSUIElement=True,CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',NSLocalNetworkUsageDescription='Send the requested screen video to the local browser.')))
+Path(bundle,'Contents','Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.local.mininas.media',CFBundleExecutable=name,CFBundleDisplayName=name,CFBundleName=name,LSUIElement=True,CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',NSAudioCaptureUsageDescription='仅在确认后传送 Mac 系统声音或将浏览器声音转为虚拟输入。',NSLocalNetworkUsageDescription='Send explicitly requested desktop media over the private network.')))
 Path(agent).write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=[str(Path(target,'Contents','MacOS',name)),str(root)],QueueDirectories=[str(root/'clip-ipc/media-in')],ThrottleInterval=1,LimitLoadToSessionType='Aqua')))
 PY
 xattr -cr "$bundle"
@@ -40,6 +40,8 @@ fi
 test -f secrets/clip.key && test -d clip-ipc/out || exit 1
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" clip-ipc/media-in
 chmod 700 clip-ipc/media-in
+mkdir -p clip-ipc/files/received clip-ipc/files/outgoing
+chmod 700 clip-ipc/files{,/received,/outgoing}
 if [[ -e "$target" ]];then
  test "$(/usr/libexec/PlistBuddy -c Print:CFBundleIdentifier "$target/Contents/Info.plist")" = dev.local.mininas.media
 fi

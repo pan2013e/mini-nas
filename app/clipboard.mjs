@@ -59,9 +59,28 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
   if (!fs.existsSync(secret) || !fs.existsSync(dir + "/media-in")) return null;
   const key = fs.readFileSync(secret);
   if (key.length !== 32) throw Error("Invalid media key");
-  return async ({ op, session, sdp, image, height, fps, prior = false }) => {
+  return async ({
+    op,
+    session,
+    sdp,
+    image,
+    height,
+    fps,
+    channel,
+    prior = false,
+  }) => {
     if (
-      !["image", "start", "alive", "stop", "status"].includes(op) ||
+      ![
+        "image",
+        "start",
+        "alive",
+        "stop",
+        "status",
+        "audioStart",
+        "audioAlive",
+        "audioStop",
+        "folder",
+      ].includes(op) ||
       !/^[a-f0-9]{64}$/.test(session)
     )
       throw Error("无效的媒体操作。");
@@ -89,6 +108,27 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
         throw Error("图片尺寸过大。");
       payload.image = image.toString("base64");
     }
+    if (op.startsWith("audio")) {
+      if (!["sound", "mic"].includes(channel)) throw Error("声音方向无效。");
+      payload.channel = channel;
+      if (op === "audioStart") {
+        if (
+          typeof sdp !== "string" ||
+          sdp.length > 65535 ||
+          !sdp.startsWith("v=0") ||
+          !sdp.includes("m=audio ") ||
+          !sdp.includes("opus/48000/2") ||
+          sdp.includes("m=video ")
+        )
+          throw Error("浏览器不支持 Opus 音频。");
+        payload.sdp = sdp;
+      }
+    }
+    if (op === "folder") {
+      if (!["received", "outgoing"].includes(channel))
+        throw Error("文件夹无效。");
+      payload.channel = channel;
+    }
     if (op === "start") {
       if (
         typeof sdp !== "string" ||
@@ -106,7 +146,7 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
       key,
       "media-",
       payload,
-      op === "start" ? 42000 : 8000,
+      op === "start" || op === "audioStart" ? 42000 : 8000,
       op === "start" ? 75 : 20,
     );
   };

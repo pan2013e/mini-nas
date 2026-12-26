@@ -1,3 +1,4 @@
+import { desktopTools } from "./desktop-tools.mjs";
 // Adapter for the pinned noVNC 1.7 client. The handshake, authentication,
 // and desktop resolution remain unchanged. Input settings are local to this browser.
 import RFB from "/novnc/core/rfb.js";
@@ -1417,6 +1418,7 @@ function controls(r, anchor) {
       },
     );
   const clearText = textTools(r, button, choice);
+  const clearTools = desktopTools(r, hide);
   const clearTouch = touchControls(r);
   choice(
     "鼠标样式",
@@ -1593,6 +1595,7 @@ function controls(r, anchor) {
     document.removeEventListener("fullscreenchange", fullscreen);
     for (const event of ["keydown", "mousedown"])
       r._canvas.removeEventListener(event, focusKey, true);
+    clearTools();
     clearTouch();
     clearVideo();
     clearText();

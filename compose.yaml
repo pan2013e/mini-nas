@@ -57,6 +57,7 @@ services:
       - ./app/app.js:/public/app.js:ro
       - ./app/admin.js:/public/admin.js:ro
       - ./app/projects.mjs:/public/projects.mjs:ro
+      - ./app/desktop-tools.mjs:/public/desktop-tools.mjs:ro
       - ./app/desktop.mjs:/public/desktop.mjs:ro
       - ./app/zrle.mjs:/public/zrle.mjs:ro
       - ./app/node_modules/@novnc/novnc:/public/novnc:ro

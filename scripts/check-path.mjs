@@ -26,7 +26,11 @@ const keyboard = child.spawn(
 const b = await chromium.launch({
   channel: "chrome",
   headless: true,
-  args: ["--no-proxy-server", "--disable-background-networking"],
+  args: [
+    "--no-proxy-server",
+    "--disable-background-networking",
+    "--mute-audio",
+  ],
 });
 try {
   const p = await b.newPage({
@@ -101,6 +105,112 @@ try {
   assert.equal(await selection(), "vnc");
   assert.equal(await preference(), null);
   console.log(await p.locator("#streamStats").textContent());
+  const unauth = await p.request.post(url + "/desktop-file", {
+    headers: {
+      Origin: url,
+      "Content-Type": "application/octet-stream",
+      "X-Transfer": "list",
+      "X-Desktop": "invalid",
+    },
+  });
+  assert.equal(unauth.status(), 403);
+  const shared = root + "/clip-ipc/files/";
+  const example = Buffer.alloc(500000, 91);
+  const name = "报告 01.txt";
+  fs.writeFileSync(shared + "outgoing/" + name, example);
+  fs.symlinkSync("/etc/hosts", shared + "outgoing/ignored");
+  await p.click("#shareTools");
+  await p.waitForSelector("#sharePanel [data-list] button");
+  assert.equal(await p.locator("[data-list] .shareLine").count(), 1);
+  const downloaded = p.waitForEvent("download");
+  await p.click("#sharePanel [data-list] button");
+  assert.deepEqual(fs.readFileSync(await (await downloaded).path()), example);
+  for (const i of [0, 1]) {
+    const saved = i ? "报告 01 (1).txt" : name;
+    const upload = p.waitForResponse(
+      (r) =>
+        r.url().endsWith("/desktop-file") &&
+        r.request().headers()["x-transfer"] === "upload",
+    );
+    await p.setInputFiles("#sharePanel input[type=file]", {
+      name,
+      mimeType: "text/plain",
+      buffer: example,
+    });
+    const response = await upload;
+    assert.equal(response.status(), 200, await response.text());
+    assert.deepEqual(fs.readFileSync(shared + "received/" + saved), example);
+    await p.waitForSelector("[data-job]", { state: "hidden" });
+  }
+  for (const width of [390, 1360]) {
+    await p.setViewportSize({ width, height: 810 });
+    assert.ok(
+      await p.evaluate(() => {
+        const el = document.getElementById("sharePanel");
+        return (
+          el.scrollWidth <= el.clientWidth + 1 &&
+          document.querySelector("#leave").getBoundingClientRect().right <=
+            innerWidth + 1
+        );
+      }),
+    );
+    if (process.env.PREVIEW_DIR)
+      await p.screenshot({
+        path: process.env.PREVIEW_DIR + "/" + width + ".png",
+      });
+  }
+  console.log(
+    "Authorized file send, receive, link filtering and name collision passed",
+  );
+  // Never ask the host for microphone access, even on Chrome versions
+  // which consult OS permissions before enabling fake media devices.
+  await p.evaluate(() => {
+    window.testMicCalls = 0;
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      value: async (opts) => {
+        if (opts.video !== false || !opts.audio)
+          throw Error("unexpected device request");
+        window.testMicCalls++;
+        const ctx = (window.testCtx = new AudioContext());
+        const destination = ctx.createMediaStreamDestination(),
+          tone = ctx.createOscillator();
+        tone.connect(destination);
+        tone.start();
+        await ctx.resume();
+        window.testTrack = destination.stream.getAudioTracks()[0];
+        return destination.stream;
+      },
+    });
+  });
+  for (const k of ["sound", "mic"]) {
+    assert.equal(await p.evaluate(() => testMicCalls), 0);
+    await p.click('[data-tab="' + k + '"]');
+    const btn = '[data-voice="' + k + '"]';
+    await p.click(btn);
+    await p.waitForFunction(
+      (sel) =>
+        document.querySelector(sel).getAttribute("aria-pressed") === "true",
+      btn,
+    );
+    assert.equal(await p.locator("#sharePanel").isVisible(), false);
+    await p.click("#shareTools");
+    await p.click(btn);
+    await p.waitForFunction(
+      (sel) =>
+        document.querySelector(sel).getAttribute("aria-pressed") === "false",
+      btn,
+    );
+    await p.waitForTimeout(300);
+  }
+  assert.deepEqual(
+    await p.evaluate(() => [testMicCalls, testTrack.readyState]),
+    [1, "ended"],
+  );
+  await p.evaluate(() => testCtx.close());
+  await p.click("#sharePanel [data-close]");
+  console.log(
+    "Independent system sound and mock browser microphone toggles passed",
+  );
   await p.click("#clipboardMenu");
   await p.evaluate(async () => {
     const c = document.createElement("canvas");
@@ -141,7 +251,11 @@ try {
   await p.keyboard.type("a,b!c.");
   await p.waitForTimeout(500);
   assert.equal(ordered, 3);
-  assert.equal(await p.locator("#state").innerText(), "已连接");
+  await p.waitForFunction(
+    () => document.getElementById("state").innerText === "已连接",
+    null,
+    { timeout: 3000 },
+  );
   console.log("ordered WS", ordered, await p.locator("#state").innerText());
   await p.click("#deskOptions");
   await p.getByLabel("画面传输").selectOption("rtc");
@@ -442,7 +556,11 @@ try {
   );
   await p.waitForSelector(".wanVideo", { state: "detached" });
   await p.waitForTimeout(2200);
-  assert.equal(await p.locator("#state").innerText(), "已连接");
+  await p.waitForFunction(
+    () => document.getElementById("state").innerText === "已连接",
+    null,
+    { timeout: 3000 },
+  );
   await p.tap('[data-tap="secondary"]');
   await p.setViewportSize({ width: 1360, height: 850 });
   assert.equal(await selection(), "vnc");
