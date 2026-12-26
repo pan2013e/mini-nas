@@ -55,6 +55,7 @@ services:
       - ./app/index.html:/public/index.html:ro
       - ./app/style.css:/public/style.css:ro
       - ./app/app.js:/public/app.js:ro
+      - ./app/ops.js:/public/ops.js:ro
       - ./app/admin.js:/public/admin.js:ro
       - ./app/projects.mjs:/public/projects.mjs:ro
       - ./app/desktop-tools.mjs:/public/desktop-tools.mjs:ro

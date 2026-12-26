@@ -301,8 +301,7 @@ try {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization:
-            "Bearer " + sessionStorage.getItem("mini-console.session"),
+          Authorization: "Bearer cookie",
         },
         body: JSON.stringify({ op: "clipRead", session: "0".repeat(64) }),
       });
@@ -848,7 +847,54 @@ try {
   await p.click("#desktop");
   await enterVideo();
   assert.deepEqual(remember, [true, false, false, true]);
+  await p.click("#deskOptions");
+  await p.getByLabel("画面传输").selectOption("vnc");
+  await p.waitForSelector(".wanVideo", { state: "detached" });
+  await p.reload();
+  await p.check("#keepMac");
+  await macLogin();
+  await p.click("#stepPassword");
+  await p.fill(
+    "#stepPassword",
+    fs.readFileSync(root + "/secrets/access.txt", "utf8").trim(),
+  );
+  const enrolled = p.waitForResponse((r) =>
+    r.url().endsWith("/desktop/enroll"),
+  );
+  await p.click("#stepUp .primary");
+  assert.equal((await enrolled).status(), 200);
+  await p.waitForFunction(() =>
+    document.getElementById("state").textContent.includes("30 天"),
+  );
+  await p.reload();
+  await p.waitForSelector("#clipboardMenu");
+  assert.equal(await p.locator("#auth").isVisible(), false);
+  await p.click("#deskOptions");
+  const sized = p.waitForResponse(
+    (r) =>
+      r.url().endsWith("/display") &&
+      r.request().postDataJSON().op === "displayFit",
+  );
+  await p.getByLabel("虚拟屏幕").selectOption("fit");
+  assert.equal((await sized).status(), 200);
+  await p.click("#deskOptions");
+  await p.getByLabel("虚拟屏幕").selectOption("off");
+  console.log(
+    "Opt-in encrypted Mac login after reload and isolated display-fit passed",
+  );
   await p.click("#leave");
+  await p.click("#settingsTab");
+  await p.waitForSelector("#trustedRows button");
+  assert.match(await p.locator("#trustedRows").textContent(), /自动登录 Mac/);
+  await p.click("#trustedRows button");
+  await p.waitForFunction(() =>
+    document.getElementById("trustedRows").textContent.includes("暂无"),
+  );
+  await p.click("#desktop");
+  await p.waitForSelector("#password");
+  await p.click("#abort");
+  console.log("Revocation requires fresh Mac credentials");
+
   console.log(
     "Trusted browser across logins, three scopes, revocation and WebRTC default passed",
   );

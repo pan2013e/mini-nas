@@ -137,3 +137,9 @@ git archive HEAD | tar -x -C "$testdir"
 在相同版本的新仓库中核对恢复的配置、路径、Mac UID、证书和端口。将恢复目录中的 .env、compose.override.yaml、data、local、secrets 放入新部署，在独立的 Compose 覆盖文件中将 volumes.samba.name 设置成恢复器打印的卷名，并设 external 为 true。不要把明文解包目录提交到 Git。先在隔离网络和独立项目中验证，禁止把旧项目的其他外部卷指向测试环境。验证通过再安排切换。网页只允许创建及校验，无法覆盖在线卷。
 
 独立测试可在全新导出目录中运行 `scripts/check-vault.sh`，需要安装 Chrome、playwright-core 和已构建的本地 accounts 镜像。它会创建临时账户、生成备份、检查网页、恢复到新卷、通过 pdbedit 验证账号并删除测试卷。
+
+## 部署运维与显示适配
+
+更新后重建 broker、api、web 和 vault，包含新增的网页模块及备份下载接口。不要停止整个 Compose 项目。Mac 主机监控任务仍使用原有的 host/sample.py，采样任务会在下一次执行时自动采用新代码。首次启用虚拟屏幕绑定时，先确保已使用所需的非镜像虚拟主屏幕，运行 `swift host/pin-display.swift` 核对名称，再将精确名称作为唯一参数运行同一脚本。绑定写入 local/adaptive-display，只在本次用户手动开启后调整该主屏。移除标记可停止下一次启用。更新媒体助手用 `host/install-media.sh`，保留原本的本机签名、静音及麦克风选项。
+
+部署的网页入口拒绝公开标识为无头的浏览器。隔离测试脚本先在只有回环端口的测试副本中验证拒绝结果，再用测试专用的网页配置进行功能验收。切勿在正式目录运行这些脚本。

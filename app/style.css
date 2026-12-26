@@ -1985,7 +1985,7 @@ textarea {
   object-fit: fill;
   z-index: 1;
 }
-#deskMenu .mediaInfo {
+#deskMenu .displayInfo, #deskMenu .mediaInfo {
   display: block;
   color: #efbc94;
   margin-top: 6px;
@@ -2495,8 +2495,220 @@ textarea {
   border-top: 1px solid #eee;
   padding-top: 10px;
 }
-#vaultRows{max-height:320px;overflow:auto}
-#vaultRows .row {padding:10px 0;border-top:1px solid var(--rule);margin:0;gap:10px}
-#vaultRows small,#restoreExample{display:block;color:#606a79;overflow-wrap:anywhere}
-#vaultRows button{flex:none}
-#restoreExample:not(:empty){background:#f5f6f8;padding:12px;border-radius:8px}
+#vaultRows {
+  max-height: 320px;
+  overflow: auto;
+}
+#vaultRows .row {
+  padding: 10px 0;
+  border-top: 1px solid var(--rule);
+  margin: 0;
+  gap: 10px;
+}
+#vaultRows small,
+#restoreExample {
+  display: block;
+  color: #606a79;
+  overflow-wrap: anywhere;
+}
+#vaultRows button {
+  flex: none;
+}
+#restoreExample:not(:empty) {
+  background: #f5f6f8;
+  padding: 12px;
+  border-radius: 8px;
+}
+
+/* Operations */
+#noticesCount {
+  background: #d54b19;
+  color: white;
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 10px;
+}
+#opsTabs,
+.opActions,
+#vaultRows .row,
+.navrow nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.navrow nav {
+  gap: clamp(10px, 2vw, 32px);
+}
+#opsTabs {
+  border-bottom: 1px solid #dedfe3;
+}
+#opsTabs button {
+  border: 0;
+  background: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 10px 15px;
+}
+#opsTabs button[aria-pressed="true"] {
+  color: #af3c0c;
+  border-bottom-color: var(--orange);
+  font-weight: 600;
+}
+.opGraphs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 50px;
+}
+.opGraph {
+  padding: 16px 19px;
+}
+.opGraph strong {
+  display: block;
+  font-size: 22px;
+  letter-spacing: -0.5px;
+}
+.opGraph canvas {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+  cursor: crosshair;
+}
+#opsSummary,
+.opGraph small,
+.opRow time {
+  color: #69707c;
+  font-size: 13px;
+}
+.opRows {
+  background: white;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  padding: 0 20px;
+  margin-bottom: 45px;
+}
+.opRow {
+  display: grid;
+  grid-template-columns: 180px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 0;
+  border-top: 1px solid var(--rule);
+}
+.opRow:first-child {
+  border: none;
+}
+.opRow b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.opsIssues {
+  color: #943410;
+  background: #fff4eb;
+  padding: 12px;
+  border-radius: 8px;
+}
+#detail {
+  max-height: 85dvh;
+  overflow: auto;
+  width: min(630px, 94vw);
+}
+.inspect {
+  margin-top: 12px;
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+}
+.inspect dl {
+  margin: 0 0 15px;
+}
+.inspect dd {
+  overflow-wrap: anywhere;
+}
+.dockerLog {
+  background: #181b21;
+  border-radius: 8px;
+  padding: 12px;
+  color: #f4f5f7;
+  max-height: 280px;
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#stepUp {
+  width: min(430px, 94vw);
+}
+#credentials .retryChoice[hidden],
+#opsPage [hidden],
+#noticesCount[hidden] {
+  display: none;
+}
+#vaultRows .row > div {
+  flex: 1;
+  min-width: 130px;
+}
+#backup .row,
+#dockerPage section,
+#opsPage section {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#backup h2,
+#dockerPage h1 {
+  flex: 1;
+  margin-right: auto;
+}
+#backup .row button {
+  font-size: 13px;
+}
+#opsPage input {
+  max-width: 48vw;
+}
+@media (max-width: 940px) {
+  .opGraphs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .navrow nav {
+    gap: 10px;
+  }
+  .navrow nav button {
+    font-size: 13px;
+  }
+}
+@media (max-width: 760px) {
+  .navrow nav {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 0 12px;
+  }
+  .opRow {
+    grid-template-columns: 1fr auto;
+    gap: 4px;
+  }
+  .opRow time {
+    grid-column: 1/-1;
+  }
+  .opRows {
+    padding: 0 12px;
+  }
+}
+@media (max-width: 520px) {
+  .opGraphs {
+    grid-template-columns: 1fr;
+  }
+  .navrow nav {
+    gap: 0 8px;
+  }
+  .navrow nav .ico {
+    display: none;
+  }
+  #opsTabs button {
+    padding-inline: 9px;
+  }
+  #backup .row h2 {
+    min-width: 100%;
+  }
+}

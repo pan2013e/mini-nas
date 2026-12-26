@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { persist } from "./state.mjs";
 const duration = 30 * 24 * 3600000;
 const cookie = "__Host-mini-media";
-const scopes = ["screen", "sound", "mic"];
+const scopes = ["screen", "sound", "mic", "desktop"];
 function fingerprint(token, host) {
   return crypto
     .createHash("sha256")
@@ -101,6 +101,29 @@ export class Trust {
     }
     row.until[scope] = Date.now() + duration;
     persist(this.file, this.list);
+  }
+  enroll(key, req) {
+    if (!key) throw Error("Missing browser identity");
+    this.grant(
+      key,
+      "desktop",
+      {},
+      { approved: true, remember: true, ok: true, sdp: "verified" },
+      req,
+      this.epoch,
+    );
+    const row = this.list.find((r) => r.key === key);
+    row.wrap = crypto.randomBytes(32).toString("base64");
+    persist(this.file, this.list);
+    return this.unlock(key);
+  }
+  unlock(key) {
+    const row = this.list.find(
+      (r) => key && r.key === key && this.valid(r, "desktop"),
+    );
+    return row?.wrap
+      ? { id: row.id, wrap: row.wrap, until: row.until.desktop }
+      : null;
   }
   view(current) {
     this.prune();

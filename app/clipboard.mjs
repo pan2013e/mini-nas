@@ -69,6 +69,8 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
     channel,
     text,
     change,
+    viewWidth,
+    viewHeight,
     prior = false,
   }) => {
     if (
@@ -82,6 +84,8 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
         "alive",
         "stop",
         "status",
+        "displayFit",
+        "displayRestore",
         "speakerHold",
         "speakerRelease",
         "audioStart",
@@ -100,6 +104,15 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
     if (height !== undefined && (op === "start" || op === "alive")) {
       if (![720, 1080, 1440].includes(height)) throw Error("不支持该画质。");
       payload.height = height;
+    }
+    if (op === "displayFit") {
+      if (
+        ![viewWidth, viewHeight].every(
+          (v) => Number.isInteger(v) && v >= 160 && v <= 16384,
+        )
+      )
+        throw Error("窗口尺寸无效。");
+      Object.assign(payload, { viewWidth, viewHeight });
     }
     if (op.startsWith("clip")) {
       if (change !== undefined || op === "clipPoll" || op === "clipPush") {

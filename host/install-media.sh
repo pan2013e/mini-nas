@@ -20,7 +20,7 @@ mkdir -p "$bundle/Contents/MacOS"
 optimization=-O
 # For the one-time update rehearsal, compile a second, distinct release build.
 if [[ ${1:-} == --compact ]];then optimization=-Osize;fi
-swiftc -swift-version 5 "$optimization" host/main.swift host/Video.swift host/Audio.swift host/Speaker.swift host/MicRoute.swift host/Pasteboard.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
+swiftc -swift-version 5 "$optimization" host/main.swift host/Video.swift host/Audio.swift host/Speaker.swift host/MicRoute.swift host/Pasteboard.swift host/Display.swift -o "$bundle/Contents/MacOS/Mini NAS Media"
 python3 - "$bundle" "$target" "$label" "$build/agent.plist" <<'PY'
 import sys,plistlib
 from pathlib import Path

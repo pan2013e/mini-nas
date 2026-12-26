@@ -1,3 +1,4 @@
+import { operations } from "/ops.js";
 import { admin } from "/admin.js";
 import { byProject } from "/projects.mjs";
 let addresses = [];
@@ -107,13 +108,18 @@ async function api(path, data = {}, imageSession) {
     if (!$("panel").hidden || !$("viewer").hidden) location.reload();
     throw Error("登录已过期，请重新登录。");
   }
-  if (r.ok && path === "password") forget();
+  if (r.ok && path === "password") {
+    await eraseMac();
+    loginChannel?.postMessage("logout");
+    forget();
+  }
   if (
     path === "clipboard/desktop" &&
     r.ok &&
     r.headers.get("content-type") === "image/png"
   )
     return { image: await r.blob() };
+  if (path === "backup/download" && r.ok) return r.blob();
   const body = await r.json().catch(() => ({}));
   if (path === "ticket" && r.status === 403)
     throw Object.assign(Error("远程桌面已被停用。"), { denied: true });
@@ -137,7 +143,18 @@ function forget() {
     sessionStorage.removeItem(sessionKey);
   } catch {}
 }
+const loginChannel = window.BroadcastChannel
+  ? new BroadcastChannel("mini-nas-session")
+  : null;
+if (loginChannel)
+  loginChannel.onmessage = (e) => {
+    if (e.data === "logout" && session) {
+      forget();
+      location.reload();
+    }
+  };
 function signOut() {
+  loginChannel?.postMessage("logout");
   forget();
   history.replaceState({}, "", location.pathname);
   location.reload();
@@ -147,7 +164,8 @@ async function start(id) {
   // Validate the existing session before showing any privileged view.
   const snapshot = await api("status");
   try {
-    sessionStorage.setItem(sessionKey, id);
+    if (id !== "cookie") sessionStorage.setItem(sessionKey, id);
+    else sessionStorage.removeItem(sessionKey);
   } catch {}
   $("login").hidden = true;
   $("panel").hidden = false;
@@ -163,6 +181,7 @@ $("gate").onsubmit = async (e) => {
   submit.disabled = true;
   try {
     const result = await api("login", {
+      browser: true,
       username: $("loginName").value,
       password: $("secret").value,
     });
@@ -199,7 +218,141 @@ document.addEventListener("visibilitychange", () => {
   scheduleLatency();
   if (!document.hidden && session) refresh();
 });
+// Device-bound browser record: non-exportable Web Crypto key in this origin's
+// IndexedDB plus a random factor released only on an authenticated ticket.
+function stepUp(title, details) {
+  const modal = $("stepUp"),
+    field = $("stepPassword");
+  if (modal.open) return Promise.resolve(null);
+  put("stepTitle", title);
+  put("stepCopy", details);
+  field.value = "";
+  field.readOnly = true;
+  modal.returnValue = "";
+  $("stepCancel").onclick = () => modal.close("cancel");
+  return new Promise((resolve) => {
+    modal.addEventListener(
+      "close",
+      () => {
+        const value = modal.returnValue === "yes" ? field.value : null;
+        field.value = "";
+        field.readOnly = true;
+        resolve(value);
+      },
+      { once: true },
+    );
+    modal.showModal();
+    field.focus();
+  });
+}
+function recordStore(action, record) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open("mini-desktop-device", 1);
+    opening.onupgradeneeded = () =>
+      opening.result.createObjectStore("credentials");
+    opening.onerror = () => reject(Error("浏览器无法访问本地凭据。"));
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const tx = db.transaction(
+        "credentials",
+        action === "read" ? "readonly" : "readwrite",
+      );
+      const store = tx.objectStore("credentials");
+      const task =
+        action === "read"
+          ? store.get("mac")
+          : action === "clear"
+            ? store.delete("mac")
+            : store.put(record, "mac");
+      tx.oncomplete = () => {
+        db.close();
+        resolve(task.result);
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(Error("无法更新本机凭据。"));
+      };
+    };
+  });
+}
+const eraseMac = () => recordStore("clear").catch(() => {});
+async function unlockKey(local, grant) {
+  const encoder = new TextEncoder();
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: Uint8Array.from(atob(grant.wrap), (c) => c.charCodeAt(0)),
+      info: encoder.encode(location.origin + "|" + grant.id),
+    },
+    local,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+async function rememberMac(credentials, mediaID, current) {
+  const password = await stepUp(
+    "授权 Mac 自动登录",
+    "登录信息仅加密存于本浏览器。30 天内仍需有效管理登录，可在设置中撤销。仅在可信设备且没有不受信任的扩展时使用。",
+  );
+  if (!password || !current()) return;
+  const random = crypto.getRandomValues(new Uint8Array(32));
+  const local = await crypto.subtle.importKey("raw", random, "HKDF", false, [
+    "deriveKey",
+  ]);
+  random.fill(0);
+  const grant = await api("desktop/enroll", {
+    session: mediaID,
+    current: password,
+  });
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new TextEncoder().encode(JSON.stringify(credentials));
+  const key = await unlockKey(local, grant);
+  try {
+    const box = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data);
+    if (current())
+      await recordStore("write", {
+        local,
+        iv,
+        box,
+        id: grant.id,
+        until: grant.until,
+      });
+  } finally {
+    data.fill(0);
+  }
+  if (current()) rfb?.inputWarning?.("已信任此浏览器 30 天");
+}
+async function storedMac(grant) {
+  try {
+    const record = await recordStore("read");
+    if (!record) return null;
+    if (!grant || record.id !== grant.id || record.until !== grant.until) {
+      await eraseMac();
+      return null;
+    }
+    const key = await unlockKey(record.local, grant);
+    const data = new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: record.iv },
+        key,
+        record.box,
+      ),
+    );
+    try {
+      return JSON.parse(new TextDecoder().decode(data));
+    } finally {
+      data.fill(0);
+    }
+  } catch {
+    return null;
+  }
+}
+const ops = operations({ $, el, api, put, navigate, stepUp });
 const tools = admin({
+  stepUp,
+  eraseMac,
   $,
   put,
   api,
@@ -331,6 +484,7 @@ function detail(c) {
     ["镜像", c.image],
     ["状态", c.status],
   ]);
+  ops.details(c);
   if (!c.manage) {
     const lock = el("small", "受保护 · 仅可查看", "protected");
     lock.prepend(icon("lock"));
@@ -368,12 +522,23 @@ const projectState = new Map(history.state?.folds || []);
 let previous = "";
 function services() {
   const key = $("search").value.trim().toLowerCase();
-  const next = JSON.stringify([current, key]);
+  const filter = $("stateFilter").value;
+  const next = JSON.stringify([current, key, filter]);
   if (next === previous) return;
   previous = next;
   for (const compact of [true, false]) {
     const area = $(compact ? "grid" : "list");
-    const groups = byProject(current, compact ? "" : key);
+    const subset =
+      compact || filter === "all"
+        ? current
+        : current.filter((c) =>
+            filter === "on"
+              ? okay(c)
+              : filter === "attention"
+                ? !okay(c)
+                : c.manage,
+          );
+    const groups = byProject(subset, compact ? "" : key);
     if (!groups.length) {
       area.replaceChildren(el("p", "暂无匹配的容器"));
       continue;
@@ -488,6 +653,8 @@ function machine(v) {
     }),
   );
 }
+$("stateFilter").onchange = services;
+$("opsTab").onclick = () => navigate("/operations");
 $("search").oninput = services;
 function charts(v) {
   $("stats").replaceChildren(
@@ -657,6 +824,11 @@ async function refresh(snapshot = null) {
     if (settings.refreshSeconds !== v.ui.refreshSeconds)
       schedule(v.ui.refreshSeconds);
     customize(v);
+    ops.badge(v.notifications);
+    if (!$("opsPage").hidden)
+      void ops.show(
+        currentPath === "/operations" ? "monitor" : currentPath.slice(1),
+      );
     current = v.containers || [];
     if (!$("overview").hidden) machine(v);
     put(
@@ -709,6 +881,7 @@ async function refresh(snapshot = null) {
 }
 function tab(id) {
   for (const [area, btn] of [
+    ["opsPage", "opsTab"],
     ["shares", "shareTab"],
     ["preferences", "settingsTab"],
     ["usersPage", "userTab"],
@@ -722,6 +895,9 @@ function tab(id) {
 }
 // The path selects a page; per-entry history state holds only view preferences.
 const pages = {
+  "/operations": "opsPage",
+  "/notifications": "opsPage",
+  "/audit": "opsPage",
   "/dashboard": "overview",
   "/docker": "dockerPage",
   "/storage": "shares",
@@ -812,7 +988,9 @@ async function navigate(
   }
   tab(area);
   try {
-    if (area === "shares") {
+    if (area === "opsPage") {
+      await ops.show(path === "/operations" ? "monitor" : path.slice(1));
+    } else if (area === "shares") {
       const data = snapshot || (await api("shares"));
       if (version !== routing) return;
       plan = data;
@@ -1005,6 +1183,7 @@ function releaseDesktop() {
   stopMonitor = null;
   if (old && old._rfbConnectionState !== "disconnected") old.disconnect();
   $("auth").close();
+  if ($("stepUp").open) $("stepUp").close("cancel");
   $("password").value = "";
   $("screen").replaceChildren();
 }
@@ -1111,11 +1290,13 @@ async function openViewer(version, retry = false) {
       mediaID,
       orderedInput,
       screenApproved,
+      unlock,
       filesEnabled,
       audioEnabled,
     } = performance.now() - start < 15000 ? initial : await ticket();
     if (!current()) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
+    let usedDevice = false;
     let terminal = false,
       usedSaved = false;
     socket.addEventListener("close", (e) => {
@@ -1161,6 +1342,8 @@ async function openViewer(version, retry = false) {
               }
             : null,
         };
+      r.display = (op, viewWidth, viewHeight) =>
+        api("display", { session: mediaID, op, viewWidth, viewHeight });
       r.screenApproved = screenApproved;
       r.desktopBoard = (op, change, text) =>
         api("clipboard/desktop", { op, session: mediaID, change, text });
@@ -1169,9 +1352,17 @@ async function openViewer(version, retry = false) {
         api("video", { session: mediaID, op, sdp, height, fps });
     }
     r.tune($("quality").value);
-    r.addEventListener("credentialsrequired", (e) => {
+    async function foreground() {
+      if (!document.hidden && document.hasFocus()) return true;
+      put("state", "请回到此前台窗口继续登录");
+      while (current() && (document.hidden || !document.hasFocus()))
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      return current();
+    }
+    r.addEventListener("credentialsrequired", async (e) => {
       if (!current()) return;
       clearTimeout(handshakeTimer);
+      if (!(await foreground())) return;
       const user = e.detail.types.includes("username");
       if (
         retry &&
@@ -1184,7 +1375,19 @@ async function openViewer(version, retry = false) {
         r.sendCredentials({ ...volatileMac });
         return;
       }
+      if (!usedDevice && mediaID) {
+        const saved = await storedMac(unlock);
+        if (!current() || rfb !== r) return;
+        if (saved && (!user || saved.username) && (await foreground())) {
+          usedDevice = true;
+          deadline();
+          r.sendCredentials(saved);
+          return;
+        }
+      }
       volatileMac = null;
+      $("keepMac").parentElement.hidden =
+        !mediaID || !crypto.subtle || !window.indexedDB;
       $("retryDesk").hidden = true;
       $("userLabel").hidden = !user;
       $("username").required = user;
@@ -1194,6 +1397,7 @@ async function openViewer(version, retry = false) {
       $(user ? "username" : "password").focus();
     });
     r.addEventListener("securityfailure", () => {
+      if (usedDevice) void eraseMac();
       terminal = true;
       if (current()) volatileMac = null;
     });
@@ -1206,6 +1410,13 @@ async function openViewer(version, retry = false) {
       r._rfbCredentials = {};
       put("state", "已连接");
       stopMonitor = monitor(r, $("streamStats"));
+      if (r.pendingConsent) {
+        const credentials = r.pendingConsent;
+        r.pendingConsent = null;
+        rememberMac(credentials, mediaID, current).catch((e) => {
+          if (current()) alert(e.message || "无法保存自动登录。");
+        });
+      }
       r.focus();
     });
     r.addEventListener("disconnect", () => {
@@ -1238,6 +1449,7 @@ $("credentials").onsubmit = (e) => {
     username: $("username").value,
     password: $("password").value,
   };
+  if ($("keepMac").checked) rfb.pendingConsent = login;
   volatileMac = $("resumeMac").checked ? login : null;
   clearTimeout(handshakeTimer);
   const currentClient = rfb;
@@ -1274,6 +1486,7 @@ async function restoreSession() {
   let id;
   try {
     id = sessionStorage.getItem(sessionKey);
+    if (!id) id = (await api("session")).id;
   } catch {}
   if (!id) return;
   $("login").hidden = true;

@@ -1419,6 +1419,7 @@ function controls(r, anchor) {
   });
   r.vncRateControl = vncRate;
   const clearVideo = videoControls(r, choice, menu, put);
+  const clearDisplay = fitDisplay(r, choice, menu, put);
   const cmd = button("⌘", "单击后按下一个键，或再次点击取消", () => {
     r.latch(!r.commandLatched);
     r.focus();
@@ -1646,6 +1647,7 @@ function controls(r, anchor) {
       r._canvas.removeEventListener(event, focusKey, true);
     clearTools();
     clearTouch();
+    clearDisplay();
     clearVideo();
     clearText();
     clearTimeout(cursorTimer);
@@ -1822,6 +1824,87 @@ export class AdaptiveVideo {
 
 // Keep all keyboard and pointer events on the authenticated VNC canvas.
 // Video is an optional, view-only overlay. Never stop VNC before first paint.
+function fitDisplay(r, choice, menu, put) {
+  if (!r.display) return () => {};
+  const note = put(menu, document.createElement("small"));
+  note.className = "displayInfo";
+  let on = false,
+    timeout,
+    heartbeat,
+    listener,
+    working = false,
+    dirty = false;
+  function cancel() {
+    clearTimeout(timeout);
+    clearInterval(heartbeat);
+    listener?.disconnect();
+    if (on) r.display("displayRestore").catch(() => {});
+    on = false;
+    note.textContent = "";
+  }
+  async function refresh() {
+    if (!on) return;
+    if (working) {
+      dirty = true;
+      return;
+    }
+    working = true;
+    const screen = document.getElementById("screen");
+    try {
+      const result = await r.display(
+        "displayFit",
+        Math.max(200, screen.clientWidth),
+        Math.max(160, screen.clientHeight),
+      );
+      if (on) note.textContent = result.text;
+    } catch (e) {
+      if (on) {
+        cancel();
+        mode.value = "off";
+        r.inputWarning?.(e.message);
+      }
+    } finally {
+      working = false;
+      if (dirty && on) {
+        dirty = false;
+        changed();
+      }
+    }
+  }
+  const changed = () => {
+    clearTimeout(timeout);
+    timeout = setTimeout(refresh, 850);
+  };
+  const mode = choice(
+    "虚拟屏幕",
+    [
+      ["off", "保持原分辨率"],
+      ["fit", "跟随窗口 · 本次"],
+    ],
+    "off",
+    (v) => {
+      if (v === "off") {
+        cancel();
+        return;
+      }
+      if (
+        !confirm(
+          "临时调整 Mac 虚拟主屏幕分辨率，窗口可能移动。关闭选项或断开后恢复。",
+        )
+      ) {
+        mode.value = "off";
+        return;
+      }
+      on = true;
+      r.scaleViewport = true;
+      listener = new ResizeObserver(changed);
+      listener.observe(document.getElementById("screen"));
+      heartbeat = setInterval(refresh, 6500);
+      refresh();
+    },
+  );
+  return cancel;
+}
 function videoControls(r, choice, menu, put) {
   if (!r.media || !globalThis.RTCPeerConnection) return () => {};
   // Persist only the rendering preference. Consent still belongs to the

@@ -26,7 +26,7 @@ let key=SymmetricKey(data:keyData)
 let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
-struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?,change:Int?,text:String?}
+struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?,change:Int?,text:String?,viewWidth:Int?,viewHeight:Int?}
 struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var remember:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?;var change:Int?;var text:String?;var image:Data?;var unchanged:Bool?;var skipped:Bool?}
 let speakerGuard=MainActor.assumeIsolated { SpeakerGuard(simulate:testing) }
 var encoder:Encoder?
@@ -126,6 +126,10 @@ func setImage(_ data:Data)->Bool{
     switch request.op{
     case "clipRead","clipStamp","clipPoll","clipPush":
         finish(id,DesktopPasteboard.handle(request,on:board))
+    case "displayFit":
+        finish(id,DisplayLease.shared.adapt(session,request.viewWidth ?? 0,request.viewHeight ?? 0))
+    case "displayRestore":
+        DisplayLease.shared.release(session);finish(id,Response())
     case "speakerHold","speakerRelease":
         speakerGuard.update(session,hold:request.op=="speakerHold")
         finish(id,Response(speakerMuted:speakerGuard.confirmed))
@@ -175,13 +179,14 @@ let source=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask
 source.setEventHandler{MainActor.assumeIsolated { consume() }}
 source.resume()
 let timer=Timer(timeInterval:1,repeats:true){_ in MainActor.assumeIsolated {
+    DisplayLease.shared.tick()
     speakerGuard.tick()
     if owner != nil && Date()>deadline{stop("等待确认超时。")}
     if #available(macOS 14.2,*){
         for a in Array(AudioLink.live.values) where Date()>a.expires {a.stop("声音连接超时。")}
         if !AudioLink.live.isEmpty{return}
     }
-    if !testing && owner==nil && !speakerGuard.active && Date().timeIntervalSince(lastActivity)>8{exit(0)} }
+    if !testing && owner==nil && !speakerGuard.active && !DisplayLease.shared.active && Date().timeIntervalSince(lastActivity)>8{exit(0)} }
 }
 RunLoop.main.add(timer,forMode:.common)
 RunLoop.main.add(timer,forMode:.modalPanel)
@@ -190,6 +195,7 @@ let shutdown=DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main)
 shutdown.setEventHandler{
     MainActor.assumeIsolated {
         if #available(macOS 14.2,*){for a in Array(AudioLink.live.values){a.stop()}}
+        DisplayLease.shared.release()
         stop("助手已关闭。");exit(0)
     }
 }

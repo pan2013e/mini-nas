@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import plistlib
+import re
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,10 +30,30 @@ def sample():
                 up=data.get('uptime'))
 
 
+def counters():
+    values = {}
+    try:
+        net = subprocess.check_output(['/usr/sbin/netstat', '-ibn'], text=True, timeout=3)
+        rows = [line.split() for line in net.splitlines() if re.match(r'^en[0-9]+\s+\d+\s+<Link#', line)]
+        if rows:
+            values.update(rx=sum(int(row[-5]) for row in rows), tx=sum(int(row[-2]) for row in rows))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    try:
+        disks = plistlib.loads(subprocess.check_output(['/usr/sbin/ioreg', '-rc', 'IOBlockStorageDriver', '-a'], timeout=3))
+        stats = [d['Statistics'] for d in disks if 'Statistics' in d]
+        if stats:
+            values.update(reads=sum(d['Bytes (Read)'] for d in stats), writes=sum(d['Bytes (Write)'] for d in stats))
+    except (OSError, ValueError, KeyError, plistlib.InvalidFileException, subprocess.SubprocessError):
+        pass
+    return values
+
+
 def main():
     folder = ROOT / 'stats'
     folder.mkdir(mode=0o700, exist_ok=True)
     info = sample()
+    info.update(counters())
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as tmp:
         json.dump(info, tmp, allow_nan=False)
     os.replace(tmp.name, folder / 'host.json')

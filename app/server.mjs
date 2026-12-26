@@ -22,6 +22,8 @@ import crypto from "node:crypto";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { Trust, browserKey } from "./trust.mjs";
 const trust = new Trust();
+import { Operations } from "./operations.mjs";
+const ops = new Operations();
 const settings = readConfig();
 const userFile = "/data/root.json",
   settingsFile = "/data/settings.json";
@@ -104,6 +106,27 @@ function site(req) {
   const host = req.headers.host?.toLowerCase();
   if (!hosts.includes(host)) return false;
   return req.headers.origin === "https://" + host;
+}
+const authCookie = "__Host-mini-login";
+function cookieSession(req) {
+  return (req.headers.cookie || "")
+    .split(/;\s*/)
+    .find((x) => x.startsWith(authCookie + "="))
+    ?.slice(authCookie.length + 1);
+}
+function sessionId(req) {
+  const bearer = req.headers.authorization?.split(" ")[1];
+  return bearer === "cookie" ? cookieSession(req) : bearer;
+}
+function setLoginCookie(res, id, seconds) {
+  res.setHeader(
+    "Set-Cookie",
+    authCookie +
+      "=" +
+      id +
+      "; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=" +
+      seconds,
+  );
 }
 function active(id, req) {
   const s = sessions.get(id);
@@ -268,6 +291,7 @@ async function status() {
   }
   return {
     samples,
+    notifications: ops.summary(),
     network,
     host: hostMetrics(),
     health: health(),
@@ -314,7 +338,7 @@ function mediaViewer(id, req, session) {
   );
 }
 async function uploadImage(req, send) {
-  const id = req.headers.authorization?.split(" ")[1],
+  const id = sessionId(req),
     session = req.headers["x-desktop"];
   if (
     !site(req) ||
@@ -358,7 +382,13 @@ async function snapshotJob(action) {
     const result = await broker("/" + action, undefined, true);
     if (result.checked && !action.startsWith("verify/"))
       lastSnapshot = Date.now();
+    if (action === "daily" && result.checked) ops.record("auto-backup");
+    if (action === "daily" || action === "create")
+      ops.alert("backup", "自动备份未完成", false);
     return result;
+  } catch (e) {
+    if (action === "daily") ops.alert("backup", "自动备份未完成", true);
+    throw e;
   } finally {
     editing = false;
   }
@@ -369,7 +399,68 @@ if (vaultEnabled) {
   setTimeout(daily, 30000).unref();
   setInterval(daily, 3600000).unref();
 }
+let sampling = false;
+async function sampleOps() {
+  if (sampling) return;
+  sampling = true;
+  try {
+    ops.collect(await status());
+  } catch {
+    console.error("Monitor snapshot unavailable");
+  } finally {
+    sampling = false;
+  }
+}
+setTimeout(sampleOps, 2500).unref();
+setInterval(sampleOps, 60000).unref();
 let editing = false;
+let recheck = { attempts: 0, until: 0 };
+async function verifyRoot(req, id, password) {
+  if (checking || editing || busy || typeof password !== "string") return false;
+  if (Date.now() >= recheck.until)
+    recheck = { attempts: 0, until: Date.now() + 60000 };
+  if (recheck.attempts >= 5) return false;
+  recheck.attempts++;
+  checking = true;
+  try {
+    const ok = await match(password, root);
+    if (ok) recheck.attempts = 0;
+    return !!ok && active(id, req);
+  } finally {
+    checking = false;
+  }
+}
+function serveDownload(req, res, id, name, send) {
+  const isKey = name === "console.key";
+  const task = http.request(
+    {
+      socketPath: "/vault-ipc/vault.sock",
+      method: "POST",
+      path: isKey ? "/export-key" : "/download/" + name,
+      timeout: 30000,
+    },
+    (source) => {
+      if (source.statusCode !== 200 || !active(id, req)) {
+        source.resume();
+        send(400, { error: "备份不可用或校验失败。" });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "no-store",
+        "Content-Disposition": 'attachment; filename="' + name + '"',
+        "X-Content-Type-Options": "nosniff",
+      });
+      source.on("error", () => res.destroy());
+      source.pipe(res);
+    },
+  );
+  task.on("timeout", () => task.destroy());
+  task.on("error", () => {
+    if (!res.headersSent) send(502, { error: "备份组件未响应。" });
+  });
+  task.end();
+}
 async function handle(req, res) {
   const send = (code, data) => {
     res.writeHead(code, { "Content-Type": "application/json" });
@@ -379,7 +470,7 @@ async function handle(req, res) {
   if (req.method === "GET" && url === "/health") return send(200, { ok: true });
   if (req.method !== "POST") return send(404, {});
   if (url === "/desktop-file") {
-    const login = req.headers.authorization?.split(" ")[1],
+    const login = sessionId(req),
       session = req.headers["x-desktop"];
     if (
       !filesEnabled ||
@@ -417,6 +508,48 @@ async function handle(req, res) {
   } catch {
     return send(400, {});
   }
+  if (url === "/session") {
+    const id = cookieSession(req);
+    return send(
+      200,
+      active(id, req) ? { id: "cookie", until: sessions.get(id).until } : {},
+    );
+  }
+  const changes = new Map([
+    ["/login", "login"],
+    ["/logout", "logout"],
+    ["/password", "password"],
+    ["/settings/save", "settings"],
+    ["/save", "shares"],
+    ["/users/save", "users"],
+    ["/desktop/enroll", "enroll"],
+    ["/trust/revoke", "revoke"],
+    ["/manage", "manage"],
+    ["/backup/download", data.name === "console.key" ? "key" : "download"],
+    [
+      "/backup",
+      data.op === "create" ? "backup" : data.op === "verify" ? "verify" : null,
+    ],
+    ["/docker/logs", "logs"],
+    ["/notifications/read", "seen"],
+    ["/video", data.op === "start" ? "screen" : null],
+    [
+      "/desktop-tools",
+      data.op === "audioStart" && ["mic", "sound"].includes(data.channel)
+        ? data.channel
+        : null,
+    ],
+  ]);
+  const action = changes.get(url);
+  if (action && (action === "login" || active(sessionId(req), req))) {
+    const target =
+      action === "manage" && mayRequest(settings, data.name, data.action)
+        ? data.name + " · " + data.action
+        : "";
+    res.once("finish", () =>
+      ops.record(action, res.statusCode === 200, target),
+    );
+  }
   if (url === "/login") {
     const ip = req.headers["x-real-ip"] || "local";
     const lim = limits.get(ip) ?? { until: Date.now() + 60000, count: 0 };
@@ -434,14 +567,57 @@ async function handle(req, res) {
         until: Date.now() + ui.sessionHours * 3600000,
         host: req.headers.host,
       });
+      if (data.browser === true) {
+        const old = cookieSession(req);
+        if (active(old, req)) {
+          sessions.delete(old);
+          expire();
+        }
+        setLoginCookie(res, id, ui.sessionHours * 3600);
+        return send(200, { id: "cookie" });
+      }
       return send(200, { id });
     } finally {
       checking = false;
     }
   }
-  const id = req.headers.authorization?.split(" ")[1];
+  const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
+  if (url === "/operations")
+    return send(200, {
+      history: ops.history,
+      notices: ops.notices,
+      active: [...ops.active.values()],
+      summary: ops.summary(),
+      events: ops.events,
+    });
+  if (url === "/notifications/read") {
+    ops.read();
+    return send(200, ops.summary());
+  }
+  if (url === "/docker/inspect" || url === "/docker/logs") {
+    if (
+      typeof data.name !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(data.name)
+    )
+      return send(400, {});
+    if (
+      url === "/docker/logs" &&
+      (ui.locked.includes(data.name) ||
+        !(await verifyRoot(req, id, data.current)))
+    )
+      return send(403, { error: "仅可查看已授权容器，需验证 root 密码。" });
+    try {
+      const value = await broker(
+        (url.endsWith("/logs") ? "/logs/" : "/inspect/") + data.name,
+      );
+      return active(id, req) ? send(200, value) : send(401, {});
+    } catch {
+      return send(403, { error: "容器已变化、受保护或数据暂不可用。" });
+    }
+  }
   if (url === "/logout") {
+    setLoginCookie(res, "", 0);
     sessions.delete(id);
     expire();
     return send(200, {});
@@ -460,6 +636,7 @@ async function handle(req, res) {
       trust.reset();
       persist(userFile, next);
       root = next;
+      setLoginCookie(res, "", 0);
       sessions.clear();
       tickets.clear();
       expire();
@@ -469,6 +646,37 @@ async function handle(req, res) {
     } finally {
       checking = false;
     }
+  }
+  if (url === "/backup/download" && vaultEnabled) {
+    const name = data.name;
+    if (
+      typeof name !== "string" ||
+      !(
+        name === "console.key" ||
+        /^console-\d{8}-\d{6}-[0-9a-f]{8}\.nasbak$/.test(name)
+      )
+    )
+      return send(400, {});
+    if (!(await verifyRoot(req, id, data.current)))
+      return send(403, { error: "密码不正确或尝试过于频繁，请稍后再试。" });
+    return serveDownload(req, res, id, name, send);
+  }
+  if (url === "/desktop/enroll") {
+    const viewer = mediaViewer(id, req, data.session);
+    const key = browserKey(req),
+      epoch = trust.epoch;
+    if (
+      !key ||
+      !viewer?.desktopLogin.authenticated ||
+      viewer.browser !== key ||
+      !(await verifyRoot(req, id, data.current)) ||
+      mediaViewer(id, req, data.session) !== viewer ||
+      epoch !== trust.epoch
+    )
+      return send(403, {
+        error: "未完成登录验证或密码错误，无法授权自动登录。",
+      });
+    return send(200, trust.enroll(key, req));
   }
   if (url === "/backup") {
     if (!vaultEnabled) return send(200, { enabled: false });
@@ -640,6 +848,23 @@ async function handle(req, res) {
       if (manual) imageBusy = false;
     }
   }
+  if (url === "/display") {
+    const { op, session, viewWidth, viewHeight } = data;
+    const viewer = mediaViewer(id, req, session);
+    if (
+      !viewer?.desktopLogin.authenticated ||
+      !["displayFit", "displayRestore"].includes(op)
+    )
+      return send(403, {});
+    if (op === "displayFit" && !viewer.fit) ops.record("display");
+    viewer.fit = op === "displayFit";
+    const result = await media({ op, session, viewWidth, viewHeight });
+    if (mediaViewer(id, req, session) !== viewer) {
+      if (viewer.fit) media({ session, op: "displayRestore" }).catch(() => {});
+      return send(403, {});
+    }
+    return send(result.ok ? 200 : 400, result);
+  }
   if (url === "/desktop-tools") {
     const { op, channel, sdp, session } = data;
     const viewer = mediaViewer(id, req, session);
@@ -753,6 +978,7 @@ async function handle(req, res) {
       filesEnabled,
       audioEnabled: !!media,
       screenApproved: trust.allowed(browser, "screen", sessions.get(id)),
+      unlock: trust.unlock(browser),
     });
   }
   if (
@@ -850,6 +1076,8 @@ function attach(s) {
       }, 10000);
       ws.once("close", () => clearInterval(heartbeat));
       ws.once("close", () => {
+        if (ws.fit)
+          media({ op: "displayRestore", session: ws.mediaID }).catch(() => {});
         for (const channel of ws.voices)
           media({ op: "audioStop", channel, session: ws.mediaID }).catch(
             () => {},
@@ -878,6 +1106,7 @@ function attach(s) {
         write(chunk, enc, done) {
           const loggedIn = ws.desktopLogin.authenticated;
           ws.desktopLogin.server(chunk);
+          if (!loggedIn && ws.desktopLogin.authenticated) ops.record("mac");
           if (quietDesktop && !loggedIn && ws.desktopLogin.authenticated)
             protectSpeaker(ws, req);
           ws.send(

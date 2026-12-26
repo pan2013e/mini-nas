@@ -205,6 +205,14 @@ function start() {
     .createServer((req, res) => {
       try {
         check(req.method === "POST");
+        if (req.url === "/export-key") return res.end(key);
+        if (req.url.startsWith("/download/")) {
+          const name = req.url.slice(10);
+          check(archive.test(name));
+          const body = read(path.join(dir, name), cap * 2);
+          decode(body, key);
+          return res.end(body);
+        }
         const names = list();
         const latest =
           names[0] && fs.lstatSync(path.join(dir, names[0])).mtimeMs;

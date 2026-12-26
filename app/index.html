@@ -922,7 +922,7 @@ SOFTWARE.
               存储与共享</button
             ><button id="userTab">
               <svg class="ico"><use href="#i-shield-check" /></svg>用户</button
-            ><button id="settingsTab">
+            ><button id="opsTab"><svg class="ico"><use href="#i-activity"/></svg>运维 <span id="noticesCount" hidden></span></button><button id="settingsTab">
               <svg class="ico"><use href="#i-settings-2" /></svg>设置</button
             ><button id="desktop" hidden>
               <svg class="ico" aria-hidden="true">
@@ -1035,9 +1035,19 @@ SOFTWARE.
             </article>
           </div>
         </div>
+        <div id="opsPage" hidden>
+          <section class="row"><h1>系统运维</h1><div class="opActions">
+          <select id="opsHours" aria-label="时间范围"><option value="1">最近 1 小时</option><option value="6">最近 6 小时</option><option value="24">最近 24 小时</option></select>
+          <input type="search" id="opsQuery" placeholder="筛选记录" hidden>
+          <button id="markRead" hidden>全部已读</button></div></section>
+          <div id="opsTabs"><button data-view="monitor">资源历史</button><button data-view="notifications">通知中心</button><button data-view="audit">操作审计</button></div>
+          <p id="opsSummary" role="status"></p>
+          <div id="opsPane"></div>
+        </div>
         <div id="dockerPage" hidden>
           <section class="row">
             <h1>Docker 容器</h1>
+            <select id="stateFilter" aria-label="容器状态"><option value="all">全部容器</option><option value="on">正常运行</option><option value="attention">异常或停止</option><option value="editable">可操作</option></select>
             <input
               autocomplete="off"
               id="search"
@@ -1262,7 +1272,7 @@ SOFTWARE.
                 <div id="dockerPrefs"></div>
               </section>
               <section id="backup" hidden>
-                <div class="row"><h2>备份与恢复</h2><button class="primary" id="makeBackup" disabled>立即备份</button></div>
+                <div class="row"><h2>备份与恢复</h2><button id="exportKey">下载恢复密钥</button><button class="primary" id="makeBackup" disabled>立即备份</button></div>
                 <p>加密保存管理中心配置、登录凭据、目录策略和 Samba 账号库。每小时检查，距最近备份满 24 小时自动创建。最多保留 366 份，满后暂停新增。</p>
                 <div class="line"><h3 id="vaultSummary">检查备份组件…</h3><p id="vaultNote" role="status"></p><div id="vaultRows"></div></div>
                 <div class="line"><h3>恢复到新目录</h3>
@@ -1499,6 +1509,8 @@ SOFTWARE.
               autocomplete="off"
               required
           /></label>
+          <label class="retryChoice"><input type="checkbox" autocomplete="off" id="keepMac">信任此浏览器，30 天内自动登录 Mac</label>
+          <small>仅在私人设备上启用。首次保存要再次验证 root 密码。之后持有有效管理登录的人可直接打开 Mac 桌面。</small>
           <label class="retryChoice"><input type="checkbox" autocomplete="off" id="resumeMac">断线后自动登录 Mac</label>
           <small>可选。仅在当前页面内存中保留 Mac 登录信息，离开桌面或刷新后清除。</small>
           <div class="row">
@@ -1508,6 +1520,10 @@ SOFTWARE.
         </form>
       </dialog>
     </div>
+    <dialog id="stepUp"><form method="dialog" autocomplete="off">
+    <h2 id="stepTitle"></h2><p id="stepCopy"></p>
+    <label>管理中心 root 密码<input type="password" readonly data-manual autocomplete="off" id="stepPassword" required></label>
+    <div class="row"><button id="stepCancel" type="button">取消</button><button class="primary" value="yes">确认</button></div></form></dialog>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

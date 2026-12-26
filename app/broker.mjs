@@ -3,7 +3,7 @@ const policy = readConfig();
 import fs from "node:fs";
 import http from "node:http";
 const path = "/ipc/broker.sock";
-function api(method, path) {
+function api(method, path, raw = false) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -13,12 +13,22 @@ function api(method, path) {
         timeout: 32000,
       },
       (res) => {
-        let body = "";
-        res.on("data", (chunk) => (body += chunk));
+        const chunks = [];
+        let size = 0;
+        res.on("error", reject);
+        res.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > (raw ? 512 * 1024 : 8 * 1024 * 1024)) {
+            res.destroy(Error("limit"));
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on("end", () => {
           if (res.statusCode >= 300) return reject(Error("docker"));
           try {
-            resolve(body ? JSON.parse(body) : null);
+            const body = Buffer.concat(chunks);
+            resolve(raw ? body : body.length ? JSON.parse(body) : null);
           } catch (e) {
             reject(e);
           }
@@ -30,6 +40,89 @@ function api(method, path) {
       .on("error", reject)
       .end();
   });
+}
+function textLogs(buf, tty) {
+  const frames = [];
+  if (tty) frames.push(buf);
+  else
+    for (let pos = 0; pos + 8 <= buf.length;) {
+      const n = buf.readUInt32BE(pos + 4);
+      pos += 8;
+      if (pos + n > buf.length) throw Error();
+      frames.push(buf.subarray(pos, pos + n));
+      pos += n;
+    }
+  return Buffer.concat(frames)
+    .toString("utf8")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")
+    .slice(-101)
+    .map((line) =>
+      /authorization|password|passwd|cookie|token|session|secret|api[_-]?key|private key|bearer|credential|[a-zA-Z0-9_+/-]{45,}/i.test(
+        line,
+      )
+        ? "[已隐藏可能包含敏感信息的行]"
+        : line.slice(0, 1200),
+    )
+    .join("\n");
+}
+async function inspect(c, logs) {
+  const root = "/containers/" + c.id;
+  const m = await api("GET", root + "/json");
+  if (logs) {
+    if (!canManage(policy, mData(c, m))) throw Error();
+    return {
+      text: textLogs(
+        await api(
+          "GET",
+          root + "/logs?stdout=1&stderr=1&timestamps=1&tail=100",
+          true,
+        ),
+        m.Config.Tty,
+      ),
+    };
+  }
+  const [st, images] = await Promise.all([
+    c.state === "running"
+      ? api("GET", root + "/stats?stream=false").catch(() => null)
+      : null,
+    api("GET", "/images/json").catch(() => []),
+  ]);
+  const cpu = st?.cpu_stats,
+    prev = st?.precpu_stats;
+  const delta = cpu?.system_cpu_usage - prev?.system_cpu_usage;
+  const mem = st?.memory_stats;
+  const nets = Object.values(st?.networks || {});
+  const tag = images.find((i) => i.RepoTags?.includes(m.Config.Image));
+  return {
+    created: m.Created,
+    started: m.State.StartedAt,
+    restarts: m.RestartCount,
+    restart: m.HostConfig.RestartPolicy.Name,
+    stale: tag ? tag.Id !== m.Image : null,
+    cpu:
+      delta > 0
+        ? (100 *
+            (cpu.cpu_usage.total_usage - prev.cpu_usage.total_usage) *
+            (cpu.online_cpus || 1)) /
+          delta
+        : null,
+    memory:
+      mem?.usage != null
+        ? Math.max(0, mem.usage - (mem.stats?.inactive_file || 0))
+        : null,
+    limit: mem?.limit,
+    rx: nets.reduce((n, x) => n + x.rx_bytes, 0),
+    tx: nets.reduce((n, x) => n + x.tx_bytes, 0),
+    mounts: m.Mounts.map((v) => [v.Type, v.Destination, v.RW]),
+    ports: Object.entries(m.NetworkSettings.Ports || {}).flatMap(
+      ([port, items]) =>
+        (items || []).map((i) => i.HostIp + ":" + i.HostPort + " → " + port),
+    ),
+  };
+}
+function mData(c, m) {
+  return { Names: [m.Name], Labels: m.Config.Labels, Image: m.Config.Image };
 }
 fs.rmSync(path, { force: true });
 http
@@ -54,6 +147,18 @@ http
         return res.end(
           JSON.stringify(containers.map(({ id, ...rest }) => rest)),
         );
+      const details = containers.find(
+        (c) =>
+          req.url === "/inspect/" + c.name || req.url === "/logs/" + c.name,
+      );
+      if (details && req.method === "POST") {
+        const logs = req.url.startsWith("/logs/");
+        if (logs && !details.manage) {
+          res.writeHead(403);
+          return res.end();
+        }
+        return res.end(JSON.stringify(await inspect(details, logs)));
+      }
       const target = containers.find(
         (c) =>
           c.manage &&

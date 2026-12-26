@@ -1,6 +1,6 @@
 // The browser edits application settings only. Host bindings and the broker's
 // maximum permissions remain deployment decisions.
-export function admin({ $, put, el, api, icon, applied }) {
+export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
   let users = [],
     account,
     model,
@@ -317,6 +317,7 @@ export function admin({ $, put, el, api, icon, applied }) {
         rows.append(
           row(
             x,
+            button("下载", () => download(f.name)),
             button("校验", () => vault("verify", f.name)),
           ),
         );
@@ -329,6 +330,35 @@ export function admin({ $, put, el, api, icon, applied }) {
       vaultPending = false;
     }
   }
+  async function download(name) {
+    const key = name === "console.key";
+    const current = await stepUp(
+      key ? "下载恢复密钥" : "下载加密备份",
+      key
+        ? "该密钥能解密所有本机备份。请单独保管，勿存放在同步目录或共享电脑上。"
+        : "核对管理员身份后下载 " + name,
+    );
+    if (!current) return;
+    try {
+      const blob = await api("backup/download", { name, current });
+      if (!(blob instanceof Blob) || !blob.size || (key && blob.size !== 32))
+        throw Error("下载校验失败。");
+      const link = el("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 15000);
+      put(
+        "vaultNote",
+        key
+          ? "恢复密钥已交给浏览器保存，请立即妥善保管。"
+          : "已交给浏览器保存。",
+      );
+    } catch (e) {
+      put("vaultNote", e.message);
+    }
+  }
+  $("exportKey").onclick = () => download("console.key");
   $("makeBackup").onclick = () => vault("create");
   function select(id) {
     $("apply").hidden = id === "net" || id === "backup";
@@ -417,7 +447,12 @@ export function admin({ $, put, el, api, icon, applied }) {
         detail.append(
           el(
             "small",
-            { screen: "画面", sound: "听 Mac", mic: "麦克风" }[scope] +
+            {
+              screen: "画面",
+              sound: "听 Mac",
+              mic: "麦克风",
+              desktop: "自动登录 Mac",
+            }[scope] +
               " · " +
               new Date(date).toLocaleString("zh-CN") +
               " 到期",
@@ -428,6 +463,7 @@ export function admin({ $, put, el, api, icon, applied }) {
         if (!confirm("撤销这个浏览器的授权，并断开其网页桌面？")) return;
         try {
           showBrowsers(await api("trust/revoke", { id: record.id }));
+          if (record.current) await eraseMac();
         } catch (e) {
           message("prefResult", e.message, true);
         }
