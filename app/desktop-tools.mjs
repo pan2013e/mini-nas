@@ -47,8 +47,8 @@ export function desktopTools(r, hideMenu) {
     <li>在远端 Mac 点击「允许本次」。</li>
     <li>进入 Mac 通话或录音应用的音频设置，将输入选为 <b>Mini NAS Microphone</b>，对着手边设备说话，查看应用的输入电平。</li>
   </ol>
-  <small>设备只在开启后出现。若列表未更新，请重新打开应用的声音设置，并检查 Mac 上该应用的麦克风权限。</small>
-  <small>不会更改默认设备。建议戴耳机，防止回声。关闭或断开后移除临时输入。</small>
+  <small>安装专用驱动后，授权时会临时切换默认输入，停止后恢复。使用默认输入的其他应用也可能听到声音。</small>
+  <small>先开启麦克风，再让 Skydive 或通话应用开始收听。若应用已打开，请关闭再开启它的语音输入。</small>
  </section>
  <div role="status" aria-live="polite"></div>`;
   viewer.append(panel);
@@ -403,7 +403,13 @@ export function desktopTools(r, hideMenu) {
                 : info.micInUse
                   ? " · 虚拟输入使用中"
                   : " · 暂无应用使用虚拟输入";
-            note(k, source + usage);
+            const route =
+              info.micDefault == null
+                ? ""
+                : info.micDefault
+                  ? " · 已设为默认输入"
+                  : " · 当前不是默认输入";
+            note(k, source + route + usage);
           }
         } catch (e) {
           fail(e.message);

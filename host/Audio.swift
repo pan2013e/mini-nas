@@ -212,6 +212,8 @@ func opusFormat() -> AVAudioFormat? {
 final class MicSink {
   let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
   var device: MicDevice?
+  var route: MicRoute?
+  var inputDevice:AudioDeviceID? {route?.input ?? device?.device}
   let codec: AVAudioConverter
   let packet: AVAudioCompressedBuffer
   var decoded = 0
@@ -222,7 +224,11 @@ final class MicSink {
     }
     self.codec = codec
     packet = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: 1276)
-    if !test {
+    if !test && useMicDriver {
+      let selected=MicRoute()
+      try selected.start()
+      route=selected
+    }else if !test {
       let d = MicDevice()
       do {
         try d.prepare()
@@ -256,16 +262,17 @@ final class MicSink {
     guard status != .error else { throw MediaError.failed }
     if out.frameLength > 0 {
       decoded += 1
-      if device == nil {
+      if device == nil && route == nil {
         signal =
           signal
           || UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))
             .contains { abs($0) > 0.0001 }
       }
-      try device?.enqueue(out)
+      if let route=route {route.send(out)}else{ try device?.enqueue(out) }
     }
   }
   func stop() {
+    route?.stop();route=nil
     device?.stop()
     device = nil
   }
@@ -340,8 +347,8 @@ final class MicSink {
       return
     }
     link.expires = Date().addingTimeInterval(12)
-    let inUse = link.sink?.device.flatMap { LocalAudio.number($0.device, kAudioDevicePropertyDeviceIsRunningSomewhere).map { $0 != 0 } }
-    finish(id, Response(decoded: link.sink?.decoded, signal: testing ? link.sink?.signal : nil, micInUse: inUse, speakerMuted: speakerGuard.active ? speakerGuard.confirmed : nil))
+    let inUse = link.sink?.inputDevice.flatMap { LocalAudio.number($0, kAudioDevicePropertyDeviceIsRunningSomewhere).map { $0 != 0 } }
+    finish(id, Response(decoded: link.sink?.decoded, signal: testing ? link.sink?.signal : nil, micInUse: inUse, speakerMuted: speakerGuard.active ? speakerGuard.confirmed : nil, micDefault:link.sink?.route?.selected))
   }
   func open(_ sdp: String) {
     guard current else { return }
@@ -351,6 +358,7 @@ final class MicSink {
       prompt.informativeText =
         kind == "sound"
         ? "网页桌面将听到应用音频、通知和通话声。不会采集 Mac 麦克风。"
+        : useMicDriver ? "本次临时将系统默认输入切换到 Mini NAS Microphone。使用默认输入的应用也能听到你。停止后将尝试恢复原输入，保留手动切换。"
         : "创建临时输入 Mini NAS Microphone。Mac 上使用该输入的应用可以听到浏览器传来的声音。"
       prompt.addButton(withTitle: "取消")
       prompt.addButton(withTitle: "允许本次")
@@ -436,6 +444,6 @@ final class MicSink {
       requestID = nil
       expires = Date().addingTimeInterval(15)
       finish(id, Response(sdp: sdp))
-    } catch { stop(kind == "sound" ? "无法采集系统声音，请检查 Mac 录屏与系统录音授权。" : "无法创建虚拟麦克风，请检查 Mac 音频权限。") }
+    } catch { stop(kind == "sound" ? "无法采集系统声音，请检查 Mac 录屏与系统录音授权。" : "无法启用虚拟麦克风，请检查 Mac 音频设备和驱动。") }
   }
 }

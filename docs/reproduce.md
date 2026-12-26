@@ -103,3 +103,14 @@ git archive HEAD | tar -x -C "$testdir"
 - 环境变量和本机授权独立于 Git。剪贴板和媒体登录项包含绝对路径，移动目录后需重新安装。重新签名应用可能要求重新授权。仅更新网页时不用重装 Mac 助手。
 - 维护窗口中使用 `docker compose up -d --no-deps --force-recreate api web` 更新挂载并重载服务，当前网页桌面和管理会话会中断。不要在唯一的远程入口上做无备用连接的升级。
 - 停用采样使用 `python3 host/install-stats.py --metrics --health --remove`。停用媒体或输入助手时，分别执行 `launchctl bootout gui/$(id -u)/dev.local.mini-nas-media` 或 `launchctl bootout gui/$(id -u)/dev.local.mini-console-pasteboard`，移除对应的 ~/Library/LaunchAgents 下的 plist。停用媒体后移除空的 clip-ipc/media-in 目录，完全停用桥接时从 COMPOSE_FILE 移除 compose.clipboard.yaml，再重建 api。确认不再使用后再删除对应的应用包。在 macOS 设置中撤销相关权限。
+
+### 虚拟麦克风驱动
+
+只在需要兼容强制使用默认麦克风的应用时安装。源码在 `host/mic`。这是本项目的系统级 HAL 插件，安装会要求管理员授权，并重启系统音频服务。关闭通话和音频应用，先停止网页麦克风。插件本身不访问网络、物理麦克风或文件。应用可以通过设备 UID 发现隐藏写入端，隐藏不提供访问控制，仅建议在受信任的单用户 Mac 上启用。系统的麦克风隐私权限仍适用于接收应用。
+
+1. 仅编译、签名和隔离测试时运行 `./host/mic/build.sh`。测试加载临时插件，检查设备属性和合成音频读写，不安装系统组件。
+2. 在仓库根目录执行 `./host/mic/install.sh`。安装器会重新构建并先运行测试，只安装到 `/Library/Audio/Plug-Ins/HAL/MiniMic.driver`，拒绝替换现有同名目录。Mac 安全策略和签名要求可能影响加载。检查「音频 MIDI 设置」里是否出现 Mini NAS Microphone。
+3. 运行 `touch local/virtual-mic`，再执行 `./host/install-media.sh`。媒体助手在下一次启动时选择该驱动，缺少指定驱动会报错。升级本机助手后可能需要重新添加录屏权限。
+4. 停用前关闭网页麦克风，确认系统输入已恢复。删除 `local/virtual-mic` 标记后重启媒体助手。卸载时只将上述 MiniMic.driver 移出 HAL 目录，重启 macOS 或重新加载音频服务。不要移除其他插件。
+
+固定格式为 48 kHz 单声道浮点 PCM。桥接只将 WebRTC Opus 解码后的音频写入专用隐藏端点。没有写入端时虚拟输入返回静音。若别的应用在使用默认输入，它也可能接收浏览器声音。

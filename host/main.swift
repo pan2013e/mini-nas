@@ -17,6 +17,7 @@ umask(0o077)
 signal(SIGPIPE,SIG_IGN)
 let testing=args.contains("--test")
 let base=URL(fileURLWithPath:args[1],isDirectory:true)
+let useMicDriver = !testing && FileManager.default.fileExists(atPath:base.appendingPathComponent("local/virtual-mic").path)
 let ipc=base.appendingPathComponent("clip-ipc")
 let inbox=ipc.appendingPathComponent("media-in")
 let keyData=try Data(contentsOf:base.appendingPathComponent("secrets/clip.key"))
@@ -26,7 +27,7 @@ let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
 struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?}
 let speakerGuard=MainActor.assumeIsolated { SpeakerGuard(simulate:testing) }
 var encoder:Encoder?
 var owner:String?
