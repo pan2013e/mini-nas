@@ -124,11 +124,34 @@ try {
       samples: [],
     };
     const direct = [];
+    let loginCount = 0;
     let hint = "text";
     let remoteChinese = true;
     await page.route("**/*", async (r) => {
       const path = new URL(r.request().url()).pathname;
       if (!r.request().url().startsWith(url)) return r.abort();
+      if (path === "/login") loginCount++;
+      if (path === "/users" && r.request().method() === "POST")
+        return r.fulfill({ json: { users: [] } });
+      if (path === "/shares")
+        return r.fulfill({ json: { revision: 0, shares: [] } });
+      if (path === "/logout") return r.fulfill({ json: {} });
+      if (path === "/settings")
+        return r.fulfill({
+          json: {
+            ui: {
+              ...status.ui,
+              sessionHours: 8,
+              icons: {},
+              shortcuts: [],
+              locked: [],
+            },
+            network: status.network,
+            containers: [],
+            cap: 32,
+            desktopAllowed: true,
+          },
+        });
       if (path === "/clipboard") {
         const message = r.request().postDataJSON();
         if (message.op === "cursor")
@@ -155,7 +178,7 @@ try {
         });
       const file =
         "app/" +
-        (path === "/"
+        (r.request().resourceType() === "document"
           ? "index.html"
           : path.startsWith("/novnc/")
             ? "node_modules/@novnc" + path
@@ -222,6 +245,39 @@ try {
       ws.send(Buffer.from("RFB 003.008\n"));
     });
     await page.goto(url);
+    assert.ok(
+      await page
+        .locator("#secret")
+        .evaluate((e) => e.readOnly && e.value === ""),
+    );
+    await page.click("#secret");
+    await page.fill("#secret", "test");
+    await page.click("#gate button");
+    await page.waitForSelector("#overview");
+    assert.equal(new URL(page.url()).pathname, "/dashboard");
+    await page.waitForFunction(() =>
+      document.querySelector("#channel").textContent.includes("ms"),
+    );
+    assert.match(await page.innerText("#channel"), /^\d+ ms$/);
+    await page.click("#userTab");
+    await page.click("#addUser");
+    for (const id of ["smbLogin", "smbLabel", "newPassword", "confirmPassword"])
+      assert.ok(
+        await page.locator("#" + id).evaluate((e) => e.readOnly && !e.value),
+      );
+    await page.click("#cancelIdentity");
+    await page.click("#settingsTab");
+    await page.click("[data-section=resources]");
+    assert.equal(new URL(page.url()).pathname, "/settings/storage");
+    await page.reload();
+    await page.waitForSelector("#resources");
+    assert.equal(loginCount, 1);
+    await page.click("#shareTab");
+    await page.waitForSelector("#shares");
+    await page.goBack();
+    await page.waitForSelector("#resources");
+    assert.equal(new URL(page.url()).pathname, "/settings/storage");
+    console.log("refresh, history, latency and autofill guards passed");
     await page.evaluate(() => {
       // The Playwright WebSocket mock inherits methods from a second prototype.
       window.WebSocket = new Proxy(WebSocket, {
@@ -262,8 +318,6 @@ try {
         },
       });
     });
-    await page.fill("#secret", "test");
-    await page.click("#gate button");
     await page.click("#desktop");
     await page.waitForFunction(() =>
       document.querySelector("#streamStats").textContent.includes("ZRLE"),
@@ -393,6 +447,32 @@ try {
       await page.waitForFunction(
         () =>
           document.querySelector("#screen canvas").style.cursor === "pointer",
+      );
+      pressed = [];
+      direct.length = 0;
+      await canvas.focus();
+      remoteChinese = true;
+      await page.keyboard.type("3.14");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Period");
+      await page.waitForTimeout(150);
+      assert.deepEqual(
+        pressed.filter((x) => x[0] === 1).map((x) => x[1]),
+        [51, 46, 49, 52, 65363],
+      );
+      assert.deepEqual(direct, ["。"]);
+      await page.selectOption("#widthMode", "unicode");
+      await page.keyboard.type("7..");
+      await page.waitForTimeout(150);
+      assert.deepEqual(direct, ["。", "。"]);
+      await page.click("#quickInput");
+      await page.selectOption(".quickType select", "unicode");
+      await page.fill(".quickType textarea", "价格3.14元.数字７。5");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector(".quickType", { state: "hidden" });
+      assert.equal(direct.at(-1), "价格3.14元。数字７.5");
+      console.log(
+        "decimal and punctuation in live typing and quick input passed",
       );
       console.log(
         "ordered input, full-width, Chinese/English, quick typing and cursor changes passed",

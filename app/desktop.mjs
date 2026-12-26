@@ -635,7 +635,16 @@ function textTools(r, button, choice) {
       : /^[!-~]$/.test(c)
         ? String.fromCharCode(c.charCodeAt(0) + 0xfee0)
         : c;
-  function convert(c, style) {
+  // Only remember whether the immediately preceding input was a digit.
+  // Don't read the remote field or retain a typing history.
+  let afterDigit = false;
+  const isDigit = (c) => /^\p{Nd}$/u.test(c);
+  const decimal = (c, previous) => previous && [".", "。", "．"].includes(c);
+  function clearDigit() {
+    afterDigit = false;
+  }
+  function convert(c, style, previous = false) {
+    if (style !== "plain" && decimal(c, previous)) return ".";
     if (style === "full") return full(c);
     if (style === "plain") return c;
     if (c === '"') {
@@ -685,9 +694,12 @@ function textTools(r, button, choice) {
     const save = [quote, single];
     quote = false;
     single = false;
-    const text = Array.from(draft.value, (c) => convert(c, format.value)).join(
-      "",
-    );
+    const characters = Array.from(draft.value);
+    const text = characters
+      .map((c, i) =>
+        convert(c, format.value, i > 0 && isDigit(characters[i - 1])),
+      )
+      .join("");
     [quote, single] = save;
     send.disabled = true;
     draft.readOnly = true;
@@ -742,7 +754,17 @@ function textTools(r, button, choice) {
   r.inputWarning = flash;
   const handled = new Set();
   const keydown = (e) => {
-    if (!e.isTrusted || e.isComposing) return;
+    if (!e.isTrusted) return;
+    const previous = afterDigit;
+    afterDigit =
+      !e.isComposing &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !r.commandLatched &&
+      !r.winHeld.size &&
+      isDigit(e.key);
+    if (e.isComposing) return;
     if (
       call &&
       e.ctrlKey &&
@@ -776,13 +798,19 @@ function textTools(r, button, choice) {
       return;
     if (mode === "native" && (!call || !r.hasInputAPI)) return;
     const original = e.key;
-    const ch = convert(original, mode);
-    if (ch === original || original.length !== 1) return;
+    const ch = convert(original, mode, previous);
+    const point = decimal(original, previous);
+    if ((ch === original && !point) || original.length !== 1) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     handled.add(e.code);
     const captured = mode;
     if (e.shiftKey) r.releaseKeys();
+    if (point) {
+      if (r.pendingKeys) r.queueInput(() => r.typeTap(46));
+      else r.typeTap(46);
+      return;
+    }
     if (!call || (!r.hasInputAPI && captured !== "paste")) {
       for (const c of ch) r.typeTap(0x01000000 | c.codePointAt(0));
       return;
@@ -816,6 +844,10 @@ function textTools(r, button, choice) {
       e.stopImmediatePropagation();
     }
   };
+  const resets = ["pointerdown", "blur", "compositionstart", "paste", "wheel"];
+  for (const event of resets)
+    r._canvas.addEventListener(event, clearDigit, true);
+  window.addEventListener("blur", clearDigit);
   r._canvas.addEventListener("keydown", keydown, true);
   r._canvas.addEventListener("keyup", keyup, true);
   return () => {
@@ -826,6 +858,9 @@ function textTools(r, button, choice) {
     draft.value = "";
     panel.remove();
     r.inputWarning = null;
+    for (const event of resets)
+      r._canvas.removeEventListener(event, clearDigit, true);
+    window.removeEventListener("blur", clearDigit);
     r._canvas.removeEventListener("keydown", keydown, true);
     r._canvas.removeEventListener("keyup", keyup, true);
   };

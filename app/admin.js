@@ -1,6 +1,6 @@
 // The browser edits application settings only. Host bindings and the broker's
 // maximum permissions remain deployment decisions.
-export function admin({ $, put, el, api, tab, icon, applied }) {
+export function admin({ $, put, el, api, icon, applied }) {
   let users = [],
     account,
     model,
@@ -34,7 +34,11 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
     $("currentPassword").required = root;
     $("smbLogin").required = !root;
     $("smbLogin").value = u?.login || "";
-    $("smbLogin").readOnly = !!u;
+    $("smbLogin").dataset.fixed = String(!!u);
+    for (const input of $("identityForm").querySelectorAll("[data-manual]"))
+      input.readOnly = true;
+    $("smbLogin").disabled = $("smbLabel").disabled = root;
+    $("currentPassword").disabled = !root;
     $("smbLabel").value = u?.label || "";
     $("smbEnabled").checked = u?.enabled ?? true;
     $("newPassword").required = $("confirmPassword").required = root || !u;
@@ -121,9 +125,7 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
         ),
       );
   }
-  $("userTab").onclick = async () => {
-    if (!leave()) return;
-    tab("usersPage");
+  async function loadUsers() {
     put("accountNote", "");
     put("directory", "正在读取 Samba 账号…");
     put("numUsers", "");
@@ -134,7 +136,7 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
       put("directory", "账号库暂不可用");
       message("accountNote", e.message, true);
     }
-  };
+  }
   async function members(r, valid) {
     const dest = $("members");
     dest.replaceChildren();
@@ -186,7 +188,10 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
     const label = el("label", title);
     const x = type === "icon" ? el("select", "") : el("input", "");
     if (type === "icon") for (const k of choices) x.add(new Option(k, k));
-    else x.type = type;
+    else {
+      x.type = type;
+      x.autocomplete = "off";
+    }
     x.value = value;
     label.append(x);
     return [label, x];
@@ -261,14 +266,13 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
     }
   }
   function select(id) {
+    $("apply").hidden = id === "net";
     for (const b of $("menu").children) {
       const yes = b.dataset.section === id;
       b.classList.toggle("selected", yes);
       $(b.dataset.section).hidden = !yes;
     }
   }
-  for (const b of $("menu").children)
-    b.onclick = () => select(b.dataset.section);
   for (const zone of new Set([
     "UTC",
     ...(Intl.supportedValuesOf?.("timeZone") || []),
@@ -333,22 +337,22 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
     dirty = false;
     return true;
   }
-  $("settingsTab").onclick = async () => {
-    if (!leave()) return;
-    try {
-      model = await api("settings");
-      populate();
-      message("prefResult", "");
-      select("general");
-      tab("preferences");
-      put("dbStatus", "检查中…");
-      api("users")
-        .then((x) => put("dbStatus", "已连接 · " + x.users.length + " 个账号"))
-        .catch(() => put("dbStatus", "暂时不可用"));
-    } catch (e) {
-      alert(e.message);
-    }
-  };
+  async function loadSettings(stillHere) {
+    model = null;
+    $("prefForm").hidden = true;
+    $("apply").disabled = true;
+    const data = await api("settings");
+    if (!stillHere()) return;
+    model = data;
+    populate();
+    $("prefForm").hidden = false;
+    $("apply").disabled = false;
+    message("prefResult", "");
+    put("dbStatus", "检查中…");
+    api("users")
+      .then((x) => put("dbStatus", "已连接 · " + x.users.length + " 个账号"))
+      .catch(() => put("dbStatus", "暂时不可用"));
+  }
   $("apply").onclick = async () => {
     if (!$("net").hidden) return;
     $("apply").disabled = true;
@@ -412,11 +416,12 @@ export function admin({ $, put, el, api, tab, icon, applied }) {
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
     message("prefResult", "已导出，尚未应用");
   };
-  $("menu").addEventListener("click", () => {
-    $("apply").hidden = !$("net").hidden;
-  });
-  $("settingsTab").addEventListener("click", () => {
-    $("apply").hidden = false;
-  });
-  return { members, leave };
+  return {
+    members,
+    leave,
+    loadSettings,
+    loadUsers,
+    select,
+    ready: () => !!model,
+  };
 }

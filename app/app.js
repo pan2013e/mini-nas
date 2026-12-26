@@ -1,6 +1,47 @@
 import { admin } from "/admin.js";
 import { byProject } from "/projects.mjs";
 let addresses = [];
+const latencySamples = [];
+let measuring = false,
+  latencyTimer,
+  measuredAt = "—";
+async function measureLatency() {
+  if (measuring || !session || document.hidden || !$("viewer").hidden) return;
+  measuring = true;
+  const start = performance.now();
+  try {
+    const reply = await fetch("/health", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!reply.ok) throw Error("health");
+    await reply.arrayBuffer();
+    if (document.hidden || !session) return;
+    latencySamples.push(Math.max(1, Math.round(performance.now() - start)));
+    if (latencySamples.length > 3) latencySamples.shift();
+    const sorted = latencySamples.slice().sort((a, b) => a - b);
+    const ms =
+      sorted.length === 2
+        ? Math.round((sorted[0] + sorted[1]) / 2)
+        : sorted[Math.floor(sorted.length / 2)];
+    put("channel", ms + " ms");
+    $("channel").dataset.grade =
+      ms <= 50 ? "fast" : ms <= 150 ? "medium" : "slow";
+    measuredAt = new Date().toLocaleTimeString("zh-CN");
+  } catch {
+    latencySamples.length = 0;
+    put("channel", "无响应");
+    $("channel").dataset.grade = "slow";
+  } finally {
+    measuring = false;
+  }
+}
+function scheduleLatency() {
+  clearInterval(latencyTimer);
+  if (!session || document.hidden || !$("viewer").hidden) return;
+  measureLatency();
+  latencyTimer = setInterval(measureLatency, 10000);
+}
 const $ = (id) => document.getElementById(id),
   put = (id, text) => ($(id).textContent = text);
 const el = (tag, text, cls) => {
@@ -9,6 +50,39 @@ const el = (tag, text, cls) => {
   if (cls) e.className = cls;
   return e;
 };
+// Keep credential fields non-editable through initial rendering and dialog
+// autofocus. Unlock only the field the user actually interacts with.
+function guardForm(form) {
+  for (const field of form.querySelectorAll("[data-manual]"))
+    field.readOnly = true;
+}
+for (const event of ["pointerdown", "keydown", "paste", "click"]) {
+  document.addEventListener(
+    event,
+    (e) => {
+      const field = e.target;
+      if (
+        !e.isTrusted ||
+        !field.matches?.("input[data-manual]") ||
+        field.disabled ||
+        field.dataset.fixed === "true"
+      )
+        return;
+      if (
+        event === "keydown" &&
+        ["Tab", "Escape", "Shift", "Enter"].includes(e.key)
+      )
+        return;
+      field.readOnly = false;
+    },
+    true,
+  );
+}
+for (const dialog of document.querySelectorAll("dialog"))
+  dialog.addEventListener("close", () => guardForm(dialog));
+$("auth").addEventListener("close", () => {
+  $("credentials").reset();
+});
 let session = "",
   timer,
   busy = false,
@@ -25,7 +99,13 @@ async function api(path, data = {}) {
     },
     body: JSON.stringify(data),
   });
-  if (r.status === 401 && session) location.reload();
+
+  if (r.status === 401 && session) {
+    forget();
+    if (!$("panel").hidden || !$("viewer").hidden) location.reload();
+    throw Error("登录已过期，请重新登录。");
+  }
+  if (r.ok && path === "password") forget();
   const body = await r.json().catch(() => ({}));
   if (!r.ok)
     throw Error(
@@ -38,27 +118,55 @@ async function api(path, data = {}) {
     );
   return body;
 }
+const sessionKey = "mini-console.session";
+function forget() {
+  session = "";
+  clearInterval(latencyTimer);
+  clearInterval(timer);
+  try {
+    sessionStorage.removeItem(sessionKey);
+  } catch {}
+}
+function signOut() {
+  forget();
+  history.replaceState({}, "", location.pathname);
+  location.reload();
+}
+async function start(id) {
+  session = id;
+  // Validate the existing session before showing any privileged view.
+  const snapshot = await api("status");
+  try {
+    sessionStorage.setItem(sessionKey, id);
+  } catch {}
+  $("login").hidden = true;
+  $("panel").hidden = false;
+  await refresh(snapshot);
+  schedule(settings.refreshSeconds);
+  await navigate(canonical(), { restore: true });
+  scheduleLatency();
+}
 $("gate").onsubmit = async (e) => {
   e.preventDefault();
   put("error", "");
+  const submit = $("gate").querySelector("button");
+  submit.disabled = true;
   try {
-    session = (
-      await api("login", {
-        username: $("loginName").value,
-        password: $("secret").value,
-      })
-    ).id;
-    $("login").hidden = true;
-    $("panel").hidden = false;
-    await refresh();
-    schedule(settings.refreshSeconds);
+    const result = await api("login", {
+      username: $("loginName").value,
+      password: $("secret").value,
+    });
+    await start(result.id);
   } catch (err) {
+    forget();
     put("error", err.message);
   } finally {
+    submit.disabled = false;
     $("secret").value = "";
+    guardForm($("gate"));
   }
 };
-$("logout").onclick = () => api("logout").finally(() => location.reload());
+$("logout").onclick = () => api("logout").finally(signOut);
 function icon(name, color = "currentColor") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "ico");
@@ -70,20 +178,21 @@ function icon(name, color = "currentColor") {
 }
 let apps = {},
   settings = {};
-let shortcutKey = "";
+let shortcutKey = "",
+  latestHealth = null;
 function schedule(seconds = 4) {
   clearInterval(timer);
   if (session && !document.hidden) timer = setInterval(refresh, seconds * 1000);
 }
 document.addEventListener("visibilitychange", () => {
   schedule(settings.refreshSeconds);
+  scheduleLatency();
   if (!document.hidden && session) refresh();
 });
 const tools = admin({
   $,
   put,
   api,
-  tab,
   el,
   icon,
   applied: (ui) => {
@@ -91,7 +200,7 @@ const tools = admin({
     apps = ui.icons || {};
     previous = "";
     schedule(ui.refreshSeconds);
-    $("desktop").hidden = $("launch").hidden = !ui.desktop;
+    $("desktop").hidden = !ui.desktop;
     $("allocated").max = $("size").max = ui.cacheGiB;
     put("zone", ui.timeZone);
     document
@@ -106,26 +215,55 @@ function customize(v) {
   document
     .querySelectorAll(".machineName")
     .forEach((e) => (e.textContent = settings.name));
-  $("desktop").hidden = $("launch").hidden = !settings.desktop;
+  $("desktop").hidden = !settings.desktop;
   $("allocated").max = $("size").max = settings.cacheGiB;
   put("zone", settings.timeZone);
-  const key = JSON.stringify(v.shortcuts);
+  addresses = v.network.hosts;
+  const key = JSON.stringify([v.shortcuts, v.health?.status, v.health?.issues]);
+  latestHealth = v.health;
   if (key === shortcutKey) return;
   shortcutKey = key;
-  document.querySelectorAll(".customShortcut").forEach((e) => e.remove());
-  for (const link of v.shortcuts) {
-    const btn = el("button", "", "customShortcut"),
-      desc = el("span", link.name);
-    desc.append(el("small", link.up ? "在线 · 仅本机" : "未响应"));
-    btn.append(icon(link.icon || "box"), desc, icon("chevron-right"));
-    btn.onclick = () =>
-      info(link.name, [
-        ["健康检查", link.up ? "正常" : "未响应"],
-        ["本机地址", "http://127.0.0.1:" + link.port],
-        ["访问方式", "在服务器本机的浏览器中打开。"],
-      ]);
-    $("network").before(btn);
+  const list = $("checkRows");
+  list.replaceChildren();
+  function check(title, ok, summary, open) {
+    const button = el("button", "", "statusCheck");
+    button.append(
+      el("b", title),
+      el("span", summary, ok ? "good" : "attention"),
+      icon("chevron-right"),
+    );
+    button.onclick = open;
+    list.append(button);
   }
+  if (v.health) {
+    const good = v.health.status === "ok";
+    check(
+      "网络与宿主机",
+      good,
+      good
+        ? "正常"
+        : v.health.status === "stale"
+          ? "数据过期"
+          : v.health.issues.length + " 项待查",
+      () => {
+        const h = latestHealth;
+        info("网络与宿主机检查", [
+          ["状态", h.status],
+          ["采样时间", new Date(h.at).toLocaleString()],
+          ["待检查", h.issues.join("、") || "无"],
+        ]);
+      },
+    );
+  }
+  for (const link of v.shortcuts)
+    check(link.name, link.up, link.up ? "在线" : "未响应", () =>
+      info(link.name + " · 服务检查", [
+        ["探测结果", link.up ? "在线" : "未响应"],
+        ["本机地址", "http://127.0.0.1:" + link.port],
+        ["检查位置", "Mac 宿主机"],
+      ]),
+    );
+  $("checks").hidden = !list.childElementCount;
 }
 function item(c) {
   if (Object.hasOwn(apps, c.name)) return apps[c.name];
@@ -165,19 +303,17 @@ function info(name, values) {
   $("detail").showModal();
 }
 $("hide").onclick = () => $("detail").close();
-$("launch").onclick = () => $("desktop").click();
-$("network").onclick = () =>
-  info(
-    "网络地址",
-    addresses.map((h) => [
-      h.endsWith(".ts.net:10443")
-        ? "Tailnet"
-        : h.includes(":")
-          ? "本地入口"
-          : "域名",
-      "https://" + h,
-    ]),
-  );
+$("channel").onclick = () =>
+  info("连接延迟", [
+    ["往返时间", $("channel").textContent],
+    ["最近测量", measuredAt],
+    [
+      "测量方法",
+      "浏览器每 10 秒请求一次管理中心，显示最近 3 次 HTTP 往返时间的中位数。后台暂停。",
+    ],
+    ["颜色", "绿色 ≤ 50 ms，橙色 ≤ 150 ms，红色 > 150 ms 或请求失败。"],
+    ...addresses.map((h) => ["可用地址", "https://" + h]),
+  ]);
 function detail(c) {
   info(item(c)[0], [
     ["容器", c.name],
@@ -218,7 +354,7 @@ function detail(c) {
     $("actions").append(btn);
   }
 }
-const projectState = new Map();
+const projectState = new Map(history.state?.folds || []);
 let previous = "";
 function services() {
   const key = $("search").value.trim().toLowerCase();
@@ -255,7 +391,17 @@ function services() {
         group.open =
           (!compact && key.length > 0) || (projectState.get(id) ?? true);
         group.ontoggle = () => {
-          if (group.isConnected) projectState.set(id, group.open);
+          if (
+            group.isConnected &&
+            (!key || compact) &&
+            projectState.get(id) !== group.open
+          ) {
+            projectState.set(id, group.open);
+            history.replaceState(
+              { ...history.state, folds: [...projectState] },
+              "",
+            );
+          }
         };
         const body = el("div", "", "groupBody");
         for (const c of rows) {
@@ -293,7 +439,6 @@ function services() {
   }
 }
 function machine(v) {
-  addresses = v.network.hosts;
   put("lan", v.network.lan || "—");
   put("tail", v.network.tail || "—");
   const h = v.host;
@@ -465,12 +610,8 @@ function shareRows(p, compact) {
           ),
         );
       row.append(icon("chevron-right"));
-      row.onclick = () => {
-        if (compact) {
-          tab("shares");
-          plan = p;
-          draw();
-        }
+      row.onclick = async () => {
+        if (compact && !(await navigate("/storage", { snapshot: p }))) return;
         edit(i);
       };
       return row;
@@ -480,62 +621,34 @@ function shareRows(p, compact) {
     const empty = el("div", "", "empty"),
       btn = el("button", "新建目录");
     btn.prepend(icon("plus"));
-    btn.onclick = () => {
-      if (compact) {
-        tab("shares");
-        plan = p;
-        draw();
-      }
+    btn.onclick = async () => {
+      if (compact && !(await navigate("/storage", { snapshot: p }))) return;
       edit(-1);
     };
     empty.append(icon("folder-plus"), el("span", "还没有存储目录"), btn);
     area.append(empty);
   }
 }
-async function refresh() {
+async function refresh(snapshot = null) {
   if (
-    document.hidden ||
-    busy ||
-    loading ||
-    !$("usersPage").hidden ||
-    !$("preferences").hidden ||
-    !$("viewer").hidden ||
-    !$("shares").hidden
+    !snapshot &&
+    (document.hidden ||
+      busy ||
+      loading ||
+      !$("usersPage").hidden ||
+      !$("preferences").hidden ||
+      !$("viewer").hidden ||
+      !$("shares").hidden)
   )
     return;
   loading = true;
   try {
-    const v = await api("status");
+    const v = snapshot || (await api("status"));
     if (settings.refreshSeconds !== v.ui.refreshSeconds)
       schedule(v.ui.refreshSeconds);
     customize(v);
-    $("tailHealth").hidden = !v.health;
-    if (v.health) {
-      put(
-        "tailState",
-        v.health.status === "ok"
-          ? "检查正常"
-          : v.health.status === "stale"
-            ? "数据过期"
-            : v.health.issues.length + " 项待检查",
-      );
-      $("tailHealth").onclick = () =>
-        info("Tailnet 健康检查", [
-          ["状态", v.health.status],
-          ["检查时间", new Date(v.health.at).toLocaleString()],
-          ["待检查", v.health.issues.join("、") || "无"],
-        ]);
-    }
     current = v.containers || [];
     if (!$("overview").hidden) machine(v);
-    put(
-      "channel",
-      location.hostname.endsWith(".ts.net")
-        ? "Tailnet"
-        : location.port
-          ? "局域网"
-          : "HTTPS 域名",
-    );
     put(
       "uptime",
       [
@@ -597,33 +710,143 @@ function tab(id) {
   }
   window.scrollTo(0, 0);
 }
-$("home").onclick = () => {
-  if (!tools.leave()) return;
-  tab("overview");
-  refresh();
+// The path selects a page; per-entry history state holds only view preferences.
+const pages = {
+  "/dashboard": "overview",
+  "/docker": "dockerPage",
+  "/storage": "shares",
+  "/users": "usersPage",
+  "/desktop": "viewer",
 };
-$("dockerTab").onclick = $("all").onclick = () => {
-  if (!tools.leave()) return;
-  tab("dockerPage");
-  $("search").value = "";
-  services();
-  refresh();
+const sections = {
+  "/settings/general": "general",
+  "/settings/storage": "resources",
+  "/settings/services": "links",
+  "/settings/docker": "appearance",
+  "/settings/network": "net",
 };
-$("shareTab").onclick = $("goShare").onclick = async () => {
-  try {
-    if (!tools.leave()) return;
-    plan = await api("shares");
-    draw();
-    tab("shares");
-  } catch (e) {
-    alert(e.message);
+let currentPath = "",
+  routing = 0,
+  scrollTask = 0;
+history.scrollRestoration = "manual";
+function canonical() {
+  const p = location.pathname.replace(/\/+$/, "");
+  if (p === "/settings") return "/settings/general";
+  return Object.hasOwn(pages, p) || Object.hasOwn(sections, p)
+    ? p
+    : "/dashboard";
+}
+function remember() {
+  if (!session || currentPath !== location.pathname || !currentPath) return;
+  history.replaceState(
+    {
+      ...history.state,
+      scroll: scrollY,
+      search: currentPath === "/docker" ? $("search").value : "",
+    },
+    "",
+  );
+}
+window.addEventListener(
+  "scroll",
+  () => {
+    if (scrollTask) return;
+    const version = routing;
+    scrollTask = setTimeout(() => {
+      scrollTask = 0;
+      if (version === routing) remember();
+    }, 120);
+  },
+  { passive: true },
+);
+window.addEventListener("pagehide", remember);
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) location.reload();
+});
+window.addEventListener("popstate", () => {
+  if (session) navigate(canonical(), { restore: true });
+});
+async function navigate(
+  path,
+  { restore = false, reload = false, snapshot = null } = {},
+) {
+  if (!session) return;
+  const section = sections[path];
+  const sameForm =
+    section && sections[currentPath] && !reload && !!tools.ready();
+  if (!sameForm && !tools.leave()) {
+    if (restore) history.pushState({}, "", currentPath);
+    return;
   }
-};
+  const version = ++routing;
+  if (!restore) remember();
+  const oldPath = currentPath;
+  if (!restore && path !== currentPath) {
+    history.pushState({ fromPage: !!currentPath }, "", path);
+  } else if (location.pathname !== path) {
+    history.replaceState(history.state, "", path);
+  }
+  const view = history.state || {};
+  currentPath = path;
+  if (oldPath === "/desktop" && path !== "/desktop" && !$("viewer").hidden)
+    teardownViewer();
+  for (const id of ["detail", "editor", "identity"]) $(id).close();
+  const area = section ? "preferences" : pages[path];
+  if (area === "viewer") {
+    if (!settings.desktop) {
+      return navigate("/dashboard", { restore: true });
+    }
+    await openViewer(version);
+    return;
+  }
+  tab(area);
+  try {
+    if (area === "shares") {
+      const data = snapshot || (await api("shares"));
+      if (version !== routing) return;
+      plan = data;
+      draw();
+    } else if (area === "usersPage") {
+      await tools.loadUsers();
+    } else if (section) {
+      if (!sameForm) await tools.loadSettings(() => version === routing);
+      if (version !== routing) return;
+      tools.select(section);
+    } else {
+      if (area === "dockerPage") {
+        $("search").value = view.search || "";
+        services();
+      }
+      if (!restore || oldPath) await refresh();
+    }
+    if (version !== routing) return;
+    const top = Number(view.scroll) || 0;
+    if (top > 0)
+      requestAnimationFrame(() => {
+        if (version === routing) window.scrollTo(0, top);
+      });
+    return true;
+  } catch (e) {
+    if (version === routing && session) {
+      alert(e.message);
+      if (section) navigate("/dashboard", { restore: true });
+    }
+    return false;
+  }
+}
+$("home").onclick = () => navigate("/dashboard");
+$("dockerTab").onclick = $("all").onclick = () => navigate("/docker");
+$("search").addEventListener("input", remember);
+$("shareTab").onclick = $("goShare").onclick = () => navigate("/storage");
+$("userTab").onclick = () => navigate("/users");
+$("settingsTab").onclick = () => navigate("/settings/general");
+for (const [path, section] of Object.entries(sections)) {
+  document.querySelector('#menu [data-section="' + section + '"]').onclick =
+    () => navigate(path);
+}
+$("desktop").onclick = () => navigate("/desktop");
 $("reload").onclick = () => {
-  if (!$("preferences").hidden) $("settingsTab").click();
-  else if (!$("usersPage").hidden) $("userTab").click();
-  else if ($("shares").hidden) refresh();
-  else $("shareTab").click();
+  navigate(currentPath || "/dashboard", { reload: true });
   $("reload").firstElementChild.animate(
     [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
     400,
@@ -663,6 +886,7 @@ function edit(i) {
   $("del").hidden = i < 0;
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
   put("alert", "");
+  guardForm($("edit"));
   $("editor").showModal();
   $("exportSMB").checked = r.exportSMB === true;
   toggleExport(r);
@@ -711,7 +935,7 @@ $("preview").onclick = async () => {
   $("config").hidden = false;
 };
 let stopMonitor = null;
-function closeViewer() {
+function teardownViewer() {
   stopMonitor?.();
   stopMonitor = null;
   const old = rfb;
@@ -723,11 +947,18 @@ function closeViewer() {
   if (document.fullscreenElement) document.exitFullscreen();
   $("viewer").hidden = true;
   $("panel").hidden = false;
-  refresh();
+  scheduleLatency();
 }
-$("desktop").onclick = async () => {
+function closeViewer() {
+  if (currentPath !== "/desktop") return;
+  teardownViewer();
+  if (history.state?.fromPage && history.length > 1) history.back();
+  else navigate("/dashboard", { restore: true });
+}
+async function openViewer(version) {
   $("panel").hidden = true;
   $("viewer").hidden = false;
+  clearInterval(latencyTimer);
   put("state", "连接中…");
   try {
     const { Desktop, monitor } = await import("/desktop.mjs");
@@ -737,7 +968,7 @@ $("desktop").onclick = async () => {
     const { t, clipboard } = await api("ticket", {
       compact: $("quality").value !== "compat",
     });
-    if ($("viewer").hidden) return;
+    if (version !== routing || $("viewer").hidden) return;
     const socket = new WebSocket("wss://" + location.host + "/vnc/" + t);
     const r = (rfb = new Desktop($("screen"), socket));
     put("scale", "原始尺寸");
@@ -747,6 +978,8 @@ $("desktop").onclick = async () => {
       const user = e.detail.types.includes("username");
       $("userLabel").hidden = !user;
       $("username").required = user;
+      $("credentials").reset();
+      guardForm($("credentials"));
       $("auth").showModal();
       $(user ? "username" : "password").focus();
     });
@@ -762,10 +995,11 @@ $("desktop").onclick = async () => {
       }
     });
   } catch (e) {
+    if (version !== routing) return;
     closeViewer();
     alert(e.message);
   }
-};
+}
 $("credentials").onsubmit = (e) => {
   e.preventDefault();
   rfb.sendCredentials({
@@ -777,7 +1011,8 @@ $("credentials").onsubmit = (e) => {
 };
 $("quality").onchange = () => {
   if (rfb) {
-    $("closeOptions").click();rfb.tune($("quality").value);
+    $("closeOptions").click();
+    rfb.tune($("quality").value);
     localStorage.setItem("mini-desktop-quality", $("quality").value);
     rfb.focus();
   }
@@ -785,7 +1020,8 @@ $("quality").onchange = () => {
 $("leave").onclick = $("abort").onclick = $("auth").oncancel = closeViewer;
 $("scale").onclick = () => {
   if (rfb) {
-    $("closeOptions").click();rfb.scaleViewport = !rfb.scaleViewport;
+    $("closeOptions").click();
+    rfb.scaleViewport = !rfb.scaleViewport;
     put("scale", rfb.scaleViewport ? "原始尺寸" : "适应窗口");
     rfb.focus();
   }
@@ -794,3 +1030,21 @@ $("full").onclick = () =>
   document.fullscreenElement
     ? document.exitFullscreen()
     : $("viewer").requestFullscreen?.();
+
+async function restoreSession() {
+  let id;
+  try {
+    id = sessionStorage.getItem(sessionKey);
+  } catch {}
+  if (!id) return;
+  $("login").hidden = true;
+  try {
+    await start(id);
+  } catch (e) {
+    session = "";
+    $("login").hidden = false;
+    $("panel").hidden = true;
+    put("error", e.message);
+  }
+}
+restoreSession();

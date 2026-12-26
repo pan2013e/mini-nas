@@ -475,7 +475,6 @@ progress::-moz-progress-bar {
   margin: 13px -7px -3px;
 }
 .tile,
-.shortcuts button,
 .shareRow {
   background: none;
   justify-content: start;
@@ -486,7 +485,6 @@ progress::-moz-progress-bar {
   min-width: 0;
 }
 .tile:hover,
-.shortcuts button:hover,
 .shareRow:hover {
   background: #f5f6f8;
   color: #121417;
@@ -503,8 +501,7 @@ progress::-moz-progress-bar {
   font-size: 13px;
   font-weight: 600;
 }
-.tile small,
-.shortcuts small {
+.tile small {
   display: flex;
   font-size: 12px;
   line-height: 1.7;
@@ -550,29 +547,7 @@ progress::-moz-progress-bar {
   color: #686f7b;
   padding-top: 12px;
 }
-.shortcuts {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 12px -6px -3px;
-  gap: 12px;
-}
-.shortcuts button {
-  font-size: 13px;
-  font-weight: 600;
-  padding: 8px;
-}
-.shortcuts .ico:first-child {
-  width: 23px;
-  height: 23px;
-  color: #ee632c;
-}
-.shortcuts .ico:last-child {
-  margin-left: auto;
-  width: 15px;
-  color: #939aa3;
-}
-.left article:last-child,
-#access {
+.left article:last-child {
   flex-grow: 1;
 }
 .stack:last-child article:first-child {
@@ -758,9 +733,6 @@ pre {
   #grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .shortcuts button > .ico:last-child {
-    display: none;
-  }
   .machine {
     transform: scale(0.8);
   }
@@ -865,17 +837,6 @@ pre {
   .empty {
     gap: 7px;
   }
-  .shortcuts {
-    gap: 2px;
-  }
-  .shortcuts button {
-    flex-direction: column;
-    font-size: 12px;
-  }
-  .shortcuts small,
-  .shortcuts button > .ico:last-child {
-    display: none;
-  }
   #list .tile {
     grid-template-columns: 40px 1fr 15px;
   }
@@ -961,12 +922,6 @@ pre {
     width: 32px;
     height: 32px;
   }
-  .shortcuts button {
-    gap: 6px;
-  }
-  .shortcuts small {
-    font-size: 11px;
-  }
 }
 @media (max-width: 980px) and (min-width: 761px) {
   .host dl {
@@ -1001,9 +956,6 @@ pre {
   }
   .empty {
     font-size: 12px;
-  }
-  .shortcuts button {
-    white-space: nowrap;
   }
   .machine {
     margin-right: 5%;
@@ -1572,23 +1524,8 @@ textarea {
     grid-row: span 2;
     align-self: stretch;
   }
-  .shortcuts:has(> button:nth-child(4):last-child):has(
-      #tailHealth:not([hidden])
-    ):has(#launch:not([hidden])) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 3px;
-  }
-  .shortcuts:has(> button:nth-child(4):last-child) button > .ico:last-child {
-    display: none;
-  }
 }
-@media (max-width: 760px) {
-  .shortcuts:has(> button:nth-child(4):last-child):has(
-      #tailHealth:not([hidden])
-    ):has(#launch:not([hidden])) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
+
 .storageSummary {
   margin: 12px 0;
 }
@@ -1925,4 +1862,84 @@ textarea {
 }
 #deskMenu .deskHeading + label {
   margin-top: 14px;
+}
+
+#channel {
+  height: auto;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 500;
+  color: white;
+}
+#channel:after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #b8bdc7;
+}
+#channel[data-grade="fast"]:after {
+  background: #62d8a3;
+}
+#channel[data-grade="medium"]:after {
+  background: #ffb352;
+}
+#channel[data-grade="slow"]:after {
+  background: #ff645e;
+}
+#channel {
+  font-variant-numeric: tabular-nums;
+}
+#checks {
+  border-top: 1px solid var(--rule);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+#checks h3 {
+  margin-bottom: 10px;
+}
+#checkRows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.statusCheck {
+  font-size: 13px;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border: 1px solid var(--rule);
+}
+.statusCheck b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.statusCheck span {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+}
+.statusCheck .good {
+  color: #15855d;
+}
+.statusCheck .attention {
+  color: #b95716;
+}
+.statusCheck .ico {
+  width: 14px;
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  #checkRows {
+    grid-template-columns: 1fr;
+  }
+  .meta span:nth-child(2) {
+    display: block;
+    border: 0;
+    padding-left: 0;
+  }
+  .meta span:last-child {
+    display: none;
+  }
 }

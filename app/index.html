@@ -852,7 +852,7 @@ SOFTWARE.
       </symbol>
     </svg>
     <main id="login">
-      <form id="gate">
+      <form autocomplete="off" id="gate">
         <div class="loginTop">
           <div class="wordmark"><i></i>MINI<span>NAS</span></div>
           <div class="machine">
@@ -869,15 +869,16 @@ SOFTWARE.
             >管理员账号<input
               id="loginName"
               value="root"
-              autocomplete="username"
+              autocomplete="off"
               readonly /></label
           ><label
             >密码<input
+              readonly
+              data-manual
               type="password"
               id="secret"
-              autocomplete="current-password"
+              autocomplete="off"
               required
-              autofocus
           /></label>
           <button class="primary">
             登录控制台
@@ -895,7 +896,14 @@ SOFTWARE.
           <div class="meta">
             <span
               ><small>服务器</small><span class="machineName">Mac</span></span
-            ><span><small>当前连接</small><b id="channel"></b></span
+            ><span
+              ><small>连接延迟</small
+              ><button
+                id="channel"
+                title="浏览器到管理中心的 HTTP 往返时间，点击查看详情"
+              >
+                检测中
+              </button></span
             ><span><small>OrbStack 运行时间</small><b id="uptime"></b></span>
           </div>
         </div>
@@ -1003,6 +1011,12 @@ SOFTWARE.
                 </button>
               </div>
               <div id="grid"></div>
+              <div id="checks" hidden>
+                <h3>
+                  <svg class="ico"><use href="#i-activity" /></svg>运行检查
+                </h3>
+                <div id="checkRows"></div>
+              </div>
             </article>
             <article>
               <div class="row">
@@ -1019,39 +1033,13 @@ SOFTWARE.
                 <span id="budgetMini"></span><span id="smb"></span>
               </div>
             </article>
-            <article id="access">
-              <div class="row"><h2>服务入口</h2></div>
-              <div class="shortcuts">
-                <button hidden id="tailHealth">
-                  <svg class="ico"><use href="#i-activity" /></svg
-                  ><span>Tailnet 健康<small id="tailState"></small></span>
-                </button>
-                <button id="launch" hidden>
-                  <svg class="ico" aria-hidden="true">
-                    <use href="#i-monitor" />
-                  </svg>
-                  <span>远程桌面<small>macOS 屏幕共享</small></span
-                  ><svg class="ico" aria-hidden="true">
-                    <use href="#i-arrow-up-right" />
-                  </svg>
-                </button>
-                <button id="network">
-                  <svg class="ico" aria-hidden="true">
-                    <use href="#i-network" />
-                  </svg>
-                  <span>网络地址<small>LAN / Tailnet</small></span
-                  ><svg class="ico" aria-hidden="true">
-                    <use href="#i-chevron-right" />
-                  </svg>
-                </button>
-              </div>
-            </article>
           </div>
         </div>
         <div id="dockerPage" hidden>
           <section class="row">
             <h1>Docker 容器</h1>
             <input
+              autocomplete="off"
               id="search"
               placeholder="搜索项目、容器或镜像"
               type="search"
@@ -1163,7 +1151,7 @@ SOFTWARE.
             <aside id="menu">
               <button data-section="general">常规</button
               ><button data-section="resources">存储与缓存</button
-              ><button data-section="links">服务入口</button
+              ><button data-section="links">服务检查</button
               ><button data-section="appearance">Docker 与权限</button
               ><button data-section="net">网络与部署</button>
             </aside>
@@ -1172,17 +1160,26 @@ SOFTWARE.
                 <h2>常规</h2>
                 <div class="fields">
                   <label
-                    >设备名称<input id="machineName" maxlength="48" /></label
-                  ><label>时区<input id="timeZone" list="zones" /></label
+                    >设备名称<input
+                      autocomplete="off"
+                      id="machineName"
+                      maxlength="48" /></label
+                  ><label
+                    >时区<input
+                      autocomplete="off"
+                      id="timeZone"
+                      list="zones" /></label
                   ><datalist id="zones"></datalist
                   ><label
                     >仪表盘刷新间隔（秒）<input
+                      autocomplete="off"
                       id="refreshSeconds"
                       type="number"
                       min="3"
                       max="300" /></label
                   ><label
                     >会话有效期（小时）<input
+                      autocomplete="off"
                       id="sessionHours"
                       type="number"
                       min="1"
@@ -1213,9 +1210,13 @@ SOFTWARE.
                 <p id="cacheHint"></p>
                 <div class="fields">
                   <label
-                    >缓存卷显示名<input id="cacheName" maxlength="48" /></label
+                    >缓存卷显示名<input
+                      autocomplete="off"
+                      id="cacheName"
+                      maxlength="48" /></label
                   ><label
                     >可分配预算（GiB）<input
+                      autocomplete="off"
                       id="cacheGiB"
                       min="1"
                       type="number"
@@ -1238,7 +1239,7 @@ SOFTWARE.
               </section>
               <section id="links" hidden>
                 <div class="row">
-                  <h2>服务入口</h2>
+                  <h2>服务检查</h2>
                   <button id="addLink">＋ 添加</button>
                 </div>
                 <p>
@@ -1261,13 +1262,26 @@ SOFTWARE.
                   Docker 权限。
                 </p>
                 <div class="fields">
-                  <label>局域网绑定 IP<input id="bindIP" /></label
-                  ><label>Tailnet 显示 IP<input id="tailIP" /></label
-                  ><label>Mac 用户 ID<input type="number" id="hostUid" /></label
-                  ><label>缓存统计目录<input id="cachePath" /></label>
+                  <label
+                    >局域网绑定 IP<input
+                      autocomplete="off"
+                      id="bindIP" /></label
+                  ><label
+                    >Tailnet 显示 IP<input
+                      autocomplete="off"
+                      id="tailIP" /></label
+                  ><label
+                    >Mac 用户 ID<input
+                      autocomplete="off"
+                      type="number"
+                      id="hostUid" /></label
+                  ><label
+                    >缓存统计目录<input autocomplete="off" id="cachePath"
+                  /></label>
                 </div>
                 <label
                   >允许的 HTTPS 主机，每行一个<textarea
+                    autocomplete="off"
                     id="hosts"
                     rows="5"
                   ></textarea>
@@ -1285,35 +1299,48 @@ SOFTWARE.
           </div>
         </div>
         <dialog id="identity">
-          <form id="identityForm">
+          <form autocomplete="off" id="identityForm">
             <h2 id="accountTitle"></h2>
             <label id="loginField"
               >SMB 账号<input
+                readonly
+                data-manual
                 id="smbLogin"
                 autocomplete="off"
                 maxlength="31"
                 pattern="[a-z][a-z0-9_\-]{0,30}"
             /></label>
             <label id="labelField"
-              >显示名<input id="smbLabel" maxlength="60"
+              >显示名<input
+                readonly
+                data-manual
+                autocomplete="off"
+                id="smbLabel"
+                maxlength="60"
             /></label>
             <label id="toggleField" class="row"
               >启用账号<input id="smbEnabled" type="checkbox"
             /></label>
             <label id="currentField"
               >当前 root 密码<input
+                readonly
+                data-manual
                 type="password"
                 id="currentPassword"
-                autocomplete="current-password"
+                autocomplete="off"
             /></label>
             <label
               >新密码<input
+                readonly
+                data-manual
                 type="password"
                 id="newPassword"
                 autocomplete="new-password"
             /></label>
             <label
               >确认新密码<input
+                readonly
+                data-manual
                 type="password"
                 id="confirmPassword"
                 autocomplete="new-password"
@@ -1334,10 +1361,13 @@ SOFTWARE.
       </main>
     </div>
     <dialog id="editor">
-      <form id="edit">
+      <form autocomplete="off" id="edit">
         <h2 id="heading">共享策略</h2>
         <label
           >目录名<input
+            readonly
+            data-manual
+            autocomplete="off"
             id="name"
             required
             maxlength="48"
@@ -1352,6 +1382,7 @@ SOFTWARE.
         >
         <label id="cap"
           >缓存预算（GiB）<input
+            autocomplete="off"
             type="number"
             min="1"
             max="32"
@@ -1430,7 +1461,7 @@ SOFTWARE.
       </div>
       <div id="screen"></div>
       <dialog id="auth">
-        <form id="credentials">
+        <form autocomplete="off" id="credentials">
           <h2>
             <svg class="ico" aria-hidden="true"><use href="#i-monitor" /></svg>
             连接 <span class="machineName">Mac</span>
@@ -1438,11 +1469,15 @@ SOFTWARE.
           <p>使用有屏幕共享权限的 Mac 本机账号。</p>
           <label id="userLabel"
             >用户名<input
+              readonly
+              data-manual
               id="username"
               autocomplete="off"
               autocapitalize="none" /></label
           ><label
             >密码<input
+              readonly
+              data-manual
               type="password"
               id="password"
               autocomplete="off"
