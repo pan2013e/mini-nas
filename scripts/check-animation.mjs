@@ -16,7 +16,22 @@ const code =
 const mod = await import(
   "data:text/javascript;base64," + Buffer.from(code).toString("base64")
 );
-const inflator = mod.nativeStream();
+const arena = mod.simdArena();
+assert.ok(arena, "SIMD unavailable");
+for (const bad of [
+  [0, 1, 2],
+  [1, 10],
+  [17],
+  [129],
+  [128, 1, 2, 3, 1],
+  [130, 0, 0, 0, 0, 0, 0, 2],
+  [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 192],
+  [1, 0, 0, 0, 0],
+]) {
+  const bytes = arena.input(bad.length);
+  bytes.set(bad);
+  assert.throws(() => arena.draw(bytes, 1, 1, () => {}), /Invalid ZRLE/);
+}
 const def = zlib.createDeflate({ level: 1 });
 let out = [];
 const samples = [];
@@ -54,7 +69,9 @@ for (let n = 0; n < 15; n++) {
 }
 def.destroy();
 const expected = [];
-for (const useNative of [false, true]) {
+for (const mode of ["pako", "native", "simd"]) {
+  const useNative = mode !== "pako";
+  const inflator = mod.nativeStream(mode === "simd" ? arena : null);
   const d = mod.fastZRLE({ _inflator: new mod.Inflate() });
   let totalMs = 0;
   for (const [idx, { w, h, buf }] of samples.entries()) {
@@ -64,37 +81,38 @@ for (const useNative of [false, true]) {
       ? await inflator(buf, 128 * 1024 * 1024, w, h)
       : null;
     let digestMs = 0;
-    d.decodeRect(
-      0,
-      0,
-      w,
-      h,
-      {
-        inflated: bytes,
-        rQwait: () => false,
-        rQshift32: () => buf.length,
-        rQshiftBytes: () => buf,
-      },
-      {
-        blitImage(x, y, w, h, rgba) {
-          const t = performance.now();
-          hash.update(rgba);
-          digestMs += performance.now() - t;
+    if (mode === "simd") {
+      arena.draw(bytes, w, h, (x, y, w, h, rgba) => {
+        const t = performance.now();
+        hash.update(rgba);
+        digestMs += performance.now() - t;
+      });
+    } else
+      d.decodeRect(
+        0,
+        0,
+        w,
+        h,
+        {
+          inflated: bytes,
+          rQwait: () => false,
+          rQshift32: () => buf.length,
+          rQshiftBytes: () => buf,
         },
-      },
-      24,
-    );
+        {
+          blitImage(x, y, w, h, rgba) {
+            const t = performance.now();
+            hash.update(rgba);
+            digestMs += performance.now() - t;
+          },
+        },
+        24,
+      );
     totalMs += performance.now() - start - digestMs;
     const value = hash.digest("hex");
     if (useNative) assert.equal(value, expected[idx]);
     else expected.push(value);
   }
-  console.log(
-    useNative ? "native" : "pako",
-    totalMs.toFixed(1),
-    "ms",
-    samples.length,
-    "frames",
-  );
+  console.log(mode, totalMs.toFixed(1), "ms", samples.length, "frames");
 }
 console.log("all frame digests matched");

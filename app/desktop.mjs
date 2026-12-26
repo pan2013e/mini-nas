@@ -28,10 +28,23 @@ function workerZRLE(client, base) {
     length = null,
     started = false,
     closed = false;
+  let batch = [],
+    pixels = 0,
+    batches = false;
+  const sendBatch = () => {
+    if (!batch.length || closed) return;
+    const items = batch;
+    batch = [];
+    worker.postMessage(
+      items.length === 1 ? items[0] : items,
+      items.map((item) => item.buffer),
+    );
+  };
   const close = () => {
     if (closed) return;
     closed = true;
     worker.terminate();
+    batch = [];
     tasks.clear();
   };
   const fail = () => {
@@ -46,21 +59,36 @@ function workerZRLE(client, base) {
   worker.onmessage = ({ data }) => {
     if (data.ready) {
       initialized = true;
-      return;
-    }
-    const job = tasks.get(data.id);
-    if (!job) {
-      data.bitmap?.close();
+      batches = typeof data.simd === "boolean";
+      client.simd = data.simd;
       return;
     }
     if (data.error) {
       fail();
       return;
     }
-    tasks.delete(data.id);
-    job.frame = data.bitmap;
-    job.ready = true;
-    job.resolve();
+    const now = performance.now();
+    for (const item of Array.isArray(data) ? data : [data]) {
+      const job = tasks.get(item.id);
+      if (!job) {
+        item.bitmap?.close();
+        continue;
+      }
+      client.timings.peak = Math.max(client.timings.peak, tasks.size);
+      tasks.delete(item.id);
+      pixels -= job.pixels;
+      const m = client.timings;
+      m.rects++;
+      m.decode += item.decode || 0;
+      m.paint += item.paint || 0;
+      m.wait += Math.max(
+        0,
+        now - job.start - (item.decode || 0) - (item.paint || 0),
+      );
+      job.frame = item.bitmap;
+      job.ready = true;
+      job.resolve();
+    }
   };
   return {
     decodeRect(x, y, w, h, sock, display, depth) {
@@ -69,6 +97,23 @@ function workerZRLE(client, base) {
         return sync.decodeRect(x, y, w, h, sock, display, depth);
       }
       started = true;
+      // noVNC already waits between framebuffer updates. Bound the work
+      // within a *single* large update as well. Leave the next rectangle
+      // intact in the socket, including its length, until we resume.
+      if (
+        length === null &&
+        (tasks.size >= 8 || (tasks.size && pixels + w * h > 6 * 1024 * 1024))
+      ) {
+        sendBatch();
+        client._flushing = true;
+        client.timings.pauses++;
+        display.flush().then(() => {
+          if (closed || client._rfbConnectionState !== "connected") return;
+          client._flushing = false;
+          if (sock.rQlen()) client._handleMessage();
+        });
+        return false;
+      }
       if (length === null) {
         if (sock.rQwait("ZRLE size", 4)) return false;
         length = sock.rQshift32();
@@ -77,11 +122,19 @@ function workerZRLE(client, base) {
       const input = sock.rQshiftBytes(length, true);
       length = null;
       const id = ++serial,
-        job = { ready: false };
+        job = { ready: false, start: performance.now(), pixels: w * h };
       job.promise = new Promise((resolve) => (job.resolve = resolve));
       tasks.set(id, job);
       display.videoFrame(x, y, w, h, job);
-      worker.postMessage({ id, w, h, buffer: input.buffer }, [input.buffer]);
+      pixels += job.pixels;
+      client.timings.peak = Math.max(client.timings.peak, tasks.size);
+      const small = batches && w * h <= 65536;
+      if (!small) sendBatch();
+      batch.push({ id, w, h, buffer: input.buffer });
+      // Only combine packets already available in this turn. Never hold an
+      // isolated input echo until another network packet or animation tick.
+      if (!small || batch.length >= 4) sendBatch();
+      else if (batch.length === 1) queueMicrotask(sendBatch);
       client.usedWorker = true;
       return true;
     },
@@ -120,6 +173,19 @@ function rawRuns(fallback) {
   };
 }
 
+function timings() {
+  return {
+    rects: 0,
+    decode: 0,
+    paint: 0,
+    wait: 0,
+    peak: 0,
+    pauses: 0,
+    flips: 0,
+    submit: 0,
+  };
+}
+
 export class Desktop extends RFB {
   constructor(target, ws) {
     super(target, ws, { shared: true });
@@ -155,7 +221,16 @@ export class Desktop extends RFB {
     ws.addEventListener("message", (e) => {
       this.received += e.data.byteLength || 0;
     });
+    this.timings = timings();
     const d = this._display;
+    const flip = d.flip.bind(d);
+    d.flip = (queued) => {
+      if (!queued && d.pending()) return flip(queued);
+      const start = performance.now();
+      flip(queued);
+      this.timings.submit += performance.now() - start;
+      this.timings.flips++;
+    };
     if (this._decoders[0]) this._decoders[0] = rawRuns(this._decoders[0]);
     // Keep the noVNC render queue in order, without forming base64 strings.
     const native = d.imageRect.bind(d);
@@ -1216,6 +1291,38 @@ function controls(r, anchor) {
 
 export function monitor(r, output) {
   const detach = controls(r, output);
+  const panel = document.createElement("details");
+  panel.id = "deskMetrics";
+  const heading = document.createElement("summary");
+  heading.textContent = "性能诊断";
+  const metrics = document.createElement("dl");
+  const fields = {};
+  for (const [key, label] of Object.entries({
+    size: "桌面分辨率",
+    network: "HTTP 往返",
+    engine: "ZRLE 解码器",
+    decode: "解压与解码 / 块",
+    paint: "位图绘制 / 块",
+    wait: "排队与传递 / 块",
+    flip: "画面提交 / 次",
+    peak: "队列峰值 / 限流次数",
+  })) {
+    const term = document.createElement("dt"),
+      value = document.createElement("dd");
+    term.textContent = label;
+    fields[key] = value;
+    value.textContent = "—";
+    metrics.append(term, value);
+  }
+  const note = document.createElement("p");
+  note.textContent = "等待画面更新";
+  panel.append(heading, metrics, note);
+  output.after(panel);
+  panel.ontoggle = () => {
+    if (panel.open) panel.scrollIntoView({ block: "nearest" });
+  };
+  const avg = (sum, count) => (count ? (sum / count).toFixed(2) + " ms" : "—");
+  let sampleTime = "";
   let last = performance.now(),
     bytes = r.received,
     updates = r.updates,
@@ -1229,7 +1336,7 @@ export function monitor(r, output) {
         cache: "no-store",
         signal: AbortSignal.timeout(3000),
       });
-      if (res.ok) latency = Math.round(performance.now() - start);
+      latency = res.ok ? Math.round(performance.now() - start) : null;
     } catch {
       latency = null;
     }
@@ -1244,7 +1351,38 @@ export function monitor(r, output) {
     last = now;
     bytes = r.received;
     updates = r.updates;
+    const m = r.timings;
+    r.timings = timings();
     if (document.hidden) return;
+    fields.size.textContent = r._fbWidth + " × " + r._fbHeight;
+    fields.network.textContent =
+      latency === null ? "暂不可用" : latency + " ms";
+    fields.engine.textContent = r.usedWorker
+      ? r.simd
+        ? "WASM SIMD"
+        : "JS · 后台线程"
+      : r.encoding === "ZRLE"
+        ? "JS · 主线程"
+        : "—";
+    if (m.flips || m.rects) {
+      if (m.flips) fields.flip.textContent = avg(m.submit, m.flips);
+      if (m.rects) {
+        fields.decode.textContent = avg(m.decode, m.rects);
+        fields.paint.textContent = avg(m.paint, m.rects);
+        fields.wait.textContent = avg(m.wait, m.rects);
+        fields.peak.textContent = m.peak + " 块 / " + m.pauses + " 次";
+        sampleTime =
+          new Date().toLocaleTimeString("zh-CN", { hour12: false }) +
+          " · " +
+          m.rects +
+          " 块";
+      }
+      note.textContent =
+        (sampleTime
+          ? "上次 ZRLE 采样 " + sampleTime
+          : "分块计时仅适用于 ZRLE 后台解码") +
+        "。耗时取最近活跃时段均值，不含屏幕刷新。";
+    }
     if (r.mode === "auto") {
       const slow = latency > 65 || mbps > 25;
       const next = slow ? 6 : Math.max(0, r.slow - 1);
@@ -1256,7 +1394,11 @@ export function monitor(r, output) {
       latency === null ? "测量中" : latency + " ms",
       fps + " 更新/s",
       mbps.toFixed(1) + " Mb/s",
-      r.encoding === "ZRLE" && r.usedWorker ? "ZRLE · 并行" : r.encoding,
+      r.encoding === "ZRLE" && r.usedWorker
+        ? r.simd
+          ? "ZRLE · WASM"
+          : "ZRLE · 并行"
+        : r.encoding,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -1271,6 +1413,7 @@ export function monitor(r, output) {
     stopped = true;
     clearInterval(ping);
     clearInterval(sampling);
+    panel.remove();
     output.textContent = "";
   };
 }

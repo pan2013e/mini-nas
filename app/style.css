@@ -1943,3 +1943,36 @@ textarea {
     display: none;
   }
 }
+
+#deskMetrics {
+  margin-top: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #c7cdd6;
+}
+#deskMetrics summary {
+  cursor: pointer;
+  color: #e6ebf2;
+  padding-block: 4px;
+}
+#deskMetrics dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 8px;
+  margin: 8px 0;
+  line-height: 1.45;
+}
+#deskMetrics dt {
+  color: #c7cdd6;
+}
+#deskMetrics dd {
+  margin: 0;
+  text-align: right;
+  color: #fafbff;
+  overflow-wrap: anywhere;
+}
+#deskMetrics p {
+  margin: 8px 0 0;
+  color: #afbac8;
+  line-height: 1.55;
+}

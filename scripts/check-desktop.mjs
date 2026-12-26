@@ -74,6 +74,23 @@ for (const [f, w, h] of [
   frame.writeUInt32BE(body.length, 16);
   frames.push(Buffer.concat([frame, body]));
 }
+// Multiple adjacent rectangles in one update exercise batching, backpressure
+// and the continuous dictionary across both small and large payloads.
+const burst = [Buffer.from([0, 0, 0, 27])];
+for (let i = 0; i < 27; i++) {
+  z.write(Buffer.from([1, i, 255 - i, 115]));
+  await new Promise((resolve) => z.flush(zlib.constants.Z_SYNC_FLUSH, resolve));
+  const body = Buffer.concat(chunks);
+  chunks = [];
+  const rect = Buffer.alloc(16);
+  rect.writeUInt16BE(32 * i, 0);
+  rect.writeUInt16BE(60, 4);
+  rect.writeUInt16BE(49, 6);
+  rect.writeUInt32BE(16, 8);
+  rect.writeUInt32BE(body.length, 12);
+  burst.push(rect, body);
+}
+frames.push(Buffer.concat(burst));
 z.destroy();
 const browser = await chromium.launch({
   channel: "chrome",
@@ -83,7 +100,7 @@ const browser = await chromium.launch({
 const url = "https://desktop.test";
 const hashes = [];
 try {
-  for (const mode of ["compat", "auto"]) {
+  for (const mode of ["compat", "fallback", "auto"]) {
     const page = await browser.newPage({
       viewport: { width: 1500, height: 925 },
     });
@@ -101,7 +118,10 @@ try {
       Object.defineProperty(navigator, "userAgentData", {
         get: () => ({ platform: "Windows" }),
       });
-      localStorage.setItem("mini-desktop-quality", mode);
+      localStorage.setItem(
+        "mini-desktop-quality",
+        mode === "fallback" ? "auto" : mode,
+      );
     }, mode);
     const status = {
       ui: {
@@ -186,6 +206,15 @@ try {
       if (!fs.existsSync(file)) return r.fulfill({ status: 404 });
       return r.fulfill({
         body: fs.readFileSync(file),
+        headers:
+          path === "/zrle.mjs"
+            ? {
+                "Content-Security-Policy":
+                  mode === "fallback"
+                    ? "script-src 'self'"
+                    : "script-src 'self' 'wasm-unsafe-eval'",
+              }
+            : {},
         contentType: file.endsWith("js")
           ? "text/javascript"
           : file.endsWith("css")
@@ -331,7 +360,15 @@ try {
     });
     hashes.push(hash);
     console.log(mode, "updates", times.length);
-    assert.equal(times.length, 6);
+    assert.equal(times.length, frames.length);
+    if (mode !== "compat") {
+      const values = await page.locator("#deskMetrics dd").allTextContents();
+      assert.equal(values[2], mode === "auto" ? "WASM SIMD" : "JS · 后台线程");
+      for (const text of values.slice(3, 7))
+        assert.match(text, /^\d+\.\d+ ms$/);
+      assert.match(values[7], /^8 块 \/ [1-9]\d* 次$/);
+      console.log("decoder and queue", values);
+    }
     if (mode === "auto") {
       const canvas = page.locator("#screen canvas");
       await canvas.focus();
@@ -355,7 +392,7 @@ try {
         Array.from({ length: 24 }, () => [16, 0]).flat(),
       );
       console.log(await page.innerText("#streamStats"));
-      assert.match(await page.innerText("#streamStats"), /并行/);
+      assert.match(await page.innerText("#streamStats"), /WASM/);
       wheels = [];
       await page.click("#deskOptions");
       await page.getByLabel("滚轮速度").selectOption("128");
@@ -492,9 +529,17 @@ try {
             path: process.env.PREVIEW_DIR + "/remote-" + width + ".png",
           });
           await page.click("#deskOptions");
+          await page.locator("#deskMetrics summary").click();
+          await page.waitForTimeout(100);
+          assert.ok(
+            await page
+              .locator("#deskMenu")
+              .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+          );
           await page.screenshot({
             path: process.env.PREVIEW_DIR + "/menu-" + width + ".png",
           });
+          await page.locator("#deskMetrics summary").click();
           await page.click("#closeOptions");
         }
       }
@@ -503,6 +548,7 @@ try {
     await page.close();
   }
   assert.equal(hashes[0], hashes[1]);
+  assert.equal(hashes[0], hashes[2]);
   console.log("full canvas identical");
 } finally {
   await browser.close();
