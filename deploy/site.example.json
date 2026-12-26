@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "project": "mini-console",
+  "lanIP": "127.0.0.1",
+  "tailIP": "",
+  "hosts": ["127.0.0.1:10443"],
+  "cacheStats": "./stats",
+  "console": {
+    "name": "Home Server",
+    "desktop": true,
+    "cacheGiB": 32,
+    "cacheName": "SMB-Cache",
+    "timeZone": "UTC",
+    "shortcuts": [],
+    "icons": {},
+    "protectedProjects": [],
+    "allow": []
+  },
+  "network": {"mode": "off", "domain": "", "bind": "127.0.0.1"},
+  "backup": true,
+  "host": {
+    "clipboard": true,
+    "directInput": false,
+    "media": true,
+    "stableSigning": true,
+    "muteSpeaker": false,
+    "virtualMic": false,
+    "displayName": "",
+    "metrics": false,
+    "health": false,
+    "checkTailnet": false
+  },
+  "monitoring": {},
+  "checks": {
+    "containers": [],
+    "launchAgents": {},
+    "surge": {"enabled": false, "minimumFailures": 3, "fraction": 0.3333333333333333, "url": "https://www.gstatic.com/generate_204"}
+  }
+}

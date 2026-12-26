@@ -11,7 +11,11 @@ guard CGDisplayIsBuiltin(d) == 0, CGDisplayIsInMirrorSet(d) == 0,
   }),
   let uuid = CGDisplayCreateUUIDFromDisplayID(d)?.takeRetainedValue()
 else { exit(1) }
-if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == screen.localizedName {
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--name-only" {
+  guard let identity = try? String(contentsOfFile:"local/adaptive-display",encoding:.utf8),
+        identity.trimmingCharacters(in:.whitespacesAndNewlines) == CFUUIDCreateString(nil,uuid) as String else {exit(1)}
+  print(screen.localizedName)
+} else if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == screen.localizedName {
   let path = URL(fileURLWithPath: "local/adaptive-display")
   try (CFUUIDCreateString(nil, uuid) as String).write(to: path, atomically: true, encoding: .utf8)
   print("已绑定主屏幕", screen.localizedName)

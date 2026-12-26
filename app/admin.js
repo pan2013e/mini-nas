@@ -374,8 +374,118 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     ...(Intl.supportedValuesOf?.("timeZone") || []),
   ]))
     $("zones").append(new Option(zone, zone));
+  const levels = { info: "提示", warning: "警告", critical: "严重" };
+  const limitLabels = {
+    temperature: "CPU 温度 (°C)",
+    memory: "内存占用 (%)",
+    storage: "系统盘占用 (%)",
+  };
+  const sources = {
+    docker: "Docker 服务",
+    container: "容器异常",
+    host: "Mac 主机采样",
+    service: "服务探测",
+    health: "外部健康检查",
+    backup: "自动备份失败",
+    badLogin: "多次登录失败",
+  };
+  function selectValue(options, value) {
+    const field = el("select");
+    for (const [k, title] of Object.entries(options))
+      field.add(new Option(title, k));
+    field.value = value;
+    return field;
+  }
+  function addOverride(type = "healthIssues", name = "", severity = "warning") {
+    const line = el("div", "", "alarmLine");
+    const source = selectValue(
+      { healthIssues: "健康检查", containers: "容器" },
+      type,
+    );
+    const key = el("input");
+    key.setAttribute("list", "alarmSuggestions");
+    key.setAttribute("aria-label", "匹配名称");
+    key.placeholder = "检查项标识或容器名";
+    key.value = name;
+    const choice = selectValue(levels, severity);
+    line.append(
+      source,
+      key,
+      choice,
+      button("移除", () => {
+        line.remove();
+        mark();
+      }),
+    );
+    line.read = () => [source.value, key.value.trim(), choice.value];
+    $("alarmOverrides").append(line);
+  }
+  $("addException").onclick = () => {
+    addOverride();
+    mark();
+  };
+  function monitors(m) {
+    if (!m) return;
+    $("alarmLimits").replaceChildren();
+    for (const [name, title] of Object.entries(limitLabels)) {
+      const line = el("div", "", "alarmLimit");
+      line.append(el("b", title));
+      for (const [i, label] of ["警告", "严重"].entries()) {
+        const field = el("input");
+        field.type = "number";
+        field.min = "1";
+        field.max = name === "temperature" ? "125" : "100";
+        field.id = name + "Level" + i;
+        field.value = m[name][i];
+        const container = el("label", label);
+        container.append(field);
+        line.append(container);
+      }
+      $("alarmLimits").append(line);
+    }
+    $("alarmLevels").replaceChildren();
+    for (const [key, title] of Object.entries(sources)) {
+      const label = el("label", title);
+      const field = selectValue(levels, m[key]);
+      field.id = "alarm-" + key;
+      label.append(field);
+      $("alarmLevels").append(label);
+    }
+    $("alarmOverrides").replaceChildren();
+    for (const type of ["healthIssues", "containers"])
+      for (const [k, v] of Object.entries(m[type])) addOverride(type, k, v);
+    $("alarmSuggestions").replaceChildren(
+      ...[
+        ...(model.health?.issues || []),
+        ...model.containers.map((c) => c.name),
+      ].map((x) => new Option(x, x)),
+    );
+    for (const key of ["expectedHost", "expectedHealth"])
+      $(key).checked = m[key];
+  }
+  function readMonitors(m) {
+    if (!m) return;
+    for (const key of Object.keys(limitLabels))
+      m[key] = [0, 1].map((i) => Number($(key + "Level" + i).value));
+    for (const key of Object.keys(sources)) m[key] = $("alarm-" + key).value;
+    m.healthIssues = {};
+    m.containers = {};
+    for (const row of $("alarmOverrides").children) {
+      const [type, key, value] = row.read();
+      if (
+        !key ||
+        !/^([a-z0-9][a-z0-9_.-]{0,127})$/i.test(key) ||
+        Object.hasOwn(m[type], key)
+      )
+        throw Error("例外名称无效或重复。");
+      m[type][key] = value;
+    }
+    for (const key of ["expectedHost", "expectedHealth"])
+      m[key] = $(key).checked;
+  }
   function populate() {
     const { ui, cap, network } = model;
+    monitors(ui.monitoring);
     $("machineName").value = ui.name;
     document.title = ui.name + " · 管理中心";
     for (const k of [
@@ -416,9 +526,10 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     put(
       "healthDetail",
       model.health
-        ? model.health.status +
+        ? (model.health.label || model.health.status) +
             " · " +
-            (model.health.issues.join("、") || "检查正常")
+            ((model.health.details || model.health.issues).join("、") ||
+              "检查正常")
         : "未接入可选健康检查。",
     );
     dirty = false;
@@ -495,6 +606,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     $("apply").disabled = true;
     try {
       const ui = structuredClone(model.ui);
+      readMonitors(ui.monitoring);
       ui.name = $("machineName").value.trim();
       ui.desktop = $("desktopOn").checked;
       for (const k of ["timeZone", "cacheName"]) ui[k] = $(k).value.trim();

@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES LAN_IP TAIL_IP MAC_UID CONSOLE_HOSTS CACHE_STATS
 export MINI_VAULT_HOME="$PWD/bin/test-vault"
 name=mini-vault-check-$$
+export ACCOUNTS_IMAGE="$name-accounts:check"
 mkdir -p bin
+npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
 ./init.sh
 node scripts/vault.mjs init
 printf '\nCOMPOSE_PROJECT_NAME=%s\nCOMPOSE_FILE=compose.yaml:compose.override.yaml:compose.backup.yaml\n' "$name" >>.env
@@ -19,14 +21,27 @@ YAML
 [[ $(docker compose config --format json |node -pe 'JSON.parse(require("fs").readFileSync(0)).name') == "$name" ]]
 cleanup(){
  docker compose -p "$name" down --volumes --timeout 2
+ docker image rm "$ACCOUNTS_IMAGE" >/dev/null 2>&1 || true
  if [[ -f bin/restore.log ]];then
   v=$(awk '/^New Samba volume /{print $4}' bin/restore.log)
   if [[ "$v" =~ ^mini-restore-[a-f0-9-]{36}$ ]];then docker volume rm "$v";fi
  fi
 }
 trap cleanup EXIT
+# Bounded, entirely synthetic monitoring history, imported on first start.
+node --input-type=module <<'SEED'
+import fs from "node:fs"
+const now=Date.now()
+const rows=[]
+for(let i=43200;i>0;i-=i>1440?10:1) {
+  const cpu=31+15*Math.sin(i/350)+5*Math.cos(i/10)+((i%270)===0?35:0)
+  rows.push({at:now-i*60000,cpu,gpu:cpu/2,temp:42+cpu/2,gpuTemp:40+cpu/3,watts:3+cpu/3,ram:42+cpu/5,disk:57,rx:cpu/7,tx:cpu/27,reads:cpu/10,writes:cpu/17,running:6})
+}
+fs.writeFileSync("data/history.json",JSON.stringify(rows))
+SEED
 # This disposable project binds only to loopback. Exercise the real gate
 # first, then use a fixture-only config for the headless functional suite.
+docker compose build accounts
 docker compose up -d --no-build --wait --wait-timeout 50
 ep=$(docker compose port web 10443)
 CONSOLE_HOSTS="$ep" docker compose up -d --no-deps --no-build api
@@ -60,12 +75,14 @@ token=(await post("/login",{username:"root",password:fs.readFileSync("secrets/ac
 assert.ok(token)
 assert.equal((await post("/users/save",{login:"fixture",label:"Test",create:true,enabled:true,password:"fixture-only-7926"})).code,200)
 const settings=await post("/settings")
-assert.equal((await post("/settings/save",{...settings.ui,name:"Restore fixture"})).code,200)
+assert.equal((await post("/settings/save",{...settings.ui,name:"Restore fixture",monitoring:{...settings.ui.monitoring,expectedHost:true}})).code,200)
+fs.copyFileSync("data/settings.json","bin/saved-settings.json")
+assert.equal((await post("/operations",{hours:100000})).code,400)
 const snapshot=await post("/backup",{op:"create"})
 assert.equal(snapshot.code,200,snapshot.error)
 assert.equal((await post("/backup",{op:"verify",name:snapshot.checked})).code,200)
 console.log("Auth, create and verify passed")
-const {chromium}=await import("playwright-core")
+const {chromium}=await import("./scripts/node_modules/playwright-core/index.mjs")
 const b=await chromium.launch({channel:"chrome",args:["--no-proxy-server","--disable-background-networking"]})
 try{
  const context=await b.newContext({ignoreHTTPSErrors:true});const page=await context.newPage()
@@ -95,12 +112,41 @@ try{
  await page.waitForSelector(".opGraph")
  assert.equal(await page.locator(".opGraph").count(),12)
  if(process.env.PREVIEW_DIR)await page.screenshot({path:process.env.PREVIEW_DIR+"/operations.png",fullPage:true})
+ await page.selectOption("#opsHours","168")
+ await page.waitForFunction(()=>document.getElementById("opsSummary").textContent.includes("10 分钟"))
+ await page.selectOption("#opsHours","720")
+ await page.waitForFunction(()=>document.getElementById("opsSummary").textContent.includes("60 分钟"))
+ assert.ok(await page.locator(".opGraph canvas").count()>=10)
+ if(process.env.PREVIEW_DIR)await page.screenshot({path:process.env.PREVIEW_DIR+"/month.png",fullPage:true})
  await page.click('[data-view="audit"]')
  await page.waitForSelector(".opRow")
  assert.match(await page.locator("#opsPane").textContent(),/下载恢复密钥/)
  await page.click('[data-view="notifications"]')
  await page.waitForSelector(".opRow")
+ await page.selectOption("#opsLevel","info")
+ await page.waitForSelector(".opRow [data-level=info]")
+ await page.selectOption("#opsLevel","warning")
+ await page.waitForSelector(".opRow [data-level=warning]")
+ await page.selectOption("#opsLevel","")
+ if(process.env.PREVIEW_DIR)await page.screenshot({path:process.env.PREVIEW_DIR+"/notices.png"})
  await page.click("#markRead")
+ await page.click("#settingsTab")
+ await page.click("[data-section=monitoring]")
+ await page.waitForSelector("#temperatureLevel0")
+ await page.fill("#temperatureLevel0","80")
+ await page.selectOption("#alarm-host","critical")
+ await page.click("#addException")
+ await page.fill("#alarmOverrides input","demo_check")
+ await page.locator("#alarmOverrides select").last().selectOption("info")
+ await page.click("#apply")
+ await page.waitForFunction(()=>document.getElementById("prefResult").textContent.includes("已保存"))
+ await page.reload()
+ await page.waitForSelector("#temperatureLevel0")
+ assert.equal(await page.inputValue("#temperatureLevel0"),"80")
+ assert.equal(await page.inputValue("#alarm-host"),"critical")
+ assert.equal(await page.inputValue("#alarmOverrides input"),"demo_check")
+ if(process.env.PREVIEW_DIR)await page.screenshot({path:process.env.PREVIEW_DIR+"/alerts.png",fullPage:true})
+ console.log("Week / month, severity filters and saved thresholds passed")
  await page.click("#dockerTab")
  await page.locator("#list .tile").first().click()
  await page.waitForSelector("#info .inspect dl")
@@ -111,9 +157,10 @@ try{
 JS
 file=$(find "$MINI_VAULT_HOME/Archives" -type f -name '*.nasbak' |head -1)
 node scripts/vault.mjs restore "$file" bin/restore --new-volume |tee bin/restore.log
-for f in .env compose.override.yaml local/console.json data/root.json data/settings.json secrets/lan.key;do cmp "$f" "bin/restore/$f";done
+for f in .env compose.override.yaml local/console.json data/root.json secrets/lan.key;do cmp "$f" "bin/restore/$f";done
+cmp bin/saved-settings.json bin/restore/data/settings.json
 ! node scripts/vault.mjs restore "$file" bin/restore || exit 1
 vol=$(awk '/^New Samba volume /{print $4}' bin/restore.log)
 [[ "$vol" =~ ^mini-restore-[a-f0-9-]{36}$ ]]
-docker run --rm --network none --entrypoint /usr/bin/pdbedit -v "$vol:/var/lib/samba" mini-console-accounts:local -L | grep -q '^fixture:'
+docker run --rm --network none --entrypoint /usr/bin/pdbedit -v "$vol:/var/lib/samba" "$ACCOUNTS_IMAGE" -L | grep -q '^fixture:'
 echo 'Restored encrypted deployment and SMB account verified in a new volume'

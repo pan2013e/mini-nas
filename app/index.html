@@ -1037,7 +1037,8 @@ SOFTWARE.
         </div>
         <div id="opsPage" hidden>
           <section class="row"><h1>系统运维</h1><div class="opActions">
-          <select id="opsHours" aria-label="时间范围"><option value="1">最近 1 小时</option><option value="6">最近 6 小时</option><option value="24">最近 24 小时</option></select>
+          <select id="opsHours" aria-label="时间范围"><option value="1">最近 1 小时</option><option value="6">最近 6 小时</option><option value="24">最近 24 小时</option><option value="168">最近 7 天</option><option value="720">最近 30 天</option></select>
+          <select id="opsLevel" aria-label="告警级别" hidden><option value="">全部级别</option><option value="critical">严重</option><option value="warning">警告</option><option value="info">提示</option></select>
           <input type="search" id="opsQuery" placeholder="筛选记录" hidden>
           <button id="markRead" hidden>全部已读</button></div></section>
           <div id="opsTabs"><button data-view="monitor">资源历史</button><button data-view="notifications">通知中心</button><button data-view="audit">操作审计</button></div>
@@ -1164,6 +1165,7 @@ SOFTWARE.
               ><button data-section="links">服务检查</button
               ><button data-section="appearance">Docker 与权限</button
               ><button data-section="net">网络与部署</button>
+              <button data-section="monitoring">监控与告警</button>
               <button data-section="backup">备份与恢复</button>
             </aside>
             <article id="prefForm">
@@ -1270,6 +1272,20 @@ SOFTWARE.
                   选择容器来设置显示名、图标和颜色。可将已授权的容器改为只读。部署层保护的服务始终锁定。
                 </p>
                 <div id="dockerPrefs"></div>
+              </section>
+              <section id="monitoring" hidden>
+                <h2>监控与告警</h2>
+                <p>提示记录普通变化，警告用于局部异常，严重用于需要优先处理的故障。恢复后保留原级别和事件记录。</p>
+                <div id="alarmLimits"></div>
+                <div class="line"><h3>检查项级别</h3><div class="fields" id="alarmLevels"></div></div>
+                <div class="line"><h3>单项例外</h3><p>可为当前容器、外部健康检查分别指定级别，未指定时沿用上方规则。</p>
+                <div id="alarmOverrides"></div>
+                <button id="addException" type="button">＋ 添加例外</button>
+                <datalist id="alarmSuggestions"></datalist></div>
+                <div class="line"><h3>采集器</h3>
+                <label class="alarmCheck"><input id="expectedHost" type="checkbox">缺少 Mac 主机采样时告警</label>
+                <label class="alarmCheck"><input id="expectedHealth" type="checkbox">缺少外部健康快照时告警</label>
+                </div>
               </section>
               <section id="backup" hidden>
                 <div class="row"><h2>备份与恢复</h2><button id="exportKey">下载恢复密钥</button><button class="primary" id="makeBackup" disabled>立即备份</button></div>

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 bundle=$(./build.sh | tee /dev/stderr | tail -1)
 trap 'rm -rf "$(dirname "$bundle")"' EXIT
 target=/Library/Audio/Plug-Ins/HAL/MiniMic.driver
-test ! -e "$target" || { echo "MiniMic already installed, remove it first to upgrade."; exit 1; }
+[[ ${1:-} == --test || ! -e "$target" ]] || { echo "MiniMic already installed, remove it first to upgrade."; exit 1; }
 # Only these files from the signed bundle may be published. Test exactly the
 # same copy, digest and signature checks before displaying the admin prompt.
 for entry in Contents/MacOS/MiniMic Contents/Info.plist Contents/_CodeSignature/CodeResources; do

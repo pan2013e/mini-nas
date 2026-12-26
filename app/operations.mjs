@@ -1,11 +1,96 @@
-// A bounded local history. Only explicit event codes and non-secret metadata
-// are retained. Never persist request bodies, raw logs or desktop activity.
+// Explicit event codes only. Do not persist request bodies, credentials,
+// clipboard data, raw logs or desktop content.
 import fs from "node:fs";
 import { persist } from "./state.mjs";
+import { History } from "./history.mjs";
 
+export const severity = ["info", "warning", "critical"];
+const rank = (level) => severity.indexOf(level);
+export const severityLabel = {
+  info: "提示",
+  warning: "警告",
+  critical: "严重",
+};
+const defaultRules = {
+  temperature: [90, 95],
+  memory: [90, 95],
+  storage: [90, 95],
+  docker: "critical",
+  container: "warning",
+  service: "warning",
+  host: "warning",
+  health: "warning",
+  backup: "critical",
+  badLogin: "warning",
+  healthIssues: {},
+  containers: {},
+  expectedHost: false,
+  expectedHealth: false,
+};
+export function rules(input = {}) {
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.keys(input).some((key) => !Object.hasOwn(defaultRules, key))
+  )
+    throw Error("未知的监控设置。");
+  const r = {};
+  for (const [key, def] of Object.entries(defaultRules)) {
+    const value = input[key] ?? def;
+    if (Array.isArray(def)) {
+      const max = key === "temperature" ? 125 : 100;
+      if (
+        !Array.isArray(value) ||
+        value.length !== 2 ||
+        !value.every((n) => Number.isInteger(n) && n >= 1 && n <= max) ||
+        value[0] >= value[1]
+      )
+        throw Error("告警阈值需为正整数，警告值应低于严重值。");
+    } else if (typeof def === "object") {
+      if (
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        Object.keys(value).length > 128 ||
+        Object.entries(value).some(
+          ([name, level]) =>
+            !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name) ||
+            !severity.includes(level),
+        )
+      )
+        throw Error("检查项或容器的告警级别无效。");
+    } else if (
+      typeof def === "boolean"
+        ? typeof value !== "boolean"
+        : !severity.includes(value)
+    )
+      throw Error("无效的监控规则。");
+    r[key] = value;
+  }
+  return r;
+}
+export function healthItems(h, config) {
+  if (!h || h.status === "missing")
+    return config.expectedHealth
+      ? [{ key: "missing", level: config.health }]
+      : [];
+  if (h.status === "stale") return [{ key: "stale", level: config.health }];
+  const list = [...new Set(h.issues ?? [])];
+  if (!list.length && h.status !== "ok") list.push("unknown");
+  return list
+    .map((key) => ({
+      key,
+      level: Object.hasOwn(config.healthIssues, key)
+        ? config.healthIssues[key]
+        : config.health,
+    }))
+    .sort((a, b) => rank(b.level) - rank(a.level));
+}
 export class Operations {
-  constructor(dir = "/data") {
+  constructor(dir = "/data", config = {}) {
     this.dir = dir;
+    this.config = rules(config);
     const load = (file, fallback) => {
       try {
         return JSON.parse(fs.readFileSync(dir + "/" + file + ".json", "utf8"));
@@ -13,17 +98,38 @@ export class Operations {
         return fallback;
       }
     };
-    this.history = load("history", []);
-    this.events = load("audit", []);
-    this.notices = load("notifications", []);
-    this.lastHost = null;
-    this.active = new Map();
-    for (const item of [...this.notices].reverse()) {
-      if (item.state === "alert") this.active.set(item.key, item.title);
-      else if (item.state === "resolved") this.active.delete(item.key);
+    try {
+      this.series = new History(dir);
+    } catch {
+      console.error("Cannot open metrics history. Existing data retained.");
+      this.series = null;
     }
+    this.events = load("audit", []);
+    this.notices = load("notifications", []).map((v) => ({
+      ...v,
+      level: v.level || (v.state === "alert" ? "warning" : "info"),
+    }));
+    this.lastHost = null;
+    const saved = load("incidents", null);
+    this.active = new Map(saved || []);
+    if (!saved)
+      for (const item of [...this.notices].reverse()) {
+        if (item.state === "alert")
+          this.active.set(item.key, {
+            key: item.key,
+            title: item.title,
+            level: item.level,
+            since: item.at,
+          });
+        if (item.state === "resolved") this.active.delete(item.key);
+      }
+    this.rev = 0;
+  }
+  get history() {
+    return this.series?.query().points ?? [];
   }
   save(name, value) {
+    this.rev++;
     try {
       persist(this.dir + "/" + name + ".json", value);
     } catch {
@@ -58,38 +164,105 @@ export class Operations {
           password: "管理密码已更改",
         }[action],
         "security",
+        "info",
       );
   }
-  add(key, title, state) {
-    this.notices.unshift({ at: Date.now(), key, title, state, read: false });
+  add(key, title, state, level) {
+    this.notices.unshift({
+      at: Date.now(),
+      key,
+      title,
+      state,
+      level,
+      read: false,
+    });
     this.notices.length = Math.min(200, this.notices.length);
-    this.save("notifications", this.notices);
+    if (!this.batch) this.flush();
   }
-  alert(key, title, on) {
-    if (on === this.active.has(key)) return;
+  flush() {
+    this.save("notifications", this.notices);
+    this.save("incidents", [...this.active]);
+  }
+  alert(key, title, on, level = this.config[key] || "warning") {
+    const old = this.active.get(key);
     if (on) {
-      this.active.set(key, title);
-      this.add(key, title, "alert");
-    } else {
-      const old = this.active.get(key);
+      if (old?.level === level && old.title === title) return;
+      this.active.set(key, {
+        key,
+        title,
+        level,
+        since: old?.since ?? Date.now(),
+      });
+      this.add(
+        key,
+        title,
+        !old
+          ? "alert"
+          : rank(level) > rank(old.level)
+            ? "escalated"
+            : rank(level) < rank(old.level)
+              ? "reduced"
+              : "updated",
+        level,
+      );
+    } else if (old) {
       this.active.delete(key);
-      this.add(key, old, "resolved");
+      this.add(key, old.title, "resolved", old.level);
     }
   }
   summary() {
+    const counts = { info: 0, warning: 0, critical: 0 };
+    for (const item of this.active.values()) counts[item.level]++;
     return {
       unread: this.notices.filter((n) => !n.read).length,
       active: this.active.size,
+      counts,
     };
   }
   read() {
     this.notices.forEach((n) => (n.read = true));
     this.save("notifications", this.notices);
   }
+  overview(view, hours) {
+    const meta = { summary: this.summary(), revision: this.rev };
+    if (view === "notifications")
+      return {
+        ...meta,
+        notices: this.notices,
+        active: [...this.active.values()].sort(
+          (a, b) => rank(b.level) - rank(a.level) || b.since - a.since,
+        ),
+      };
+    if (view === "audit") return { ...meta, events: this.events };
+    if (!this.series) throw Error("历史数据库不可用");
+    const { step, points } = this.series.query(hours);
+    return { ...meta, history: points, step };
+  }
   collect(v) {
-    const h = v.host;
-    const at = Date.now();
-    const m = { at };
+    this.batch = true;
+    const first = this.notices[0];
+    try {
+      this.collectSample(v);
+    } finally {
+      this.batch = false;
+      if (first !== this.notices[0]) this.flush();
+    }
+  }
+  collectSample(v) {
+    const h = v.host,
+      cfg = this.config;
+    const at = Date.now(),
+      m = { at };
+    const limit = (id, title, value, [warn, critical], unit) => {
+      if (!Number.isFinite(value)) return;
+      const high = value >= critical;
+      this.alert(
+        id,
+        title + "达到 " + (high ? critical : warn) + unit,
+        value >= warn,
+        high ? "critical" : "warning",
+      );
+    };
     if (h) {
       Object.assign(m, {
         cpu: h.cpu == null ? null : h.cpu * 100,
@@ -107,46 +280,87 @@ export class Operations {
         if (dt > 0 && dt < 180 && h[k] >= old[k] && old[k] != null)
           m[k] = (h[k] - old[k]) / dt / 1048576;
       this.lastHost = h;
-      this.alert("temp", "Mac CPU 温度达到 90°C", m.temp >= 90);
-      this.alert("ram", "Mac 内存使用率达到 95%", m.ram >= 95);
+      limit("temp", "Mac CPU 温度", m.temp, cfg.temperature, "°C");
+      limit("ram", "Mac 内存使用率", m.ram, cfg.memory, "%");
     }
-    this.alert("host", "Mac 采样未更新", !h);
+    this.alert("host", "Mac 采样未更新", !h && cfg.expectedHost);
     this.alert("docker", "Docker 服务无响应", !v.containers);
-    m.disk = v.disks[0] ? 100 * (1 - v.disks[0].free / v.disks[0].total) : null;
-    if (m.disk != null)
-      this.alert("disk", "内部 SSD 空间使用达到 90%", m.disk >= 90);
-    if (v.health)
-      this.alert("health", "主机健康检查异常或过期", v.health.status !== "ok");
+    const disk =
+      v.disks.find((d) => d.kind === "system") ?? v.disks.find((d) => !d.kind);
+    m.disk = disk?.total ? 100 * (1 - disk.free / disk.total) : null;
+    limit("disk", "内置 SSD 空间使用", m.disk, cfg.storage, "%");
+    // Retire the former catch-all without inventing a recovery event.
+    if (this.active.delete("health")) this.save("incidents", [...this.active]);
+    const keep = new Set();
+    function mark(name) {
+      keep.add(name);
+      return name;
+    }
+    for (const { key, level } of healthItems(v.health, cfg)) {
+      const text =
+        key === "stale"
+          ? "主机健康检查已过期"
+          : key === "missing"
+            ? "主机健康检查未接入"
+            : "健康检查 · " + key;
+      this.alert(mark("health/" + key), text, true, level);
+    }
     if (v.containers) {
       m.running = v.containers.filter((c) => c.state === "running").length;
-      const keys = new Set();
       for (const c of v.containers) {
-        const key = "container/" + c.name;
-        keys.add(key);
+        const key = mark("container/" + c.name);
         this.alert(
           key,
           c.name + " · 容器已停止或异常",
           !["running", "created"].includes(c.state) ||
             c.status.includes("unhealthy"),
+          Object.hasOwn(cfg.containers, c.name)
+            ? cfg.containers[c.name]
+            : cfg.container,
         );
       }
-      for (const key of this.active.keys())
-        if (key.startsWith("container/") && !keys.has(key))
-          this.alert(key, "", false);
     }
     for (const link of v.shortcuts)
       this.alert(
-        "service/" + link.port,
+        mark("service/" + link.port),
         link.name + " · 服务检查失败",
         !link.up,
+        cfg.service,
       );
+    for (const key of this.active.keys()) {
+      if (keep.has(key)) continue;
+      if (
+        (key.startsWith("container/") && v.containers) ||
+        key.startsWith("service/") ||
+        (key.startsWith("health/") &&
+          ((!v.health && !cfg.expectedHealth) ||
+            v.health?.status === "ok" ||
+            v.health?.status === "degraded" ||
+            (key === "health/missing" && v.health)))
+      )
+        this.alert(key, "", false);
+    }
+    if (
+      this.active.has("badLogin") &&
+      !this.events.some(
+        (e) => e.action === "login" && !e.ok && at - e.at < 300000,
+      )
+    )
+      this.alert("badLogin", "", false);
     for (const k of Object.keys(m))
       if (k !== "at" && Number.isFinite(m[k]))
         m[k] = Math.round(m[k] * 100) / 100;
-    this.history.push(m);
-    this.history = this.history
-      .filter((x) => at - x.at <= 86400000)
-      .slice(-1440);
-    this.save("history", this.history);
+    try {
+      this.series.add(m);
+      this.alert("metricsStore", "历史数据库不可用", false);
+      this.rev++;
+    } catch {
+      this.alert(
+        "metricsStore",
+        "历史数据库不可用，采样未写入",
+        true,
+        "critical",
+      );
+    }
   }
 }

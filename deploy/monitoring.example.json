@@ -1,0 +1,21 @@
+{
+  "temperature": [90, 95],
+  "memory": [90, 95],
+  "storage": [90, 95],
+  "docker": "critical",
+  "container": "warning",
+  "service": "warning",
+  "health": "warning",
+  "host": "warning",
+  "backup": "critical",
+  "badLogin": "warning",
+  "expectedHost": true,
+  "expectedHealth": true,
+  "healthIssues": {
+    "docker": "critical",
+    "tailscale": "warning",
+    "internet_probes": "warning",
+    "mihomo_sync": "warning"
+  },
+  "containers": {}
+}

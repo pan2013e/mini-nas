@@ -49,7 +49,7 @@ plutil -lint bin/dev.local.mini-nas-health.plist
 if [[ ${CHECK_MEDIA:-0} == 1 ]];then
   touch local/mute-built-in-speaker
   mkdir -m 700 clip-ipc/media-in clip-ipc/files clip-ipc/files/{received,outgoing}
-  npm install --prefix . --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+  npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
   bundle=$(host/install-media.sh --build-only | tail -1)
   node scripts/check-media.mjs "$bundle/Contents/MacOS/Mini NAS Media"
   node scripts/check-audio.mjs "$bundle/Contents/MacOS/Mini NAS Media"
@@ -57,7 +57,12 @@ if [[ ${CHECK_MEDIA:-0} == 1 ]];then
 fi
 # Require an isolated project even if a caller exported Compose variables.
 test "$(docker compose config --format json | node -pe 'JSON.parse(require("fs").readFileSync(0)).name')" = "$name"
-cleanup(){ docker compose -p "$name" down --volumes --timeout 2; }
+cleanup(){
+  docker compose -p "$name" down --volumes --timeout 2
+  if [[ ${PREBUILT:-0} != 1 ]];then
+    docker image rm "$name-accounts:check" "$name-edge:check" >/dev/null 2>&1 || true
+  fi
+}
 trap cleanup EXIT
 if [[ ${PREBUILT:-0} != 1 ]];then docker compose build accounts caddy;fi
 docker compose run --rm --no-deps -v "$PWD/deploy/Caddyfile:/tmp/validate.Caddyfile:ro" -e CF_API_TOKEN=$(printf %040d 0) --entrypoint caddy caddy validate --config /tmp/validate.Caddyfile --adapter caddyfile

@@ -8,6 +8,10 @@
 
 **[新 Mac 部署与复现指南](docs/reproduce.md)** 包含可选的七服务网络项目、主机监控、输入助手、图片粘贴、WebRTC、权限和干净环境验证。
 
+## 配置化安装
+
+从 [站点模板](deploy/site.example.json) 开始，按 [复现指南](docs/reproduce.md#站点配置与验收) 构建。已有部署可以导出私有站点清单。运行 `./scripts/check-repro.sh` 用三个临时导出目录验证当前提交的配置生成、独立网络、监控、告警和恢复。不会覆盖当前安装。测试需要本机 Docker、Chrome 和文档列出的工具。
+
 ## 本机启动
 
 准备 Docker Compose、Node.js 24、npm 和 OpenSSL 3。项目针对 macOS + OrbStack，容器通过 `host.docker.internal` 访问宿主机。无需配置域名、Tailscale、外置盘或相册服务。
@@ -38,7 +42,7 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 
 ## 页面与登录
 
-支持直接打开 `/operations`、`/notifications`、`/audit`、`/dashboard`、`/docker`、`/storage`、`/users`、`/desktop`。设置子页为 `/settings/general`、`/settings/storage`、`/settings/services`、`/settings/docker` 、`/settings/network` 和 `/settings/backup`。刷新时会恢复当前页、Docker 筛选、项目展开状态和滚动位置。表单草稿和凭据不会随页面恢复。刷新远程桌面仍需重新通过 Mac 屏幕共享认证。Nginx 仅对这些页面的 GET/HEAD 请求返回应用入口。
+支持直接打开 `/settings/monitoring`、`/operations`、`/notifications`、`/audit`、`/dashboard`、`/docker`、`/storage`、`/users`、`/desktop`。设置子页为 `/settings/general`、`/settings/storage`、`/settings/services`、`/settings/docker` 、`/settings/network` 和 `/settings/backup`。刷新时会恢复当前页、Docker 筛选、项目展开状态和滚动位置。表单草稿和凭据不会随页面恢复。刷新远程桌面仍需重新通过 Mac 屏幕共享认证。Nginx 仅对这些页面的 GET/HEAD 请求返回应用入口。
 
 管理、SMB 和远程认证表单要求先与输入框交互再允许编辑。没有修改浏览器全局的密码管理器设置。共享设备使用完毕后请明确退出账户。
 
@@ -251,8 +255,8 @@ Nginx 对声明为无头浏览器的 User-Agent 和含 Headless 的 Sec-CH-UA �
 
 ### 运维、监控与 Docker
 
-- 资源历史每分钟采样，保留 24 小时，可查看 1、6、24 小时。网络速率根据 en 接口累计字节差计算，磁盘速率来自 IOBlockStorageDriver 计数，不等于单个容器的用量。首个速率值需要至少两次采样。
-- 通知中心在站内保留最近 200 条通知，包含容器异常、服务不可达、采样中断、CPU 温度达到 90°C、内存使用率达到 95%、内置盘使用率达到 90%、多次登录失败、自动备份错误及恢复事件。阈值用于运维提示。没有外部消息或邮件推送。
+- 资源历史每分钟采样。1、6、24 小时查看分钟数据，7 天按 10 分钟、30 天按 1 小时聚合。长周期保留均值与峰值，缺测不填零。网络速率根据 en 接口累计字节差计算，磁盘速率来自 IOBlockStorageDriver 计数，不等于单个容器的用量。首个速率值需要至少两次采样。
+- 通知中心保留最近 200 条记录，按提示、警告、严重分级。当前事件按检查项去重，级别升降和恢复会单独记录。默认将 Docker 中断及自动备份失败列为严重，将单个容器、服务、采样或外部检查异常列为警告。管理员安全事件保留为提示。设置 → 监控与告警可调整 CPU 温度、内存、磁盘两档阈值及各类检查的级别，并按容器名或健康检查标识添加例外。仅站内通知。
 - 操作审计保留最近 500 条本机记录，记录登录结果、设置、账号、容器、下载与桌面授权等重要操作。不会记录口令、剪贴板、按键、音频或原始日志。审计保存在管理中心数据目录，有主机写入权限的用户仍可修改，未作为防篡改存证。
 - Docker 页面可按状态筛选，在详情查看 CPU、内存、累计网络流量、端口、重启策略、挂载目标及本机镜像标签是否改变。未访问外部镜像仓库。仅允许明确可管理的容器在再次验证 root 密码后查看最近 100 行日志，限制响应大小并过滤常见敏感行，仍须将剩余日志视作私密信息。
 

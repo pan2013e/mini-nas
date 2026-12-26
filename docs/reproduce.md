@@ -7,7 +7,7 @@
 | 组件 | 验证环境或锁定位置 |
 |---|---|
 | 主机 | Apple Silicon，macOS 27，OrbStack，Compose 5.5。测试脚本用到了 Compose 的 `!override` |
-| 初始化 | Node.js 24、npm、OpenSSL 3、Python 3.9+、Xcode Command Line Tools，使用普通登录用户 |
+| 初始化 | Node.js 24（含 node:sqlite）、npm、OpenSSL 3、Python 3.9+、Xcode Command Line Tools，使用普通登录用户 |
 | 容器 | Node、Nginx、CoreDNS 和 Caddy 基础镜像按摘要固定。Samba 来自 Alpine 仓库，验证版本为 4.23.15-r0 |
 | 浏览器 | Windows Chrome / Edge 为主要使用场景。自动化用 Mac Chrome 与 playwright-core 1.66.1 |
 | 输入、图片、视频 | Swift 5 语言模式、macOS 27 SDK、Go 1.26.12、Pion WebRTC v4.2.30。依赖见 host/rtc/go.mod 和 go.sum |
@@ -15,6 +15,31 @@
 | 可选域名 | Caddy 2.11.9、Cloudflare DNS 插件 0.2.4、CoreDNS 1.12.4 |
 
 先启动 OrbStack，确认 `docker context show` 指向目标 Mac 上的引擎。需要 Tailnet 时先安装 Tailscale 并加入网络。首次构建要下载 npm、Go、Alpine 和镜像依赖。仓库能重建功能，系统权限、网络环境和包仓库会影响结果。不要把现有 NAS 的私有配置或数据复制进 Git。
+
+## 站点配置与验收
+
+全新检出后运行以下命令。请将站点配置保存在仓库外的私人目录，或仅使用被忽略的 local 目录。不要将真实地址、口令、密钥、个人图标映射或主机策略提交到公共仓库。
+
+```sh
+cp deploy/site.example.json ../my-site.json
+# 编辑 ../my-site.json
+./scripts/site.py validate ../my-site.json
+./scripts/site.py prepare ../my-site.json
+./scripts/site.py provision
+# 需要安装当前登录用户的主机助手时，再执行下面这行
+./scripts/site.py install-host
+docker compose up -d --build
+```
+
+- **prepare** 仅允许在空白部署目录生成 .env、local/site.json、local/console.json、local/monitoring.json 及选中的组件目录。自动使用本机 UID，不覆盖已有配置。模板默认回环访问，媒体需要独立启用主机助手。只要 Web 管理功能时也可用下文的基础安装。
+- **provision** 初始化凭据、依赖、证书及可选备份密钥。检查本地缓存盘挂载，再启动 Docker。配置中只写挂载点，不自动分区或格式化磁盘。
+- **install-host** 会安装选中的登录项。在同一台 Mac 上仅对正式安装执行，避免替换其他目录的同名助手。需要稳定签名时会初始化专用身份。若没有 Go，可先用 `./scripts/get-go.sh` 下载至 bin，按固定哈希校验。仅支持该下载脚本声明的架构，也可由 PATH 提供兼容版本。麦克风驱动需先单独安装并在 Mac 确认。虚拟屏幕由用户先建立，填写 displayName 后按当前主屏名称绑定，新机不会复用旧屏幕标识。macOS 权限、钥匙串、登录项、磁盘挂载及第三方软件需要在目标机准备。
+- **capture** 在已部署的项目执行 `./scripts/site.py capture local/export.json`。拒绝覆盖文件。导出受支持的静态部署参数、控制台基础配置、告警策略和已检测到的组件选项，不导出账号、口令、浏览器信任和私钥。导出后复核设备地址、允许列表、采集任务和外部依赖。已有网页设置与用户数据仍用加密备份恢复。
+- **网络** 支持 off、managed、external。managed 使用仓库的 Caddy、CoreDNS 和健康摘要模板，需准备 DNS 令牌与私有域名。external 复用现有独立网络栈，执行 provision 前需单独恢复私有 compose.override.yaml、它引用的外部目录、令牌与卷。清单不能自动重建这些仓库外的组件。原有用户创建的其他配置文件和自定义 Compose 项目需另备份。
+- **可选探测** 使用内置健康采集器时，可在 local/site.json 的 checks 中声明额外容器名、LaunchAgent 的检查名与标签映射，及可选 Surge 节点探测。后者要求 Surge CLI，默认关闭。默认按实际选中节点去重，排除直连和拒绝策略，至少 3 个且至少三分之一异常才发出 internet_probes。url 应指向支持 HEAD 并返回 204 的 HTTPS 地址。外部采集器的探测算法由其自身控制，管理中心只消费快照，不改代理路由。
+- **运维** 完整模板见 deploy/monitoring.example.json。local/monitoring.json 提供站点初值，保存网页设置后以 data/settings.json 为准。healthIssues 和 containers 按名称映射到 info、warning 或 critical。默认阈值为 CPU 温度 90/95°C、内存使用率 90/95%、系统盘使用率 90/95%。当前事件与通知、审计分开保存。基础安装无需外部采集器时可关闭缺测告警。
+- **时间序列** 使用 Node 内置 SQLite，数据库为 data/metrics.sqlite。首次自动导入 data/history.json 并保留原文件。分钟、10 分钟和小时聚合分别最多 1440、1008 和 720 行。离线时段留空，升级前未采集的数据不会补造。运维历史、通知与审计不包含在配置备份中，若需迁移请先停止 API，再单独备份 data 目录，注意保护其中的敏感数据。
+- **验收** 运行 `scripts/check-repro.sh`，默认只验证 HEAD，不使用未提交改动。需要 macOS、Docker、Node 24、npm、Chrome、OpenSSL 3 和 Xcode 命令行工具。测试依赖通过 scripts/package-lock.json 安装，临时项目使用随机回环端口、独立密钥、测试账号和新卷。运行 `CHECK_MEDIA=1 scripts/check-repro.sh` 还会构建真实媒体组件并用合成画面跑测试。应先停用高负载 WebRTC 会话以免编码器争用。脚本不会授予系统权限。
 
 ## 全新桌面版
 
@@ -62,7 +87,7 @@ python3 host/install-stats.py --metrics --health --dry-run
 python3 host/install-stats.py --metrics --health
 ```
 
-可分别启用两个采集任务。每 30 秒生成本机硬件样本 stats/host.json 和 Compose 健康摘要 stats/public/health.json。只在已配置 Tailscale 时添加 `--tailscale` 检测在线状态。健康摘要包含异常服务名，默认只在本机回环的 18491 端口提供。私有的 Surge 代理组、其他项目与业务服务的监控不在通用采集范围内。
+可分别启用两个采集任务。每 30 秒生成本机硬件样本 stats/host.json 和 Compose 健康摘要 stats/public/health.json。只在已配置 Tailscale 时添加 `--tailscale` 检测在线状态。健康摘要包含异常服务名，默认只在本机回环的 18491 端口提供。旧部署私有的 Surge 代理组、其他项目与业务服务的监控不在通用采集范围内。
 
 七服务部署使用独立的 compose.network.yaml。它只代理管理中心，现有其他域名需要自行加入 Caddyfile 和 DNS 配置。全新部署按以下步骤启用。
 
@@ -136,7 +161,7 @@ git archive HEAD | tar -x -C "$testdir"
 
 在相同版本的新仓库中核对恢复的配置、路径、Mac UID、证书和端口。将恢复目录中的 .env、compose.override.yaml、data、local、secrets 放入新部署，在独立的 Compose 覆盖文件中将 volumes.samba.name 设置成恢复器打印的卷名，并设 external 为 true。不要把明文解包目录提交到 Git。先在隔离网络和独立项目中验证，禁止把旧项目的其他外部卷指向测试环境。验证通过再安排切换。网页只允许创建及校验，无法覆盖在线卷。
 
-独立测试可在全新导出目录中运行 `scripts/check-vault.sh`，需要安装 Chrome、playwright-core 和已构建的本地 accounts 镜像。它会创建临时账户、生成备份、检查网页、恢复到新卷、通过 pdbedit 验证账号并删除测试卷。
+独立测试可在全新导出目录中运行 `scripts/check-vault.sh`，需要安装 Chrome、playwright-core 和可构建本地 accounts 镜像的 Docker 环境。它会创建临时账户、生成备份、检查网页、恢复到新卷、通过 pdbedit 验证账号并删除测试卷。
 
 ## 部署运维与显示适配
 

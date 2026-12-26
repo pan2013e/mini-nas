@@ -30,6 +30,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
   let data,
     kind = "monitor",
     version = 0;
+  const levels = { critical: "严重", warning: "警告", info: "提示" };
   const pane = $("opsPane");
   const button = (text, fn) => {
     const b = el("button", text);
@@ -54,15 +55,13 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     const card = el("article", "", "opGraph");
     const values = points.filter((x) => Number.isFinite(x[key]));
     const last = values.at(-1);
+    const peak = (p) => p.peak?.[key] ?? p[key];
     card.append(el("small", label), el("strong", format(last?.[key], unit)));
     if (!last) {
       card.append(el("p", "等待采样"));
       return card;
     }
-    const max = Math.max(
-      unit === "%" ? 100 : 0.01,
-      ...values.map((x) => x[key]),
-    );
+    const max = Math.max(unit === "%" ? 100 : 0.01, ...values.map(peak));
     const minTime = Date.now() - span;
     const c = document.createElement("canvas");
     c.width = 600;
@@ -85,7 +84,13 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     for (const p of values) {
       const x = Math.min(595, Math.max(4, (595 * (p.at - minTime)) / span)),
         y = 130 - (118 * p[key]) / max;
-      if (!prev || p.at - prev.at > 120000) ctx.moveTo(x, y);
+      if (peak(p) > p[key]) {
+        ctx.fillStyle = "#c9803890";
+        const upper = 130 - (118 * peak(p)) / max;
+        ctx.fillRect(x - 0.8, upper, 1.6, Math.max(1, y - upper));
+        ctx.fillStyle = ctx.strokeStyle;
+      }
+      if (!prev || p.at - prev.at > data.step * 120000) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
       ctx.fillRect(x - 2, y - 2, 5, 5);
       prev = p;
@@ -95,7 +100,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     const reset = () =>
       (stats.textContent =
         "峰值 " +
-        format(Math.max(...values.map((x) => x[key])), unit) +
+        format(Math.max(...values.map(peak)), unit) +
         " · " +
         values.length +
         " 个采样");
@@ -106,16 +111,40 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       const x = values.reduce((a, b) =>
         Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a,
       );
-      stats.textContent = when(x.at) + " · " + format(x[key], unit);
+      if (Math.abs(x.at - at) > Math.max(60000 * data.step, span * 0.01)) {
+        stats.textContent = when(at) + " · 暂无采样";
+        return;
+      }
+      stats.textContent =
+        when(x.at) +
+        " · " +
+        format(x[key], unit) +
+        (data.step > 1 ? " · 峰值 " + format(peak(x), unit) : "");
     };
     c.onpointerleave = reset;
-    card.append(c, stats);
+    const axis = el("div", "", "opAxis");
+    const short = (t) =>
+      new Date(t).toLocaleString(
+        "zh-CN",
+        span > 86400000
+          ? { month: "numeric", day: "numeric" }
+          : { hour: "2-digit", minute: "2-digit", hour12: false },
+      );
+    for (const t of [minTime, minTime + span / 2, minTime + span])
+      axis.append(el("span", short(t)));
+    card.append(c, axis, stats);
     return card;
   }
   function badge(summary) {
     const count = summary?.unread || 0;
     $("noticesCount").hidden = !count;
     put("noticesCount", String(count));
+    const counts = summary?.counts || {};
+    $("noticesCount").dataset.level = counts.critical
+      ? "critical"
+      : counts.warning
+        ? "warning"
+        : "info";
   }
   function draw() {
     if (!data) return;
@@ -123,17 +152,23 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       t.setAttribute("aria-pressed", String(t.dataset.view === kind));
     const monitor = kind === "monitor";
     $("opsHours").hidden = !monitor;
+    $("opsLevel").hidden = kind !== "notifications";
     $("markRead").hidden = kind !== "notifications";
     $("opsQuery").hidden = monitor;
     pane.replaceChildren();
     pane.className = monitor ? "opGraphs" : "opRows";
     if (monitor) {
       const span = Number($("opsHours").value) * 3600000;
-      const points = data.history.filter((x) => x.at > Date.now() - span);
+      const points = data.history;
       put(
         "opsSummary",
-        "每分钟采样 · 保留 24 小时 · " +
-          (points.length ? "最近 " + when(points.at(-1).at) : "等待首次采样") +
+        (data.step === 1
+          ? "每分钟采样"
+          : "每 " + data.step + " 分钟均值 · 橙色标出峰值") +
+          " · 保留 30 天 · " +
+          (points.length
+            ? "最近 " + when(points.at(-1).last)
+            : "等待首次采样") +
           " · 网络统计 en 接口，磁盘为本机存储设备合计",
       );
       pane.append(...fields.map((f) => graph(f, points, span)));
@@ -144,23 +179,50 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     put(
       "opsSummary",
       notifications
-        ? data.active.length +
-            " 项待处理 · " +
+        ? Object.entries(levels)
+            .map(([k, label]) => label + " " + data.summary.counts[k])
+            .join(" · ") +
+            " · " +
             data.summary.unread +
-            " 条未读 · 最近 200 条"
+            " 条未读"
         : "仅记录操作与结果，不记录口令、键入内容或剪贴板 · 最近 500 条",
     );
-    if (notifications && data.active.length)
-      pane.append(el("p", data.active.join("　·　"), "opsIssues"));
+    const selected = $("opsLevel").value;
+    if (notifications) {
+      const banner = el("div", "", "openAlerts");
+      for (const incident of data.active) {
+        if (selected && incident.level !== selected) continue;
+        const tag = el("span", levels[incident.level], "opLevel");
+        tag.dataset.level = incident.level;
+        const item = el("div", "", "opRow");
+        item.append(
+          el("time", when(incident.since)),
+          el("b", incident.title),
+          tag,
+        );
+        banner.append(item);
+      }
+      if (banner.children.length) pane.append(el("h3", "当前状态"), banner);
+      pane.append(el("h3", "通知历史"));
+    }
     const query = $("opsQuery").value.trim().toLowerCase();
+    let count = 0;
     for (const v of source) {
+      if (notifications && selected && v.level !== selected) continue;
       const label = notifications
         ? v.title
         : (titles[v.action] || v.action) +
           (v.target ? " · " + v.target : "") +
           (v.times ? " × " + v.times : "");
       const state = notifications
-        ? { alert: "告警", resolved: "已恢复", security: "安全" }[v.state]
+        ? {
+            alert: levels[v.level],
+            resolved: "已恢复",
+            security: "提示",
+            escalated: "升级 · " + levels[v.level],
+            reduced: "降级 · " + levels[v.level],
+            updated: levels[v.level],
+          }[v.state]
         : v.ok
           ? "成功"
           : "失败";
@@ -175,10 +237,15 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
           v.ok === false || v.state === "alert" ? "stopped" : "good",
         ),
       );
+      if (notifications && v.state !== "resolved") {
+        line.lastElementChild.className = "opLevel";
+        line.lastElementChild.dataset.level = v.level;
+      }
+      count++;
       pane.append(line);
     }
-    if (!pane.children.length)
-      pane.append(el("p", query ? "没有匹配的记录" : "暂无记录"));
+    if (!count)
+      pane.append(el("p", query || selected ? "没有匹配的记录" : "暂无记录"));
   }
   async function show(view) {
     const gen = ++version;
@@ -190,9 +257,15 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     }
     kind = view;
     try {
-      const result = await api("operations");
+      const hours = Number($("opsHours").value);
+      const result = await api("operations", {
+        view,
+        hours,
+        revision: data?.hours === hours ? data.revision : undefined,
+      });
       if (gen !== version) return;
-      data = result;
+      if (result.unchanged) return;
+      data = { ...result, hours };
       badge(result.summary);
       draw();
     } catch (e) {
@@ -200,7 +273,8 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     }
   }
   $("opsQuery").oninput = draw;
-  $("opsHours").onchange = draw;
+  $("opsHours").onchange = () => show(kind);
+  $("opsLevel").onchange = draw;
   $("markRead").onclick = async () => {
     await api("notifications/read");
     show(kind);

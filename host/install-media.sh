@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
+if [[ -x bin/go1.26.12/bin/go ]];then export PATH="$PWD/bin/go1.26.12/bin:$PATH";fi
+command -v go >/dev/null || { echo "Go missing. Run ./scripts/get-go.sh or install Go in PATH." >&2;exit 1; }
 mkdir -p bin
 build=$(mktemp -d bin/media.XXXXXXXX)
 app='Mini NAS Media.app'

@@ -22,8 +22,12 @@ import crypto from "node:crypto";
 import { WebSocketServer, createWebSocketStream } from "ws";
 import { Trust, browserKey } from "./trust.mjs";
 const trust = new Trust();
-import { Operations } from "./operations.mjs";
-const ops = new Operations();
+import {
+  Operations,
+  healthItems,
+  severityLabel,
+  rules,
+} from "./operations.mjs";
 const settings = readConfig();
 const userFile = "/data/root.json",
   settingsFile = "/data/settings.json";
@@ -35,6 +39,13 @@ let ui = fs.existsSync(settingsFile)
       desktop: settings.desktop && readJson(settingsFile).desktop,
     })
   : defaults(settings);
+const monitorFile = "/settings/monitoring.json";
+const monitorBase = fs.existsSync(monitorFile) ? readJson(monitorFile) : {};
+ui.monitoring = rules(
+  (fs.existsSync(settingsFile) && readJson(settingsFile).monitoring) ||
+    monitorBase,
+);
+const ops = new Operations("/data", ui.monitoring);
 const publicSettings = () => ({
   ...ui,
   cacheMounted: process.env.CACHE_STATS_ENABLED !== "./stats",
@@ -48,17 +59,55 @@ if (!hosts.length || hosts.some((h) => !/^([a-z0-9.-]+)(:\d{1,5})?$/.test(h)))
   throw Error("Invalid console configuration");
 const network = { hosts, lan: process.env.LAN_IP, tail: process.env.TAIL_IP };
 function health() {
+  let report = null;
   try {
-    const h = readJson("/snapshots/health.json");
-    const at = Date.parse(h.generated_at);
-    return {
+    const raw = readJson("/snapshots/health.json");
+    const at = Date.parse(raw.generated_at);
+    const ttl = Number.isFinite(raw.stale_after_seconds)
+      ? Math.min(3600, Math.max(30, raw.stale_after_seconds))
+      : 120;
+    const stale =
+      !Number.isFinite(at) ||
+      Date.now() - at > ttl * 1000 ||
+      at > Date.now() + 30000;
+    const issues = Array.isArray(raw.issues)
+      ? raw.issues
+          .filter((k) => typeof k === "string" && k.length <= 128)
+          .slice(0, 100)
+      : [];
+    const probe = raw.surge?.probe_summary || raw.probe_summary;
+    const summary =
+      probe &&
+      ["total", "failed", "threshold"].every(
+        (k) => Number.isSafeInteger(probe[k]) && probe[k] >= 0,
+      )
+        ? {
+            total: probe.total,
+            failed: probe.failed,
+            threshold: probe.threshold,
+          }
+        : null;
+    report = {
       at,
-      status: Date.now() - at > 120000 ? "stale" : h.status,
-      issues: h.issues.filter((i) => typeof i === "string").slice(0, 30),
+      status: stale ? "stale" : raw.status,
+      issues,
+      probe: summary,
     };
-  } catch {
-    return null;
-  }
+  } catch {}
+  if (!report && !ui.monitoring.expectedHealth) return null;
+  const items = healthItems(report, ui.monitoring);
+  const level = items[0]?.level;
+  return {
+    ...(report || { at: null, status: "missing", issues: [] }),
+    level: level || "ok",
+    label: severityLabel[level] || "正常",
+    details: items.map(
+      (v) =>
+        severityLabel[v.level] +
+        " · " +
+        ({ stale: "数据过期", missing: "未找到快照" }[v.key] || v.key),
+    ),
+  };
 }
 function hostMetrics() {
   try {
@@ -286,7 +335,12 @@ async function status() {
           m.blocks * m.bsize !== settings.cacheGiB * 1073741824)
       )
         continue;
-      disks.push({ name, total: m.blocks * m.bsize, free: m.bavail * m.bsize });
+      disks.push({
+        kind: path.endsWith("cache") ? "cache" : "system",
+        name,
+        total: m.blocks * m.bsize,
+        free: m.bavail * m.bsize,
+      });
     } catch {}
   }
   return {
@@ -583,14 +637,18 @@ async function handle(req, res) {
   }
   const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
-  if (url === "/operations")
-    return send(200, {
-      history: ops.history,
-      notices: ops.notices,
-      active: [...ops.active.values()],
-      summary: ops.summary(),
-      events: ops.events,
-    });
+  if (url === "/operations") {
+    const view = data.view ?? "monitor",
+      hours = data.hours ?? 24;
+    if (
+      !["monitor", "notifications", "audit"].includes(view) ||
+      ![1, 6, 24, 168, 720].includes(hours)
+    )
+      return send(400, {});
+    if (data.revision === ops.rev)
+      return send(200, { unchanged: true, summary: ops.summary() });
+    return send(200, ops.overview(view, hours));
+  }
   if (url === "/notifications/read") {
     ops.read();
     return send(200, ops.summary());
@@ -733,9 +791,12 @@ async function handle(req, res) {
         { ...data, revision: ui.revision + 1 },
         used,
       );
+      next.monitoring = rules(data.monitoring ?? ui.monitoring);
       if (!next.desktop) trust.reset();
       persist(settingsFile, next);
       ui = next;
+      ops.config = ui.monitoring;
+      setImmediate(sampleOps);
       checkUntil = 0;
       pending = null;
       if (!ui.desktop) {

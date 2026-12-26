@@ -382,7 +382,12 @@ function customize(v) {
   $("allocated").max = $("size").max = settings.cacheGiB;
   put("zone", settings.timeZone);
   addresses = v.network.hosts;
-  const key = JSON.stringify([v.shortcuts, v.health?.status, v.health?.issues]);
+  const key = JSON.stringify([
+    v.shortcuts,
+    v.health?.status,
+    v.health?.level,
+    v.health?.issues,
+  ]);
   latestHealth = v.health;
   if (key === shortcutKey) return;
   shortcutKey = key;
@@ -399,24 +404,37 @@ function customize(v) {
     list.append(button);
   }
   if (v.health) {
-    const good = v.health.status === "ok";
+    const h = v.health;
     check(
       "网络与宿主机",
-      good,
-      good
-        ? "正常"
-        : v.health.status === "stale"
-          ? "数据过期"
-          : v.health.issues.length + " 项待查",
+      h.level === "ok" || h.level === "info",
+      h.level === "ok" ? "正常" : h.label + " · " + h.details.length + " 项",
       () => {
-        const h = latestHealth;
+        const latest = latestHealth;
         info("网络与宿主机检查", [
-          ["状态", h.status],
-          ["采样时间", new Date(h.at).toLocaleString()],
-          ["待检查", h.issues.join("、") || "无"],
+          ["状态", latest.label],
+          [
+            "采样时间",
+            latest.at ? new Date(latest.at).toLocaleString() : "暂无",
+          ],
+          ["检查结果", latest.details.join("、") || "正常"],
+          ...(latest.probe
+            ? [
+                [
+                  "代理节点",
+                  latest.probe.failed +
+                    " / " +
+                    latest.probe.total +
+                    " 异常 · " +
+                    latest.probe.threshold +
+                    " 个触发告警",
+                ],
+              ]
+            : []),
         ]);
       },
     );
+    list.lastElementChild.querySelector("span").dataset.level = h.level;
   }
   for (const link of v.shortcuts)
     check(link.name, link.up, link.up ? "在线" : "未响应", () =>
@@ -910,6 +928,7 @@ const sections = {
   "/settings/services": "links",
   "/settings/docker": "appearance",
   "/settings/network": "net",
+  "/settings/monitoring": "monitoring",
   "/settings/backup": "backup",
 };
 let currentPath = "",
