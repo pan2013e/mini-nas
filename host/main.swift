@@ -26,8 +26,8 @@ let key=SymmetricKey(data:keyData)
 let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
-struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?}
+struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?,change:Int?,text:String?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?;var change:Int?;var text:String?;var image:Data?;var unchanged:Bool?;var skipped:Bool?}
 let speakerGuard=MainActor.assumeIsolated { SpeakerGuard(simulate:testing) }
 var encoder:Encoder?
 var owner:String?
@@ -40,6 +40,7 @@ var alert:NSAlert?
         let sealed=try? AES.GCM.seal(body,using:key,authenticating:Data(("media-out:"+id).utf8)).combined else{return}
     let file=ipc.appendingPathComponent("out/"+id)
     try? sealed.write(to:file,options:.atomic)
+    DispatchQueue.main.asyncAfter(deadline:.now()+12){try? fm.removeItem(at:file)}
 }
 @MainActor func stop(_ error:String){
     if let id=pending{finish(id,Response(ok:false,error:error))}
@@ -50,18 +51,7 @@ var alert:NSAlert?
     lastActivity=Date()
 }
 func setImage(_ data:Data)->Bool{
-    guard data.count<=8*1024*1024,
-          let src=CGImageSourceCreateWithData(data as CFData,nil),
-          CGImageSourceGetType(src) as String? == UTType.png.identifier,
-          CGImageSourceGetCount(src)==1,
-          let meta=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
-          let w=meta[kCGImagePropertyPixelWidth] as? Int,let h=meta[kCGImagePropertyPixelHeight] as? Int,
-          w>0,h>0,w<=8192,h<=8192,w*h<=16777216,
-          let image=CGImageSourceCreateImageAtIndex(src,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
-          CGImageSourceGetStatus(src) == .statusComplete else{return false}
-    // Encode a clean PNG. Do not forward arbitrary ancillary data.
-    let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:])
-    guard let png=png,!png.isEmpty else{return false}
+    guard let png=DesktopPasteboard.png(data,upload:true) else{return false}
     board.clearContents()
     guard board.setData(png,forType:.png) else{return false}
     if testing { return board.data(forType:.png)==png }
@@ -130,6 +120,8 @@ func setImage(_ data:Data)->Bool{
         finish(id,Response(ok:ok));return
     }
     switch request.op{
+    case "clipRead","clipStamp","clipPoll","clipPush":
+        finish(id,DesktopPasteboard.handle(request,on:board))
     case "speakerHold","speakerRelease":
         speakerGuard.update(session,hold:request.op=="speakerHold")
         finish(id,Response(speakerMuted:speakerGuard.confirmed))

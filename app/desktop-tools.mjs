@@ -439,3 +439,199 @@ export function desktopTools(r, hideMenu) {
   listen(window, "pagehide", cleanup);
   return cleanup;
 }
+
+// A lease belongs to one viewer, not a saved browser preference. Keep only
+// a digest and a pasteboard version between checks. File and image payloads
+// are never requested by this path.
+export function textSync({ board, controls, trigger, busy, flash }) {
+  const toggle = controls.querySelector("[data-sync]"),
+    hint = controls.querySelector("[data-sync-note]");
+  const off = "仅本次连接生效。失焦时暂停，返回后检查变化。";
+  if (!board) return { reset() {}, dispose() {} };
+  const clip = navigator.clipboard;
+  let generation = 0,
+    enabled = false,
+    pending = false,
+    timer = 0,
+    localKey = null,
+    version = null;
+  const conflict = "两端剪贴板都已变化，已关闭同步。请手动选择复制方向。";
+  const active = () =>
+    document.visibilityState === "visible" && document.hasFocus();
+  function stop(message = off) {
+    enabled = false;
+    generation++;
+    clearTimeout(timer);
+    version = null;
+    localKey = null;
+    toggle.checked = false;
+    hint.textContent = message;
+    trigger.removeAttribute("data-syncing");
+    trigger.title = "剪贴板";
+    if (message !== off && !controls.open) flash(message);
+  }
+  const key = async (text) => {
+    const bytes = new TextEncoder().encode(text.replace(/\r\n/g, "\n"));
+    return Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    ).join(".");
+  };
+  async function local() {
+    const items = await clip.read();
+    if (!items.length) return { key: "empty" };
+    if (
+      items.length !== 1 ||
+      items[0].types.some(
+        (t) => t.startsWith("image/") || t === "text/uri-list",
+      ) ||
+      !items[0].types.includes("text/plain")
+    )
+      return { key: "other" };
+    const blob = await items[0].getType("text/plain");
+    if (!blob.size) return { key: "empty" };
+    if (blob.size > 65536) return { key: "large" };
+    const text = await blob.text();
+    return { key: await key(text), text };
+  }
+  function schedule(ms = 1100) {
+    clearTimeout(timer);
+    if (enabled && active()) timer = setTimeout(check, ms);
+  }
+  async function check() {
+    if (!enabled || !active()) return;
+    if (pending || busy()) return schedule(350);
+    pending = true;
+    const id = generation;
+    const valid = () => id === generation && enabled && active() && !busy();
+    try {
+      const current = await local();
+      if (!valid()) return;
+      if (version == null) {
+        const stamp = await board("clipStamp");
+        if (!valid()) return;
+        if (!Number.isSafeInteger(stamp.change))
+          throw Error("Mac 助手需更新。");
+        version = stamp.change;
+        localKey = current.key;
+        hint.textContent = "同步已开启。仅同步接下来复制的文本，不自动传图片。";
+        trigger.dataset.syncing = "on";
+        return;
+      }
+      const mac = await board("clipPoll", version);
+      if (!valid()) return;
+      if (!Number.isSafeInteger(mac.change)) throw Error("Mac 剪贴板未响应。");
+      const left = current.key !== localKey,
+        right = mac.change !== version;
+      if (!left && !right) return;
+      const same =
+        mac.text && current.text && (await key(mac.text)) === current.key;
+      if (!valid()) return;
+      if (left && right && !same) return stop(conflict);
+      if (same) {
+        localKey = current.key;
+        version = mac.change;
+        return;
+      }
+      if (left && current.text) {
+        const again = await local();
+        if (!valid() || again.key !== current.key) return;
+        const result = await board("clipPush", version, current.text);
+        if (!valid()) return;
+        if (!Number.isSafeInteger(result.change))
+          throw Error("写入 Mac 失败。");
+        version = result.change;
+        localKey = current.key;
+        hint.textContent = "最近同步 · 本机 → Mac";
+      } else if (right && mac.text) {
+        if (current.key === "other" || current.key === "large")
+          return stop("为保留本机非文本或超长内容，已停止同步。");
+        const next = await key(mac.text);
+        const again = await local();
+        if (!valid()) return;
+        if (again.key !== localKey) return stop(conflict);
+        await clip.writeText(mac.text);
+        if (!valid()) return;
+        localKey = next;
+        version = mac.change;
+        hint.textContent = "最近同步 · Mac → 本机";
+      } else {
+        localKey = current.key;
+        version = mac.change;
+        hint.textContent = "已跳过图片、文件、空白或不可同步的内容。";
+      }
+    } catch (e) {
+      if (valid())
+        stop(
+          e.name === "NotAllowedError"
+            ? "浏览器拒绝剪贴板权限，已关闭同步。"
+            : "同步已停止。" + e.message,
+        );
+    } finally {
+      pending = false;
+      schedule();
+    }
+  }
+  const pause = () => {
+    generation++;
+    clearTimeout(timer);
+    if (enabled) trigger.dataset.syncing = "paused";
+  };
+  const resume = () => {
+    if (enabled && active()) {
+      trigger.dataset.syncing = "on";
+      schedule(60);
+    }
+  };
+  const visibility = () => (active() ? resume() : pause());
+  const changed = () => schedule(100);
+  toggle.onchange = async () => {
+    if (!toggle.checked) return stop();
+    if (
+      !clip?.read ||
+      !clip?.writeText ||
+      !navigator.permissions?.query ||
+      !crypto.subtle
+    )
+      return stop("此浏览器不支持自动同步，请使用手动复制。");
+    enabled = true;
+    const id = ++generation;
+    hint.textContent = "正在请求本机剪贴板权限…";
+    trigger.title = "剪贴板 · 文本同步已开启";
+    // Require a browser which supports persistent read permission. Avoid
+    // repeated paste prompts on browsers requiring a gesture per read.
+    try {
+      const permission = await navigator.permissions.query({
+        name: "clipboard-read",
+      });
+      if (!enabled || id !== generation) return;
+      if (permission.state === "denied")
+        return stop("浏览器已禁用剪贴板读取，请使用手动复制。");
+      await check();
+    } catch {
+      if (id === generation) stop("浏览器不支持持续读取，请使用手动复制。");
+    }
+  };
+  hint.textContent = off;
+  window.addEventListener("focus", resume);
+  window.addEventListener("blur", pause);
+  document.addEventListener("visibilitychange", visibility);
+  clip?.addEventListener?.("clipboardchange", changed);
+  return {
+    reset() {
+      if (enabled) {
+        generation++;
+        version = null;
+        localKey = null;
+        schedule(100);
+      }
+    },
+    dispose() {
+      stop();
+      toggle.onchange = null;
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("blur", pause);
+      document.removeEventListener("visibilitychange", visibility);
+      clip?.removeEventListener?.("clipboardchange", changed);
+    },
+  };
+}

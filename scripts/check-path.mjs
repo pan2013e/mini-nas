@@ -1,3 +1,4 @@
+import { mediaBridge } from "../app/clipboard.mjs";
 import fs from "node:fs";
 import child from "node:child_process";
 import assert from "node:assert/strict";
@@ -38,6 +39,48 @@ try {
     hasTouch: true,
     isMobile: true,
     viewport: { width: 1360, height: 850 },
+  });
+  // Isolate the client clipboard too. Never touch the test runner's general
+  // pasteboard, even if Chrome has a persistent clipboard grant.
+  await p.addInitScript(() => {
+    const board = (window.testBoard = Object.assign(new EventTarget(), {
+      text: "initial local",
+      reads: 0,
+      writes: 0,
+      blocked: false,
+      png: null,
+      async read() {
+        this.reads++;
+        if (this.blocked) throw new DOMException("blocked", "NotAllowedError");
+        if (this.png)
+          return [
+            new ClipboardItem({
+              "image/png": this.png,
+              "text/plain": new Blob(["not to sync"], { type: "text/plain" }),
+            }),
+          ];
+        return [
+          new ClipboardItem({
+            "text/plain": new Blob([this.text], { type: "text/plain" }),
+          }),
+        ];
+      },
+      async write(items) {
+        if (this.blocked) throw new DOMException("blocked", "NotAllowedError");
+        this.png = await items[0].getType("image/png");
+      },
+      async writeText(value) {
+        this.text = value;
+        this.writes++;
+        this.dispatchEvent(new Event("clipboardchange"));
+      },
+    }));
+    Object.defineProperty(navigator, "clipboard", { value: board });
+    const query = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = (desc) =>
+      desc.name === "clipboard-read"
+        ? Promise.resolve({ state: "granted" })
+        : query(desc);
   });
   p.setDefaultTimeout(16000);
   p.on("pageerror", (e) => console.log("page", e.message));
@@ -221,6 +264,27 @@ try {
   console.log(
     "Independent system sound and mock browser microphone toggles passed",
   );
+  const badClip = await p.request.post(url + "/clipboard/desktop", {
+    headers: { Origin: url },
+    data: { op: "clipRead", session: "0".repeat(64) },
+  });
+  assert.equal(badClip.status(), 401);
+  assert.equal(
+    await p.evaluate(async () => {
+      const res = await fetch("/clipboard/desktop", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization:
+            "Bearer " + sessionStorage.getItem("mini-console.session"),
+        },
+        body: JSON.stringify({ op: "clipRead", session: "0".repeat(64) }),
+      });
+      return res.status;
+    }),
+    403,
+  );
+  assert.equal(await p.evaluate(() => testBoard.reads), 0);
   await p.click("#clipboardMenu");
   await p.evaluate(async () => {
     const c = document.createElement("canvas");
@@ -235,6 +299,7 @@ try {
       pix.data[i + 3] = 255;
     }
     ctx.putImageData(pix, 0, 0);
+    window.expectedPixels = c.toDataURL();
     const file = new File(
       [await new Promise((ok) => c.toBlob(ok))],
       "test.png",
@@ -254,6 +319,123 @@ try {
     document.querySelector(".textBridge small").textContent.includes("已写入"),
   );
   console.log("private PNG >128K success");
+  const media = mediaBridge({
+    dir: root + "/clip-ipc",
+    secret: root + "/secrets/clip.key",
+  });
+  const request = (op, change, text) =>
+    media({ session: "a".repeat(64), op, change, text });
+  const imageStamp = (await request("clipStamp")).change;
+  const imagePoll = await request("clipPoll", imageStamp - 1);
+  assert.ok(imagePoll.skipped && !imagePoll.text && !imagePoll.image);
+  await p.click('[data-action="clear"]');
+  await p.click('[data-action="read"]');
+  await p.waitForSelector(".clipPreview img");
+  await p.click('[data-action="local"]');
+  await p.waitForFunction(() => testBoard.png?.size > 128 * 1024);
+  assert.equal(
+    await p.evaluate(async () => {
+      const image = await createImageBitmap(testBoard.png);
+      const c = document.createElement("canvas");
+      c.width = image.width;
+      c.height = image.height;
+      c.getContext("2d").drawImage(image, 0, 0);
+      return c.toDataURL() === expectedPixels;
+    }),
+    true,
+  );
+  await p.evaluate(() => (testBoard.blocked = true));
+  await p.click('[data-action="local"]');
+  await p.waitForFunction(() =>
+    document
+      .querySelector(".textBridge [role=status]")
+      .textContent.includes("下载 PNG"),
+  );
+  const pngFile = p.waitForEvent("download");
+  await p.click('[data-action="save"]');
+  assert.ok(fs.statSync(await (await pngFile).path()).size > 128 * 1024);
+  if (process.env.PREVIEW_DIR)
+    await p.screenshot({ path: process.env.PREVIEW_DIR + "/clip-image.png" });
+  await p.click('[data-action="clear"]');
+  console.log(
+    "Mac to browser PNG pixels match, denied permission download passed",
+  );
+  await p.evaluate(() => {
+    testBoard.blocked = false;
+    testBoard.png = null;
+  });
+  const toggle = p.locator("[data-sync]");
+  assert.equal(await toggle.isChecked(), false);
+  const base = await request("clipPush", imageStamp, "initial Mac");
+  assert.ok(base.ok);
+  assert.equal((await request("clipPush", imageStamp, "stale")).ok, false);
+  await toggle.check();
+  const waitNote = (t) =>
+    p.waitForFunction(
+      (t) => document.querySelector("[data-sync-note]").textContent.includes(t),
+      t,
+    );
+  await waitNote("同步已开启");
+  assert.equal((await request("clipRead")).text, "initial Mac");
+  assert.equal(await p.evaluate(() => testBoard.text), "initial local");
+  await p.evaluate(() => {
+    testBoard.text = "本机换行\r\n♻";
+    testBoard.dispatchEvent(new Event("clipboardchange"));
+  });
+  await waitNote("本机 → Mac");
+  const remote = await request("clipRead");
+  assert.equal(remote.text, "本机换行\r\n♻");
+  await request("clipPush", remote.change, "来自 Mac 🐳");
+  await waitNote("Mac → 本机");
+  assert.equal(await p.evaluate(() => testBoard.text), "来自 Mac 🐳");
+  await p.waitForTimeout(1350);
+  assert.equal(await p.evaluate(() => testBoard.writes), 1);
+  if (process.env.PREVIEW_DIR)
+    await p.screenshot({ path: process.env.PREVIEW_DIR + "/clip-sync.png" });
+  await p.evaluate(() => {
+    window.focused = false;
+    document.hasFocus = () => window.focused;
+    window.dispatchEvent(new Event("blur"));
+  });
+  const paused = await p.evaluate(() => testBoard.reads);
+  await p.waitForTimeout(1250);
+  assert.equal(await p.evaluate(() => testBoard.reads), paused);
+  const stamp = await request("clipStamp");
+  await request("clipPush", stamp.change, "Mac simultaneous");
+  await p.evaluate(() => {
+    testBoard.text = "local simultaneous";
+    window.focused = true;
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitNote("两端剪贴板");
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal((await request("clipRead")).text, "Mac simultaneous");
+  assert.equal(await p.evaluate(() => testBoard.text), "local simultaneous");
+  await toggle.check();
+  await waitNote("同步已开启");
+  await p.evaluate(() => {
+    testBoard.png = new Blob(["example"], { type: "image/png" });
+    testBoard.dispatchEvent(new Event("clipboardchange"));
+  });
+  await waitNote("已跳过");
+  assert.equal((await request("clipRead")).text, "Mac simultaneous");
+  await toggle.uncheck();
+  const stopped = await p.evaluate(() => testBoard.reads);
+  await p.waitForTimeout(1200);
+  assert.equal(await p.evaluate(() => testBoard.reads), stopped);
+  await p.evaluate(() => (testBoard.blocked = true));
+  await toggle.click();
+  await waitNote("浏览器拒绝");
+  assert.equal(await toggle.isChecked(), false);
+  console.log(
+    "Sync baseline, both directions, focus, clipboard conflict, no echo and permission denial passed",
+  );
+
+  await p.evaluate(() => {
+    delete document.hasFocus;
+    testBoard.png = null;
+    testBoard.blocked = false;
+  });
   await p.click('.textBridge button[aria-label="关闭"]');
   await p.click("#deskOptions");
   await p.selectOption("#widthMode", "unicode");

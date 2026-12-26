@@ -107,6 +107,12 @@ async function api(path, data = {}, imageSession) {
     throw Error("登录已过期，请重新登录。");
   }
   if (r.ok && path === "password") forget();
+  if (
+    path === "clipboard/desktop" &&
+    r.ok &&
+    r.headers.get("content-type") === "image/png"
+  )
+    return { image: await r.blob() };
   const body = await r.json().catch(() => ({}));
   if (!r.ok)
     throw Error(
@@ -1048,7 +1054,9 @@ async function openViewer(version) {
     const r = (rfb = new Desktop($("screen"), socket));
     r.ticketRTT = ticketRTT;
     put("scale", "原始尺寸");
-    if (clipboard) r.clipboardRequest = (data) => api("clipboard", data);
+    if (clipboard)
+      r.clipboardRequest = (data) =>
+        api("clipboard", { ...data, session: mediaID });
     if (orderedInput)
       r.orderedInput = (cmd) => socket.send(JSON.stringify(cmd));
     if (mediaID) {
@@ -1065,6 +1073,8 @@ async function openViewer(version) {
             : null,
         };
       r.screenApproved = screenApproved;
+      r.desktopBoard = (op, change, text) =>
+        api("clipboard/desktop", { op, session: mediaID, change, text });
       r.sendImage = (png) => api("clipboard/image", png, mediaID);
       r.media = (op, sdp, height, fps) =>
         api("video", { session: mediaID, op, sdp, height, fps });

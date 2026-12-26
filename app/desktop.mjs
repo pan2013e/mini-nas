@@ -1,4 +1,4 @@
-import { desktopTools } from "./desktop-tools.mjs";
+import { desktopTools, textSync } from "./desktop-tools.mjs";
 // Adapter for the pinned noVNC 1.7 client. The handshake, authentication,
 // and desktop resolution remain unchanged. Input settings are local to this browser.
 import RFB from "/novnc/core/rfb.js";
@@ -650,8 +650,7 @@ export class Desktop extends RFB {
     return true;
   }
 }
-// Explicit clipboard actions are scoped to a live authenticated viewer.
-// No local clipboard polling, automatic browser writes, or system-wide handlers.
+// Images and direct paste are manual. Text sync is opt-in per live viewer.
 function textTools(r, button, choice) {
   const call = r.clipboardRequest;
   r.hasInputAPI = false;
@@ -670,16 +669,17 @@ function textTools(r, button, choice) {
   const controls = document.createElement("dialog");
   controls.className = "textBridge";
   controls.innerHTML = `<form method="dialog"><div class="row"><h2>剪贴板</h2><button aria-label="关闭">关闭</button></div>
- <p>发送会替换 Mac 剪贴板。文本最多 64 KiB。${r.sendImage ? "可在下方直接粘贴图片，PNG 最多 8 MiB。" : ""}</p>
+ <p>${r.desktopBoard ? "图片可双向复制。PNG 最多 8 MiB，" : ""}文本最多 64 KiB。</p>
  <textarea placeholder="可在这里粘贴中文、标点或多行文本" rows="6" spellcheck="false" autocomplete="off" aria-label="剪贴板文本"></textarea>
- <div class="clipPreview" hidden><img alt="待发送图片"><button type="button" data-action="clear">移除图片</button></div>
+ <div class="clipPreview" hidden><img alt="剪贴板图片预览"><div class="clipActions"><button type="button" data-action="save">下载 PNG</button><button type="button" data-action="clear">移除预览</button></div></div>
  <div class="clipActions"><button type="button" data-action="read">读取 Mac 剪贴板</button><button type="button" data-action="local">复制到本机</button>
  <button type="button" data-action="write">写入 Mac</button><button type="button" data-action="insert" class="primary">发送并粘贴</button></div>
- <p>点选标点直接粘贴到 Mac</p><div class="punctuation"></div>
- <small role="status"></small></form>`;
+ <small role="status"></small>
+ <div class="clipMarks"><p>点选标点直接粘贴到 Mac</p><div class="punctuation"></div></div>
+ ${r.desktopBoard ? '<div class="clipAuto"><label><input type="checkbox" data-sync autocomplete="off">双向文本自动同步</label><small data-sync-note></small><small>仅在网页有焦点时同步。可能传输密码、验证码，或覆盖另一端的内容。</small></div>' : ""}</form>`;
   document.getElementById("viewer").append(controls);
   const field = controls.querySelector("textarea"),
-    result = controls.querySelector("small");
+    result = controls.querySelector("[role=status]");
   const status = (text) => {
     result.textContent = text;
   };
@@ -693,6 +693,7 @@ function textTools(r, button, choice) {
   async function guarded(fn) {
     if (busy || disposed) return;
     busy = true;
+    sync?.reset();
     try {
       await fn();
     } catch (e) {
@@ -710,32 +711,8 @@ function textTools(r, button, choice) {
       r.shortcut(118, "KeyV");
     } else status("已写入 Mac。");
   }
-  async function copyLocal() {
-    try {
-      await navigator.clipboard.writeText(field.value);
-      status("已复制到本机。");
-    } catch {
-      dialog("浏览器未允许写入。文本已选中，请用 Ctrl+C。");
-      field.select();
-    }
-  }
-  const fromMac = () =>
-    guarded(async () => {
-      const initial = await call({ op: "stamp" });
-      if (disposed) return;
-      r.shortcut(99, "KeyC");
-      await delay(260);
-      if (disposed) return;
-      const data = await call({ op: "read", change: initial.change });
-      if (disposed) return;
-      field.value = data.text;
-      await copyLocal();
-      if (!controls.open) {
-        field.value = "";
-        flash("已复制到本机");
-      }
-    });
-  let picture = null;
+  let sync = null,
+    picture = null;
   const preview = controls.querySelector(".clipPreview"),
     thumb = preview.querySelector("img");
   function clearPicture() {
@@ -744,11 +721,79 @@ function textTools(r, button, choice) {
     picture = null;
     preview.hidden = true;
     field.hidden = false;
-    for (const node of controls.querySelectorAll(
-      '[data-action="local"],[data-action="read"],.punctuation',
-    ))
-      node.hidden = false;
+    controls.querySelector(".clipMarks").hidden = false;
   }
+  function showPicture(blob, source) {
+    clearPicture();
+    field.value = "";
+    picture = blob;
+    thumb.src = URL.createObjectURL(blob);
+    preview.hidden = false;
+    field.hidden = true;
+    controls.querySelector(".clipMarks").hidden = true;
+    status(source + " · PNG · " + Math.ceil(blob.size / 1024) + " KiB");
+  }
+  async function copyLocal() {
+    if (disposed) return;
+    const image = picture;
+    try {
+      if (image) {
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": image }),
+        ]);
+      } else {
+        if (!field.value) return status("请输入文本或先读取 Mac 剪贴板。");
+        await navigator.clipboard.writeText(field.value);
+      }
+      status(image ? "图片已复制到本机。" : "已复制到本机。");
+      return true;
+    } catch {
+      if (disposed) return;
+      if (image)
+        dialog("浏览器未允许写入图片，请点击「复制到本机」重试或下载 PNG。");
+      else {
+        dialog("浏览器未允许写入。文本已选中，请用 Ctrl+C。");
+        field.select();
+      }
+      return false;
+    }
+  }
+  async function readMac(change) {
+    if (!r.desktopBoard) return call({ op: "read", change });
+    for (let n = 0; n < 4; n++) {
+      const data = await r.desktopBoard("clipRead", change);
+      if (disposed || !data.unchanged) return data;
+      if (n < 3) await delay(150);
+      if (disposed) return;
+    }
+    throw Error("未检测到新复制的内容。可在 Mac 复制后点「读取 Mac 剪贴板」。");
+  }
+  function previewMac(data) {
+    if (data.image) showPicture(data.image, "来自 Mac");
+    else {
+      clearPicture();
+      field.value = data.text;
+      status("已读取。可点「复制到本机」。");
+    }
+  }
+  const fromMac = () =>
+    guarded(async () => {
+      const initial = r.desktopBoard
+        ? await r.desktopBoard("clipStamp")
+        : await call({ op: "stamp" });
+      if (disposed) return;
+      r.shortcut(99, "KeyC");
+      await delay(220);
+      if (disposed) return;
+      const data = await readMac(initial.change);
+      if (disposed) return;
+      previewMac(data);
+      if ((await copyLocal()) && !controls.open && !disposed) {
+        field.value = "";
+        clearPicture();
+        flash(data.image ? "图片已复制到本机" : "已复制到本机");
+      }
+    });
   async function asPNG(blob) {
     if (
       !blob ||
@@ -803,16 +848,7 @@ function textTools(r, button, choice) {
       guarded(async () => {
         const png = await asPNG(file);
         if (disposed || !controls.open) return;
-        clearPicture();
-        picture = png;
-        thumb.src = URL.createObjectURL(png);
-        preview.hidden = false;
-        field.hidden = true;
-        for (const node of controls.querySelectorAll(
-          '[data-action="local"],[data-action="read"],.punctuation',
-        ))
-          node.hidden = true;
-        status("图片 · " + Math.ceil(png.size / 1024) + " KiB · 仅发送至 Mac");
+        showPicture(png, "来自本机");
       });
     });
   const toMac = () =>
@@ -859,6 +895,13 @@ function textTools(r, button, choice) {
     const k = e.target.dataset.action;
     if (!k) return;
     guarded(async () => {
+      if (k === "save" && picture) {
+        const a = document.createElement("a");
+        a.href = thumb.src;
+        a.download = "clipboard.png";
+        a.click();
+        return;
+      }
       if (k === "clear") {
         clearPicture();
         status("");
@@ -868,11 +911,9 @@ function textTools(r, button, choice) {
       if (picture && (k === "write" || k === "insert"))
         return insertImage(picture, k === "insert");
       if (k === "read") {
-        const response = await call({ op: "read" });
-        if (!disposed && controls.open) {
-          field.value = response.text;
-          status("已读取。可点「复制到本机」。");
-        }
+        status("正在读取 Mac 剪贴板…");
+        const response = await readMac();
+        if (!disposed && controls.open) previewMac(response);
       } else if (k === "local") await copyLocal();
       else if (k === "write" || k === "insert")
         await insert(field.value, k === "insert");
@@ -886,9 +927,16 @@ function textTools(r, button, choice) {
     controls.querySelector(".punctuation").append(key);
   }
   if (call) {
-    button("剪贴板", "手动传送剪贴板内容", () =>
+    const trigger = button("剪贴板", "剪贴板", () =>
       dialog("快捷键 Ctrl+Shift+C / Ctrl+Shift+V，仅在远程画面内有效。"),
     );
+    sync = textSync({
+      board: r.desktopBoard,
+      controls,
+      trigger,
+      busy: () => busy,
+      flash,
+    });
     button("复制", "复制 Mac 中的选区到本机 · Ctrl+Shift+C", fromMac);
     button("粘贴", "将本机剪贴板粘贴到 Mac · Ctrl+Shift+V", toMac);
   }
@@ -1216,6 +1264,7 @@ function textTools(r, button, choice) {
   return () => {
     disposed = true;
     clearTimeout(note);
+    sync?.dispose();
     field.value = "";
     clearPicture();
     controls.remove();

@@ -67,11 +67,17 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
     height,
     fps,
     channel,
+    text,
+    change,
     prior = false,
   }) => {
     if (
       ![
         "image",
+        "clipRead",
+        "clipPoll",
+        "clipPush",
+        "clipStamp",
         "start",
         "alive",
         "stop",
@@ -94,6 +100,21 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
     if (height !== undefined && (op === "start" || op === "alive")) {
       if (![720, 1080, 1440].includes(height)) throw Error("不支持该画质。");
       payload.height = height;
+    }
+    if (op.startsWith("clip")) {
+      if (change !== undefined || op === "clipPoll" || op === "clipPush") {
+        if (!Number.isSafeInteger(change)) throw Error("剪贴板版本无效。");
+        payload.change = change;
+      }
+      if (op === "clipPush") {
+        if (
+          typeof text !== "string" ||
+          !text ||
+          Buffer.byteLength(text) > 65536
+        )
+          throw Error("仅支持 64 KiB 以内的非空文本。");
+        payload.text = text;
+      }
     }
     if (op === "image") {
       if (

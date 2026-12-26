@@ -313,7 +313,7 @@ async function uploadImage(req, send) {
   if (
     !site(req) ||
     req.headers["content-type"] !== "image/png" ||
-    !mediaViewer(id, req, session)
+    !mediaViewer(id, req, session)?.desktopLogin.authenticated
   )
     return send(403, {});
   if (imageBusy) return send(429, { error: "另一张图片正在传输。" });
@@ -326,7 +326,8 @@ async function uploadImage(req, send) {
       if (size > maxImage) return send(413, {});
       chunks.push(chunk);
     }
-    if (!mediaViewer(id, req, session)) return send(403, {});
+    if (!mediaViewer(id, req, session)?.desktopLogin.authenticated)
+      return send(403, {});
     const result = await media({
       op: "image",
       image: Buffer.concat(chunks),
@@ -531,6 +532,45 @@ async function handle(req, res) {
     }
     return send(200, await pending);
   }
+  if (url === "/clipboard/desktop") {
+    const { op, session, change, text } = data;
+    const viewer = mediaViewer(id, req, session);
+    if (
+      !viewer?.desktopLogin.authenticated ||
+      !["clipStamp", "clipRead", "clipPoll", "clipPush"].includes(op)
+    )
+      return send(403, { error: "请先完成 Mac 桌面登录。" });
+    const manual = op === "clipRead";
+    if (manual && imageBusy)
+      return send(429, { error: "另一张图片正在传输。" });
+    if (manual) imageBusy = true;
+    try {
+      const reply = await media({ op, session, change, text });
+      if (mediaViewer(id, req, session) !== viewer) return send(403, {});
+      if (!reply.ok) return send(400, { error: reply.error });
+      if (reply.image !== undefined) {
+        if (!manual || typeof reply.image !== "string") return send(400, {});
+        const png = Buffer.from(reply.image, "base64");
+        if (
+          png.length > maxImage ||
+          png.length < 33 ||
+          !png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
+        )
+          return send(400, { error: "图片无效或过大。" });
+        res.writeHead(200, {
+          "Content-Type": "image/png",
+          "Content-Length": png.length,
+          "Cache-Control": "no-store",
+        });
+        return res.end(png);
+      }
+      return send(200, reply);
+    } catch (e) {
+      return send(400, { error: e.message });
+    } finally {
+      if (manual) imageBusy = false;
+    }
+  }
   if (url === "/desktop-tools") {
     const { op, channel, sdp, session } = data;
     const viewer = mediaViewer(id, req, session);
@@ -608,7 +648,11 @@ async function handle(req, res) {
       !ui.desktop ||
       !clipboard ||
       !Array.from(viewers()).some(
-        (ws) => ws.session === id && ws.readyState === 1,
+        (ws) =>
+          ws.session === id &&
+          ws.readyState === 1 &&
+          ws.desktopLogin.authenticated &&
+          (!ws.mediaID || data.session === ws.mediaID),
       )
     )
       return send(403, { error: "请先连接远程桌面并启用本机助手。" });
