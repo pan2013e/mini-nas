@@ -153,6 +153,10 @@ try {
     );
   }
   await measure(60, 5000);
+  const { video: report } = await media({ op: "alive", session });
+  assert.ok(report.peak > 0 && report.peak <= 2);
+  assert.ok(report.encoderP95 > 0 && report.targetKbps > 0);
+  console.log("Sender queue and encode time", report);
   for (const fps of [15, 30, 60]) {
     assert.ok((await media({ op: "alive", session, height: 1440, fps })).ok);
     await measure(fps, 1900);

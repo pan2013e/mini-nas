@@ -4,6 +4,12 @@ import VideoToolbox
 import CoreMedia
 import CoreGraphics
 
+struct VideoReport:Encodable {
+    let encoderP95:Double?
+    let merged:Int
+    let peak:Int
+    let targetKbps:Int
+}
 enum MediaError: Error { case failed }
 final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     let queue = DispatchQueue(label:"mini.video.frames",qos:.userInteractive)
@@ -12,6 +18,17 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream:SCStream?
     var encoder:VTCompressionSession?
     var force=true, active=true
+    private var connected=false
+    // All access on queue. Only unencoded frames can be coalesced. Never
+    // throw away reference frames after passing them to VideoToolbox.
+    private var inFlight=0
+    private var peak=0
+    private var waiting=false
+    private var merged=0
+    private var latencies=[Double]()
+    private var lastKey=0.0
+    private var refreshPending=false
+    private var stillSource=false
     // Resolution changes replace the encoder on the serial frame queue.
     // Capture stays at the source resolution (up to QHD) for instant promotion
     // and a new key frame even when the desktop itself has stopped moving.
@@ -60,7 +77,10 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
             } else if let cmd=String(data:packet,encoding:.utf8){
                 queue.async { [weak self] in
                     guard let self=self else{return}
-                    if cmd=="K"{self.force=true}
+                    if cmd=="C"{
+                        self.connected=true
+                        self.requestKey()
+                    } else if cmd=="K" {self.requestKey()}
                     if cmd.hasPrefix("L "),let loss=Int(cmd.dropFirst(2)),let vt=self.encoder {
                         if loss>10 {self.rate=max(self.minimumRate,self.rate*3/4)}
                         else if loss<3 {self.rate=min(self.maximumRate,self.rate+self.maximumRate/40)}
@@ -68,6 +88,30 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
                     }
                 }
             }
+        }
+    }
+    private func requestKey(){
+        guard active,connected,!refreshPending else{return}
+        let wait=0.25-(ProcessInfo.processInfo.systemUptime-lastKey)
+        if wait>0{
+            refreshPending=true
+            queue.asyncAfter(deadline:.now()+wait){[weak self] in
+                guard let self=self else{return}
+                self.refreshPending=false
+                if ProcessInfo.processInfo.systemUptime-self.lastKey>=0.24{self.requestKey()}
+            }
+            return
+        }
+        force=true
+        if let latest=lastFrame {encode(latest)}
+    }
+    func report(_ done:@escaping (VideoReport)->Void){
+        queue.async { [self] in
+            let sorted=latencies.sorted()
+            let p95=sorted.isEmpty ? nil:sorted[(sorted.count-1)*95/100]
+            let result=VideoReport(encoderP95:p95,merged:merged,peak:peak,targetKbps:rate/1000)
+            latencies.removeAll(keepingCapacity:true);merged=0;peak=inFlight
+            done(result)
         }
     }
     func write(_ data:Data)throws {
@@ -202,10 +246,15 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
             try queue.sync { sourceSize=(2560,1440);try configure(height:height,fps:fps) }
             let t=DispatchSource.makeTimerSource(queue:queue)
             testTimer=t
-            t.schedule(deadline:.now(),repeating:cadence(fps))
+            stillSource=CommandLine.arguments.contains("--still")
+            t.schedule(deadline:.now(),repeating:stillSource ? .milliseconds(500):cadence(fps))
             let strideOffsets=Array(stride(from:45,to:1120,by:58))
             t.setEventHandler{ [weak self] in
                 guard let self=self else{return}
+                if self.stillSource,let image=self.lastFrame{
+                    if self.force || Date().timeIntervalSince(self.lastTime)>1.5 {self.encode(image)}
+                    return
+                }
                 var pixel:CVPixelBuffer?
                 let options=[kCVPixelBufferIOSurfacePropertiesKey:[:] as [String:String]] as CFDictionary
                 guard CVPixelBufferCreate(nil,2560,1440,kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,options,&pixel)==0,let pixel=pixel else{return}
@@ -227,6 +276,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
                     }
                 }
                 CVPixelBufferUnlockBaseAddress(pixel,[])
+                self.lastFrame=pixel
                 self.encode(pixel)
             }
             t.resume()
@@ -267,45 +317,80 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         encode(image)
     }
     private func encode(_ source:CVPixelBuffer){
-        guard active,let vt=encoder,let image=scaled(source) else{return}
+        guard active,connected,let vt=encoder else{return}
+        if inFlight>=2{
+            if waiting {merged+=1}
+            waiting=true
+            return
+        }
+        guard let image=scaled(source) else{return}
         let props=force ? [kVTEncodeFrameOptionKey_ForceKeyFrame:true] as CFDictionary:nil
+        if force {lastKey=ProcessInfo.processInfo.systemUptime}
         force=false
         lastTime=Date()
         count+=1
         let pts=CMClockGetTime(CMClockGetHostTimeClock())
+        inFlight+=1
+        peak=max(peak,inFlight)
+        let start=DispatchTime.now().uptimeNanoseconds
         let code=VTCompressionSessionEncodeFrame(vt,imageBuffer:image,presentationTimeStamp:pts,duration:.invalid,frameProperties:props,infoFlagsOut:nil){[weak self] status,_,sample in
-            guard let self=self,status==noErr,let sample=sample,let data=self.annexB(sample) else{return}
-            do{try self.write(data)}catch{DispatchQueue.main.async{ self.onFailure?() }}
+            guard let self=self else{return}
+            let ms=Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000
+            let packet=(status==noErr ? sample.flatMap(self.framedAnnexB):nil)
+            if let packet=packet {
+                do{try self.input.fileHandleForWriting.write(contentsOf:packet)}
+                catch{DispatchQueue.main.async{self.onFailure?()}}
+            }
+            self.queue.async {
+                self.inFlight-=1
+                guard self.active else{return}
+                if packet==nil {self.force=true}
+                else if self.latencies.count<1024 {self.latencies.append(ms)}
+                if self.waiting,let latest=self.lastFrame{
+                    self.waiting=false
+                    self.encode(latest)
+                }
+            }
         }
-        if code != noErr {DispatchQueue.main.async{ [weak self] in self?.onFailure?() }}
+        if code != noErr {
+            inFlight-=1
+            DispatchQueue.main.async{[weak self] in self?.onFailure?()}
+        }
     }
-    private func annexB(_ sample:CMSampleBuffer)->Data?{
+    // Write the length prefix, parameter sets and AVCC payload into a single
+    // owned packet. Replace the NAL lengths in our copy, never the source.
+    private func framedAnnexB(_ sample:CMSampleBuffer)->Data?{
         guard let block=sample.dataBuffer,let format=sample.formatDescription else{return nil}
         let n=CMBlockBufferGetDataLength(block)
         guard n>4,n<8*1024*1024 else{return nil}
-        var bytes=Data(count:n)
-        let ok=bytes.withUnsafeMutableBytes {CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:n,destination:$0.baseAddress!)}
-        guard ok==0 else{return nil}
-        var out=Data()
-        let prefix:[UInt8]=[0,0,0,1]
+        var packet=Data(count:4)
+        packet.reserveCapacity(n+512)
         let att=CMSampleBufferGetSampleAttachmentsArray(sample,createIfNecessary:false) as? [[CFString:Any]]
         if att?.first?[kCMSampleAttachmentKey_NotSync] as? Bool != true {
             for i in 0..<2 {
                 var p:UnsafePointer<UInt8>?,len=0
                 var header:Int32=0
                 guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format,parameterSetIndex:i,parameterSetPointerOut:&p,parameterSetSizeOut:&len,parameterSetCountOut:nil,nalUnitHeaderLengthOut:&header)==noErr,header==4,let p=p else{return nil}
-                out.append(contentsOf:prefix);out.append(p,count:len)
+                packet.append(contentsOf:[0,0,0,1]);packet.append(p,count:len)
             }
         }
-        var offset=0
-        while offset+4<=n {
-            let length=bytes[offset..<(offset+4)].reduce(0){$0*256+Int($1)}
-            offset+=4
-            guard length>0,offset+length<=n else{return nil}
-            out.append(contentsOf:prefix);out.append(bytes[offset..<(offset+length)])
-            offset+=length
+        let start=packet.count
+        guard start+n-4 <= 8*1024*1024 else{return nil}
+        packet.count=start+n
+        let valid=packet.withUnsafeMutableBytes { (buf:UnsafeMutableRawBufferPointer)->Bool in
+            guard let dst=buf.baseAddress,
+                CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:n,destination:dst.advanced(by:start))==noErr else{return false}
+            buf.storeBytes(of:UInt32(buf.count-4).bigEndian,as:UInt32.self)
+            var offset=start
+            while offset+4<=buf.count{
+                let length=Int(UInt32(bigEndian:buf.loadUnaligned(fromByteOffset:offset,as:UInt32.self)))
+                guard length>0, length<=buf.count-offset-4 else{return false}
+                buf.storeBytes(of:UInt32(1).bigEndian,toByteOffset:offset,as:UInt32.self)
+                offset+=4+length
+            }
+            return offset==buf.count
         }
-        return offset==n ? out:nil
+        return valid ? packet:nil
     }
     func stop(){
         onFailure=nil

@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -74,6 +75,13 @@ func run() error {
 		return err
 	}
 	defer pc.Close()
+	// A still desktop may not produce another frame. Wake the capture side
+	// from the peer state callback, independent of the frame reader.
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if state == webrtc.PeerConnectionStateConnected {
+			fmt.Println("C")
+		}
+	})
 	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, "screen", "desktop")
 	if err != nil {
 		return err
@@ -105,6 +113,8 @@ func run() error {
 	if err = json.NewEncoder(os.Stdout).Encode(map[string]string{"sdp": sdp}); err != nil {
 		return err
 	}
+	origin := time.Now()
+	var spreadUntil atomic.Int64
 	go func() {
 		for {
 			packets, _, e := sender.ReadRTCP()
@@ -117,6 +127,9 @@ func run() error {
 					fmt.Println("K")
 				case *rtcp.ReceiverReport:
 					for _, report := range x.Reports {
+						if report.FractionLost > 0 {
+							spreadUntil.Store(int64(time.Since(origin) + 4*time.Second))
+						}
 						fmt.Println("L", report.FractionLost)
 					}
 				}
@@ -126,9 +139,7 @@ func run() error {
 	// Desktop frames arrive irregularly. Apply elapsed ticks to this frame,
 	// so a long idle interval never becomes a delay on the next keystroke.
 	packetizer := rtp.NewPacketizerWithOptions(1180, &codecs.H264Payloader{}, rtp.NewRandomSequencer(), 90000)
-	origin := time.Now()
 	var previous int64
-	connected := false
 	for {
 		frame, e := block(input, 8<<20)
 		if e != nil {
@@ -139,25 +150,34 @@ func run() error {
 			return errors.New("failed")
 		}
 		if state != webrtc.PeerConnectionStateConnected {
-			connected = false
 			continue
-		}
-		if !connected {
-			fmt.Println("K")
-			connected = true
 		}
 		ticks := time.Since(origin).Microseconds() * 90 / 1000
 		if ticks <= previous {
 			ticks = previous + 1
 		}
 		packetizer.SkipSamples(uint32(ticks - previous))
+		// A congested path cannot absorb keyframes as one UDP burst.
+		// Space large frames in small batches, never wait past the next frame.
+		packets := packetizer.Packetize(frame, 0)
+		span := burstSpan(len(packets), time.Duration(ticks-previous)*time.Second/90000, int64(time.Since(origin)) < spreadUntil.Load())
 		previous = ticks
-		for _, pkt := range packetizer.Packetize(frame, 0) {
+		start := time.Now()
+		for i, pkt := range packets {
+			if span != 0 && i != 0 && i%4 == 0 {
+				time.Sleep(span*time.Duration(i)/time.Duration(len(packets)) - time.Since(start))
+			}
 			if err = track.WriteRTP(pkt); err != nil {
 				return err
 			}
 		}
 	}
+}
+func burstSpan(n int, frame time.Duration, loss bool) time.Duration {
+	if !loss || n < 9 {
+		return 0
+	}
+	return min(32*time.Millisecond, frame*2/3, time.Duration(n)*time.Millisecond)
 }
 func main() {
 	if run() != nil {

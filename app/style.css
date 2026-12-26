@@ -2048,6 +2048,8 @@ textarea {
 }
 
 .playbackTiming {
+  white-space: pre-line;
+  line-height: 1.65;
   color: #eef1f5;
   font-size: 12px;
   margin: 8px 0;

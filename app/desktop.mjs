@@ -1650,17 +1650,44 @@ export class AdaptiveVideo {
       (now.framesDropped ?? 0) - (prev.framesDropped ?? 0),
     );
     const decoded = now.framesDecoded - prev.framesDecoded;
+    // A single long freeze accompanied by loss is more meaningful than
+    // one noisy jitter sample. Keep the resolution and shed motion first.
+    const frozen =
+      (now.totalFreezesDuration ?? 0) - (prev.totalFreezesDuration ?? 0);
+    if (
+      autoRate &&
+      this.fps === 60 &&
+      lost > 0 &&
+      (frozen >= 0.18 || drops >= 6)
+    ) {
+      this.fps = 30;
+      this.cooldown = 2;
+      this.good = this.poor = 0;
+      return;
+    }
+    // Receiver jitterBufferDelay is retrospective. Do not immediately downshift
+    // again for delayed frames when fresh packets are arriving cleanly.
+    const recovered =
+      lost === 0 &&
+      drops === 0 &&
+      stats.jitter <= 6 &&
+      stats.decoding != null &&
+      stats.decoding < 10 &&
+      decoded >= 8;
     const congested =
-      loss >= 0.03 ||
+      (loss >= 0.03 && received + lost >= 25) ||
       stats.jitter >= 45 ||
-      stats.buffered >= 85 ||
+      (stats.buffered >= 85 && !recovered) ||
       stats.decoding >= (this.fps === 60 ? 16 : 28) ||
       (drops >= 3 && drops / (drops + decoded) > 0.12);
+    const freezes = (now.freezeCount ?? 0) - (prev.freezeCount ?? 0);
     const healthy =
       loss < 0.01 &&
+      (lost === 0 || received >= 400) &&
+      freezes === 0 &&
       stats.jitter < 22 &&
       stats.buffered != null &&
-      stats.buffered < 55 &&
+      (stats.buffered < 55 || (recovered && stats.buffered < 210)) &&
       stats.decoding != null &&
       stats.decoding <
         (autoRate && (!autoSize || this.height === 1440) && this.fps === 30
@@ -1679,7 +1706,7 @@ export class AdaptiveVideo {
     } else if (this.good >= 3) {
       if (autoRate && this.fps === 15) this.fps = 30;
       else if (autoSize && this.height < 1440) this.height += 360;
-      else if (autoRate && this.fps === 30) this.fps = 60;
+      else if (autoRate && this.fps === 30 && decoded >= 8) this.fps = 60;
       else return;
     } else return;
     this.cooldown = 1;
@@ -1824,12 +1851,15 @@ function videoControls(r, choice, menu, put) {
     if (!s) return;
     clearTimeout(s.timeout);
     clearInterval(s.timer);
+    clearInterval(s.poll);
+    s.clearVisibility?.();
     s.observer.disconnect();
     s.pc.close();
     s.video.srcObject = null;
     s.video.remove();
     r.videoStats = null;
     r.videoSize = null;
+    r.encoderStats = null;
     if (s.requested) r.media("stop").catch(() => {});
     if (r.videoActive) {
       r.videoActive = false;
@@ -1888,93 +1918,128 @@ function videoControls(r, choice, menu, put) {
     function fail(reason) {
       if (active === s) stop(reason);
     }
-    let previous = null;
-    let last = 0,
-      bad = 0,
-      failures = 0;
+    let previous = null,
+      failures = 0,
+      lastProgress = performance.now();
+    let displayed = 0,
+      lastPaintTotal = 0,
+      paintTime = 0;
+    const resetDisplay = () => {
+      previous = null;
+      lastProgress = performance.now();
+      paintTime = 0;
+      lastPaintTotal = displayed;
+    };
+    document.addEventListener("visibilitychange", resetDisplay);
+    s.clearVisibility = () =>
+      document.removeEventListener("visibilitychange", resetDisplay);
 
+    // Sampling is local. Only the normal three-second lease and real profile
+    // changes cross the network. Do not let stalled HTTP hide stalled media.
     s.refresh = () => {
       if (s.checking) s.refreshPending = true;
-      else heartbeat(true);
+      else heartbeat();
     };
-    async function heartbeat(manual = false) {
+    async function heartbeat() {
       if (active !== s || s.checking) return;
       s.checking = true;
       try {
         const { height, fps } = s.auto;
-        await r.media("alive", undefined, height, fps);
+        const response = await r.media("alive", undefined, height, fps);
         if (active !== s) return;
         failures = 0;
+        r.encoderStats = response?.video;
         s.limit = fps;
         s.showSize?.();
-        if (manual) {
-          previous = null;
-          return;
-        }
-        const reports = await pc.getStats();
-        const interval = (v, total, count) => {
-          const before = previous?.ssrc === v.ssrc ? previous : null;
-          const n = v[count] - (before?.[count] ?? 0);
-          const elapsed = v[total] - (before?.[total] ?? 0);
-          return n > 0 && Number.isFinite(elapsed) && elapsed >= 0
-            ? (1000 * elapsed) / n
-            : null;
-        };
-        for (const v of reports.values())
-          if (v.type === "inbound-rtp" && v.kind === "video") {
-            if (!document.hidden && last && v.framesDecoded === last) bad++;
-            else bad = 0;
-            last = v.framesDecoded;
-            if (bad >= 2) return fail("视频停止更新，已恢复 VNC。");
-            if (active === s)
-              r.videoStats = {
-                fps:
-                  previous?.ssrc === v.ssrc && v.timestamp > previous.timestamp
-                    ? Math.max(
-                        0,
-                        Math.round(
-                          (1000 * (v.framesDecoded - previous.framesDecoded)) /
-                            (v.timestamp - previous.timestamp),
-                        ),
-                      )
-                    : null,
-                bytes: v.bytesReceived,
-                buffered: interval(
-                  v,
-                  "jitterBufferDelay",
-                  "jitterBufferEmittedCount",
-                ),
-                decoding: interval(v, "totalDecodeTime", "framesDecoded"),
-                jitter: Math.round(1000 * v.jitter),
-                lost: v.packetsLost,
-                at: performance.now(),
-              };
-            if (
-              active === s &&
-              !s.refreshPending &&
-              !document.hidden &&
-              (quality === "auto" || frameRate === "auto")
-            ) {
-              s.auto.sample(
-                v,
-                previous,
-                r.videoStats,
-                quality === "auto",
-                frameRate === "auto",
-              );
-              if (s.auto.height !== height || s.auto.fps !== fps)
-                s.refreshPending = true;
-            }
-            previous = v;
-          }
       } catch {
         if (++failures >= 2) fail("媒体助手连接中断，已恢复 VNC。");
       } finally {
         s.checking = false;
         if (s.refreshPending && active === s) {
           s.refreshPending = false;
-          queueMicrotask(() => heartbeat(true));
+          queueMicrotask(heartbeat);
         }
+      }
+    }
+    async function poll() {
+      if (active !== s || s.polling) return;
+      s.polling = true;
+      try {
+        const reports = await pc.getStats();
+        if (active !== s) return;
+        const now = performance.now();
+        if (document.hidden) {
+          previous = null;
+          lastProgress = now;
+          return;
+        }
+        const transport = Array.from(reports.values()).find(
+          (v) => v.type === "transport" && v.selectedCandidatePairId,
+        );
+        const pair = transport
+          ? reports.get(transport.selectedCandidatePairId)
+          : null;
+        for (const v of reports.values()) {
+          if (v.type !== "inbound-rtp" || v.kind !== "video") continue;
+          const old = previous?.ssrc === v.ssrc ? previous : null;
+          const interval = (total, count) => {
+            const n = v[count] - (old?.[count] ?? 0);
+            const elapsed = v[total] - (old?.[total] ?? 0);
+            return n > 0 && Number.isFinite(elapsed) && elapsed >= 0
+              ? (1000 * elapsed) / n
+              : null;
+          };
+          if (!old || v.framesDecoded !== old.framesDecoded) lastProgress = now;
+          r.videoStats = {
+            presented: paintTime
+              ? Math.round(
+                  (1000 * (displayed - lastPaintTotal)) / (now - paintTime),
+                )
+              : null,
+            mediaRTT:
+              pair?.currentRoundTripTime != null
+                ? Math.round(1000 * pair.currentRoundTripTime)
+                : null,
+            fps:
+              old && v.timestamp > old.timestamp
+                ? Math.max(
+                    0,
+                    Math.round(
+                      (1000 * (v.framesDecoded - old.framesDecoded)) /
+                        (v.timestamp - old.timestamp),
+                    ),
+                  )
+                : null,
+            bytes: v.bytesReceived,
+            buffered: interval("jitterBufferDelay", "jitterBufferEmittedCount"),
+            decoding: interval("totalDecodeTime", "framesDecoded"),
+            jitter: Math.round(1000 * v.jitter),
+            lost: v.packetsLost,
+            at: now,
+          };
+          if (
+            !s.refreshPending &&
+            (quality === "auto" || frameRate === "auto")
+          ) {
+            const { height, fps } = s.auto;
+            s.auto.sample(
+              v,
+              previous,
+              r.videoStats,
+              quality === "auto",
+              frameRate === "auto",
+            );
+            if (s.auto.height !== height || s.auto.fps !== fps) s.refresh();
+          }
+          previous = v;
+          paintTime = now;
+          lastPaintTotal = displayed;
+        }
+        if (now - lastProgress > 6300) fail("视频停止更新，已恢复 VNC。");
+      } catch {
+        /* Optional statistics are independent of connection health. */
+      } finally {
+        s.polling = false;
       }
     }
     try {
@@ -2045,9 +2110,13 @@ function videoControls(r, choice, menu, put) {
           s.showSize = showSize;
           video.onresize = showSize;
           showSize();
+          lastProgress = performance.now();
           s.timer = setInterval(heartbeat, 3000);
+          s.poll = setInterval(poll, 1000);
           heartbeat();
+          poll();
         }
+        displayed++;
         r.visualUpdate();
         video.requestVideoFrameCallback(painted);
       };
@@ -2239,12 +2308,19 @@ function touchControls(r) {
   function magnify(level, point, target) {
     const old = zoom;
     zoom = r.touchZoom = clamp(level, 1, 4);
-    if (old !== zoom) r._display.scale *= zoom / old;
+    if (old !== zoom) {
+      // Viewport changes can race the noVNC resize observer. Compute the
+      // absolute fit from the live viewport, not the old orientation's scale.
+      const view = screen.getBoundingClientRect();
+      r._display.scale =
+        zoom * Math.min(view.width / r._fbWidth, view.height / r._fbHeight);
+    }
     button("zoom").textContent = Number(zoom.toFixed(1)) + "×";
     const b = box();
     scroller.scrollLeft += b.left + point.x * b.width - target.x;
     scroller.scrollTop += b.top + point.y * b.height - target.y;
     paint();
+    r.positionVideo?.();
   }
   const mid = ([a, b]) => ({
     x: (a.clientX + b.clientX) / 2,
@@ -2531,6 +2607,7 @@ function touchControls(r) {
       h > innerWidth * 0.57 + 255 && innerWidth <= 1024,
     );
     paint();
+    r.positionVideo?.();
   }
   if (viewport) {
     on(viewport, "resize", resize);
@@ -2635,6 +2712,10 @@ export function monitor(r, output) {
     const m = r.timings;
     r.timings = timings();
     if (document.hidden) return;
+    for (const k of ["engine", "wait", "paint", "peak", "flip", "decode"]) {
+      fields[k].hidden = fields[k].previousElementSibling.hidden =
+        !!r.videoActive;
+    }
     fields.size.textContent = r._fbWidth + " × " + r._fbHeight;
     fields.network.textContent =
       latency === null ? "暂不可用" : latency + " ms";
@@ -2682,11 +2763,26 @@ export function monitor(r, output) {
           );
         prevVideo = v;
       }
-      fields.engine.textContent = "暂停";
-      for (const k of ["wait", "paint", "peak", "flip", "decode"])
-        fields[k].textContent = "—";
+      const enc = r.encoderStats;
+      if (enc) playback.textContent += " · 编码 P95 " + ms(enc.encoderP95);
+      if (v)
+        playback.textContent +=
+          "\n媒体往返 " +
+          (v.mediaRTT == null ? "—" : v.mediaRTT + " ms") +
+          " · 呈现回调 " +
+          (v.presented ?? "—") +
+          " 次/秒";
       note.textContent = v
-        ? "视频抖动 " +
+        ? (enc
+            ? "在编峰值 " +
+              enc.peak +
+              " 帧 · 合并 " +
+              enc.merged +
+              " 帧 · 目标 " +
+              (enc.targetKbps / 1000).toFixed(1) +
+              " Mbps。"
+            : "") +
+          "视频抖动 " +
           v.jitter +
           " ms · 累计丢包 " +
           v.lost +

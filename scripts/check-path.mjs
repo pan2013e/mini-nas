@@ -293,10 +293,12 @@ try {
   assert.equal(remember.length, 1);
   console.log("Live browser resolution changes without reconnect passed");
   await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForFunction(() =>
+    document.getElementById("viewer").classList.contains("hasPad"),
+  );
   await p.tap('[data-tap="zoom"]');
-  await p.waitForTimeout(200);
-  const verifyTouchVideo = () =>
-    p.evaluate(() => {
+  await p.waitForFunction(
+    () => {
       const video = document.querySelector(".wanVideo").getBoundingClientRect();
       const canvas = document
         .querySelector("#screen canvas")
@@ -306,8 +308,10 @@ try {
           (k) => Math.abs(video[k] - canvas[k]) < 1,
         ) && video.width > innerWidth * 1.8
       );
-    });
-  assert.ok(await verifyTouchVideo(), "zoomed video must follow canvas");
+    },
+    null,
+    { timeout: 1200 },
+  );
   await p.touchscreen.tap(165, 150);
   await p.tap('[data-tap="zoom"]');
   await p.tap('[data-tap="keyboard"]');
@@ -321,6 +325,15 @@ try {
   console.log(
     "Touch video alignment and telemetry",
     await p.locator(".playbackTiming").textContent(),
+  );
+  await p.waitForFunction(() =>
+    /编码 P95 [0-9.]+ ms/.test(
+      document.querySelector(".playbackTiming").textContent,
+    ),
+  );
+  assert.match(
+    await p.locator(".playbackTiming").textContent(),
+    /呈现回调 \d+ 次/,
   );
   assert.match(await p.locator("#streamStats").textContent(), /2560×1440/);
   console.log(await p.locator("#streamStats").textContent());

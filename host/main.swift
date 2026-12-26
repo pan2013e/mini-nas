@@ -26,7 +26,7 @@ let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
 struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var video:VideoReport?}
 var encoder:Encoder?
 var owner:String?
 var deadline=Date()
@@ -129,9 +129,10 @@ func setImage(_ data:Data)->Bool{
         deadline=Date().addingTimeInterval(35)
         DispatchQueue.main.async{begin(sdp,id:id,prior:request.prior==true,height:request.height ?? 1080,fps:request.fps ?? 30)}
     case "alive" where owner==session && pending==nil:
-        encoder?.changeVideo(height:request.height,fps:request.fps)
+        guard let live=encoder else{finish(id,Response(ok:false,error:"视频会话已结束。"));return}
         deadline=Date().addingTimeInterval(12)
-        finish(id,Response())
+        live.report{report in finish(id,Response(video:report))}
+        live.changeVideo(height:request.height,fps:request.fps)
     case "stop" where owner==session:
         stop("已取消");finish(id,Response())
     default:finish(id,Response(ok:false,error:"视频会话已结束。"))
