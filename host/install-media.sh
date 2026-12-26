@@ -55,5 +55,10 @@ if [[ -d "$target" ]];then mv "$target" "$build/previous.backup";fi
 if [[ -f "$plist" ]];then cp -p "$plist" "$build/previous.plist";fi
 mv "$bundle" "$target"
 cp "$build/agent.plist" "$plist"
-launchctl bootstrap "$domain" "$plist"
+# bootout may return before the previous agent has finished shutting down.
+# Give launchd time to remove the previous registration before retrying.
+if ! launchctl bootstrap "$domain" "$plist"; then
+  sleep 2
+  launchctl bootstrap "$domain" "$plist"
+fi
 echo "Installed. Open Mini NAS Media to request screen recording permission for WebRTC."
