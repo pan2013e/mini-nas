@@ -2013,6 +2013,8 @@ function videoControls(r, choice, menu, put) {
   function profileForSession(startup = 0) {
     const profile = new AdaptiveVideo(startup);
     if (quality !== "auto") profile.height = Number(quality);
+    else if ((navigator.maxTouchPoints || matchMedia("(pointer: coarse)").matches) && Math.min(innerWidth,innerHeight)<=600)
+      profile.height=720; // conservative first frame; promotion still follows real stats
     if (frameRate !== "auto") profile.fps = Number(frameRate);
     return profile;
   }
@@ -2083,6 +2085,8 @@ function videoControls(r, choice, menu, put) {
     }
     if (!s) return;
     clearTimeout(s.timeout);
+    clearTimeout(s.firstCheck);
+    s.playButton?.remove();
     clearInterval(s.timer);
     clearInterval(s.poll);
     s.clearVisibility?.();
@@ -2109,7 +2113,7 @@ function videoControls(r, choice, menu, put) {
       }
     }
     if (message && !disposed) {
-      r.inputWarning?.("已返回 VNC");
+      r.inputWarning?.(message);
       menu.hidden = false;
       document
         .getElementById("deskOptions")
@@ -2150,6 +2154,8 @@ function videoControls(r, choice, menu, put) {
     s.position = position;
     function fail(reason) {
       if (active !== s) return;
+      if (/已有视频会话|视频已启动/.test(reason))
+        reason = "WebRTC 正被占用。请在另一台设备或标签页切回 VNC，再在这里重试。";
       const resume =
         r.videoActive &&
         r.screenApproved &&
@@ -2234,7 +2240,7 @@ function videoControls(r, choice, menu, put) {
           ? reports.get(transport.selectedCandidatePairId)
           : null;
         for (const v of reports.values()) {
-          if (v.type !== "inbound-rtp" || v.kind !== "video") continue;
+          if (v.type !== "inbound-rtp" || (v.kind ?? v.mediaType) !== "video") continue;
           const old = previous?.ssrc === v.ssrc ? previous : null;
           const interval = (total, count) => {
             const n = v[count] - (old?.[count] ?? 0);
@@ -2243,7 +2249,8 @@ function videoControls(r, choice, menu, put) {
               ? (1000 * elapsed) / n
               : null;
           };
-          if (!old || v.framesDecoded !== old.framesDecoded) lastProgress = now;
+          if (!old || (Number.isFinite(v.framesDecoded) && v.framesDecoded !== old.framesDecoded))
+            lastProgress = now;
           const discarded =
             video.getVideoPlaybackQuality?.().droppedVideoFrames;
           r.videoStats = {
@@ -2319,36 +2326,67 @@ function videoControls(r, choice, menu, put) {
         r.screenApproved ? "正在连接视频…" : "请在 Mac 确认传输",
       );
       video.className = "wanVideo";
-      video.muted = true;
-      video.autoplay = true;
-      video.playsInline = true;
-      video.hidden = true;
+      // Some mobile WebKit versions won't present frames on display:none.
+      // Keep layout active, but leave VNC visible until a frame is decoded.
+      video.defaultMuted = video.muted = video.autoplay = video.playsInline = true;
+      for (const key of ["muted","playsinline","webkit-playsinline","autoplay"])
+        video.setAttribute(key,"");
+      video.dataset.pending="";
+      video.style.opacity = "0.001";
       document.getElementById("viewer").append(video);
+      position();
       s.observer.observe(canvas);
       s.observer.observe(document.getElementById("screen"));
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === "failed")
           fail("无法建立直连，请检查 Tailnet 或局域网。");
       };
-      pc.ontrack = ({ track }) => {
-        if (active !== s) return;
+      function askToPlay() {
+        if (active !== s || s.playButton || r.videoActive) return;
+        clearTimeout(s.timeout);
+        s.timeout=setTimeout(()=>fail("等待点击播放超时，已保留 VNC。"),30000);
+        const play = s.playButton = document.createElement("button");
+        play.type="button";
+        play.className="rtcPlay";
+        play.textContent="点击播放 WebRTC";
+        play.onclick=()=>{
+          if (active!==s) return;
+          video.play().then(()=>{ if(active===s) checkFirst(); })
+            .catch(()=>fail("Safari 未允许播放，请检查自动播放或低电量模式。"));
+        };
+        info.textContent="浏览器需要一次点击才能播放。";
+        info.append(" ",play);
+        menu.hidden=false;
+        document.getElementById("deskOptions").setAttribute("aria-expanded","true");
+        r.inputWarning?.("请在选项里点击播放 WebRTC");
+      }
+      pc.ontrack = ({ track, streams }) => {
+        if (active !== s || track.kind !== "video") return;
         track.onended = () => fail("视频轨道已关闭。");
-        video.srcObject = new MediaStream([track]);
-        video.play().catch(() => fail("浏览器不允许播放视频。"));
+        s.track=track;
+        video.srcObject = streams?.[0] || new MediaStream([track]);
+        video.play().catch((error) => {
+          if(active!==s || r.videoActive)return;
+          if(error.name==="NotAllowedError" || error.name==="AbortError")askToPlay();
+          else fail("无法播放 WebRTC 视频 · "+error.name);
+        });
       };
       const painted = () => {
-        if (active !== s) return;
+        if (active !== s || video.paused) return;
         if (!r.videoActive) {
+          if (!video.videoWidth || !video.videoHeight || !r._fbHeight || !r._fbWidth) return;
           if (
-            !video.videoWidth ||
             Math.abs(
               video.videoWidth / video.videoHeight - r._fbWidth / r._fbHeight,
             ) > 0.02
           )
             return fail("主屏幕与 VNC 画面尺寸不匹配。");
           clearTimeout(s.timeout);
+          clearTimeout(s.firstCheck);
+          s.playButton?.remove();
           position();
-          video.hidden = false;
+          delete video.dataset.pending;
+          video.style.opacity = "";
           r.videoActive = true;
           r.cancelPull();
           // Automatic fallback and teardown never overwrite a manual choice.
@@ -2380,35 +2418,73 @@ function videoControls(r, choice, menu, put) {
           video.onresize = showSize;
           showSize();
           lastProgress = performance.now();
-          s.timer = setInterval(heartbeat, 3000);
+          s.timer ??= setInterval(heartbeat, 3000);
           s.poll = setInterval(poll, 1000);
           heartbeat();
           poll();
         }
+        lastProgress=performance.now();
         displayed++;
         r.visualUpdate();
-        video.requestVideoFrameCallback?.(painted);
       };
-      if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(painted);
-      else {
-        const first=()=>{if(video.videoWidth&&video.videoHeight&&!r.videoActive)painted()};
-        video.addEventListener("loadeddata",first,{once:true});
-        video.addEventListener("playing",first,{once:true});
-        video.ontimeupdate=()=>{if(active===s)r.visualUpdate()};
+      // Do not depend on either frame callbacks or framesDecoded stats alone.
+      // WebKit may advertise these but omit them for a MediaStream.
+      function checkFirst() {
+        if(active!==s || r.videoActive || video.paused || video.readyState<2) return;
+        if(video.videoWidth && video.videoHeight)painted();
       }
+      let frameCallbacks=false;
+      if(typeof video.requestVideoFrameCallback==="function"){
+        const frame=()=>{
+          if(active!==s)return;
+          frameCallbacks=true;
+          painted();
+          video.requestVideoFrameCallback(frame);
+        };
+        video.requestVideoFrameCallback(frame);
+      }
+      for(const event of ["loadeddata","canplay","playing","resize"])
+        video.addEventListener(event,()=>{
+          if(active!==s||r.videoActive)return;
+          clearTimeout(s.firstCheck);
+          s.firstCheck=setTimeout(checkFirst,180);
+        });
+      video.ontimeupdate=()=>{
+        if(active!==s || video.paused || video.readyState<2)return;
+        if(!r.videoActive) checkFirst();
+        else if(!frameCallbacks && video.currentTime!==s.videoTime){
+          lastProgress=performance.now();
+          r.visualUpdate();
+        }
+        s.videoTime=video.currentTime;
+      };
       const receiver = pc.addTransceiver("video", { direction: "recvonly" });
-      const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs || [];
-      const h264 = codecs.filter(
-        (c) =>
-          c.mimeType.toLowerCase() === "video/h264" &&
-          c.sdpFmtpLine?.includes("packetization-mode=1"),
-      );
-      if (!h264.length) throw Error("浏览器缺少 H.264 支持。");
-      receiver.setCodecPreferences([
-        ...h264,
-        ...codecs.filter((c) => c.mimeType === "video/rtx"),
-      ]);
-      const offer = await pc.createOffer();
+      // Codec preference APIs are optional. The offer, not a missing fmtp
+      // property in capabilities, determines whether H.264 can be negotiated.
+      let preferred=false;
+      if(typeof receiver.setCodecPreferences==="function"){
+        try {
+          const codecs = globalThis.RTCRtpReceiver?.getCapabilities?.("video")?.codecs || [];
+          const baseline = c=>/profile-level-id=42/i.test(c.sdpFmtpLine);
+          const h264=codecs.filter(c=>c.mimeType?.toLowerCase()==="video/h264" &&
+            /packetization-mode\s*=\s*1(?:\s*;|\s*$)/i.test(c.sdpFmtpLine))
+            .sort((a,b)=>Number(baseline(b))-Number(baseline(a)));
+          if(h264.length){
+            receiver.setCodecPreferences([
+              ...h264,...codecs.filter(c=>c.mimeType?.toLowerCase()==="video/rtx")
+            ]);
+            preferred=true;
+          }
+        } catch { /* Use native offer ordering if this codec subset is rejected. */ }
+      }
+      let offer;
+      try { offer=await pc.createOffer(); }
+      catch(error){if(!preferred)throw error;}
+      if(preferred && !offer?.sdp?.includes("H264/90000")){
+        receiver.setCodecPreferences([]);
+        offer=await pc.createOffer();
+      }
+      if(!offer.sdp?.includes("H264/90000"))throw Error("浏览器没有提供 H.264 视频编码。");
       await pc.setLocalDescription(offer);
       if (active !== s) return;
       s.requested = true;
@@ -2416,7 +2492,22 @@ function videoControls(r, choice, menu, put) {
       const { sdp } = await r.media("start", offer.sdp, s.auto.height, s.limit);
       r.screenApproved = true;
       if (active !== s) return;
-      s.timeout = setTimeout(() => fail("视频首帧超时，已保留 VNC。"), 10500);
+      s.timer=setInterval(heartbeat,3000);
+      s.timeout = setTimeout(async () => {
+        if(active!==s || r.videoActive || s.playButton)return;
+        checkFirst();
+        if(active!==s || r.videoActive)return;
+        if(!["connected","completed"].includes(pc.iceConnectionState) && pc.connectionState!=="connected")
+          return fail("WebRTC 未建立直连，请检查局域网或 Tailnet 的 UDP 连接。");
+        if(video.paused && s.track)return askToPlay();
+        let received=false;
+        try {
+          const reports=await pc.getStats();
+          received=Array.from(reports.values()).some(v=>v.type==="inbound-rtp" && v.bytesReceived>0);
+        }catch{}
+        if(active!==s || r.videoActive || s.playButton)return;
+        fail(received?"已收到画面，但 H.264 首帧未解码。请尝试 720p。":"已连接，但没有收到视频数据。");
+      }, 10500);
       await pc.setRemoteDescription({ type: "answer", sdp });
     } catch (e) {
       fail(e.message || "WebRTC 不可用。");
@@ -2580,8 +2671,9 @@ function touchControls(r) {
       clientY: b.y + y * b.height,
       buttons: 0,
       deltaMode: 0,
-      deltaX: dx,
-      deltaY: dy,
+      // Touch only. Keep physical mouse and trackpad wheel units unchanged.
+      deltaX: dx * 1.5,
+      deltaY: dy * 1.5,
     });
   }
   function magnify(level, point, target) {

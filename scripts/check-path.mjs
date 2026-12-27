@@ -487,7 +487,7 @@ try {
   await p.waitForFunction(
     () =>
       document.querySelector(".wanVideo")?.currentTime > 1 &&
-      !document.querySelector(".wanVideo").hidden,
+      !document.querySelector(".wanVideo").hasAttribute("data-pending"),
   );
   // Exercise the receiver policy separately from the real decoder below.
   const heights = await p.evaluate(async () => {
@@ -794,7 +794,7 @@ try {
     await p.waitForSelector("#password");
     assert.equal(await p.locator(".wanVideo").count(), 0);
     await macLogin();
-    await p.waitForSelector(".wanVideo:not([hidden])");
+    await p.waitForSelector(".wanVideo:not([data-pending])");
     assert.equal(await selection(), "rtc");
     assert.equal(await quality.inputValue(), "1440");
     assert.equal(await fps.inputValue(), "60");

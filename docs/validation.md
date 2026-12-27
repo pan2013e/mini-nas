@@ -30,3 +30,16 @@ TEST_RUNTIME=mini-nas-review:runtime python3 -B scripts/check-files.py
 - 记录提交、测试环境、样本时长、画面尺寸及实际观测值。区分目标帧率和解码帧率、网络 RTT 和输入到显示的耗时、编解码负载和存储负载。
 - 进程终止、标记丢失、临时文件系统写满可以覆盖部分恢复分支。无法模拟硬盘写缓存、桥接芯片故障、线缆断开或重新枚举的全部行为。
 - 可在单独的验收任务中使用已备份的测试盘，检查随机 I/O、长时间混合读写、重启顺序、多客户端锁与真实设备恢复。在验收之前，候选存储实现不适合承载唯一副本。
+
+### 移动端 WebRTC
+
+在独立开发目录安装 scripts 的测试依赖与匹配的 Playwright WebKit 后，使用仅构建的媒体助手测试。下列脚本创建临时 IPC 密钥和合成视频源，不访问正式控制台、真实屏幕、麦克风或剪贴板。
+
+```sh
+for variant in normal constrained blocked busy; do
+  VARIANT="$variant" node scripts/check-webkit.mjs "$helper"
+done
+TEST_CHROME=1 node scripts/check-webkit.mjs "$helper"
+```
+
+检查正常首帧、缺失编解码偏好接口及首帧回调、播放被阻止后点击恢复、另一会话占用时保留 VNC。移动视口下的 macOS WebKit 无法替代 iOS 真机、低电量模式或真实跨网 UDP 路径。双指滚动与物理滚轮使用 `node scripts/check-desktop.mjs` 分别核对。

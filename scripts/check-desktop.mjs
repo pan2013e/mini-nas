@@ -769,11 +769,11 @@ try {
       const high = await swipe(128,pad.y+170,60);
       console.log("60px two-finger scroll ticks at 12/24/128", [low,normal,high].map(x=>x.length/2));
       const ticks = (steps,bit=16) => Array.from({length:steps},()=>[bit,0]).flat();
-      assert.deepEqual(low,ticks(7));
-      assert.deepEqual(normal,ticks(14));
-      assert.deepEqual(high,ticks(76));
-      assert.deepEqual(await swipe(128,pad.y+130,-20,1),ticks(25,8));
-      assert.deepEqual(await swipe(128,c.y+c.height/2,40),ticks(51));
+      assert.deepEqual(low,ticks(10));
+      assert.deepEqual(normal,ticks(21));
+      assert.deepEqual(high,ticks(115));
+      assert.deepEqual(await swipe(128,pad.y+130,-20,1),ticks(38,8));
+      assert.deepEqual(await swipe(128,c.y+c.height/2,40),ticks(76));
       // Slow parallel motion must not be mistaken for a pinch or a tap.
       wheels=[];
       await fingers("touchStart",[140,pad.y+130],[200,pad.y+130]);
@@ -781,7 +781,7 @@ try {
         await fingers("touchMove",[140,pad.y+130-i],[200,pad.y+130-i]);
       await fingers("touchEnd");
       await wait();
-      assert.deepEqual(wheels,ticks(7));
+      assert.deepEqual(wheels,ticks(11));
       console.log("Touch pad, direct screen, reversal, axis jitter and fine motion passed");
       await fingers("touchStart", [125, 156], [255, 156]);
       await fingers("touchMove", [55, 156], [325, 156]);
