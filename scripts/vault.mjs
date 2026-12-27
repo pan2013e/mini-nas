@@ -53,6 +53,9 @@ export function collect(base) {
       const file = path.join(base, name);
       const info = fs.lstatSync(file);
       if (info.isDirectory()) {
+        // smbd stores ephemeral per-process IPC here. Never archive live
+        // sockets or PID locks. Unknown special entries elsewhere fail closed.
+        if (name === "samba/private/msg.sock" || name === "samba/private/msg.lock") return;
         for (const part of fs.readdirSync(file).sort()) {
           if (part === ".DS_Store") continue;
           walk(name + "/" + part);
