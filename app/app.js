@@ -950,7 +950,7 @@ function shareRows(p, compact) {
         el(
           "span",
           targetName(r) +
-            (r.replica ? " · 版本副本" : "") +
+            (r.replica ? " · 手动备份" : "") +
             (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
             (r.mode === "stage"
               ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
@@ -1478,14 +1478,76 @@ async function updateDrives() {
     if ($("smbActual"))
       put("smbActual", v.smb ? "已检测到 SMB 端口" : "SMB 端口未监听");
     drawDrives(v.host);
+    drawFileTasks(v.host?.storage?.tasks);
   } catch {
     drawDrives(null);
+    drawFileTasks(null);
   } finally {
     driveLoading = false;
   }
 }
 setInterval(updateDrives, 30000);
+let backupQueuedUntil = 0;
+function drawFileTasks(status) {
+  if (!$("fileTasks") || !plan) return;
+  const selected = plan.shares.filter((r) => r.replica);
+  $("fileTasks").hidden =
+    !selected.length && !plan.shares.some((r) => r.mode === "stage");
+  const approved = status?.revision === plan.revision && status?.ready;
+  const label = Date.now() < backupQueuedUntil ? "pending" : status?.backup;
+  $("fileBackup").disabled =
+    !approved || !selected.length || ["pending", "running"].includes(label);
+  const note = {
+    pending: "已提交，等待本机处理",
+    running: "备份中",
+    done: "上次备份已完成",
+    failed: "备份未完成，请检查连接和后台日志",
+    unknown: "上次操作状态未知",
+  };
+  put(
+    "fileTaskStatus",
+    !selected.length
+      ? "未选择需要备份的目录。"
+      : !approved
+        ? "尚未就绪。请核对策略审批、目标卷和本机维护组件。"
+        : selected.length +
+          " 个目录可手动备份。" +
+          (note[label] || "仅在主动请求时创建。"),
+  );
+  const moves = approved ? Object.values(status.moved ?? {}) : [];
+  const sum = (k) => moves.reduce((s, m) => s + (m[k] || 0), 0);
+  put(
+    "fileMoveStatus",
+    moves.length
+      ? "上次在线转存 · 已移动 " +
+          sum("moved") +
+          " · 占用 " +
+          sum("busy") +
+          " · 最近修改 " +
+          sum("recent") +
+          " · 变化或冲突 " +
+          (sum("changed") + sum("conflict") + sum("unsafe"))
+      : "",
+  );
+}
+if ($("fileBackup"))
+  $("fileBackup").onclick = async () => {
+    const current = await stepUp(
+      "手动备份已选目录",
+      "只执行一次。请先停止写入并断开 SMB 会话。主机将在下一轮检查，备份期间共享会暂停。",
+    );
+    if (!current) return;
+    try {
+      await api("files/backup", { current, revision: plan.revision });
+      backupQueuedUntil = Date.now() + 30000;
+      $("fileBackup").disabled = true;
+      put("fileTaskStatus", "已提交，通常在五分钟内处理。");
+    } catch (e) {
+      put("fileTaskStatus", e.message);
+    }
+  };
 function draw() {
+  drawFileTasks(null);
   $("config").hidden = true;
   const total = budget(plan);
   put("budget", "缓存预算已分配 " + total + " / " + settings.cacheGiB + " GiB");
@@ -1501,7 +1563,8 @@ $("mode").onchange = () => {
     {
       direct: "直接放在硬盘或阵列上，不占缓存。",
       ssd: "只保留在 SSD，满时不自动溢出。请另做备份。",
-      stage: "新文件优先写缓存。维护时段停写后转存，草稿不会自动生效。",
+      stage:
+        "新文件先写入缓存。在线任务仅处理由 SMB 独占的共享，静置 10 分钟后才会转存。",
     }[$("mode").value],
   );
   if ($("targetField"))
@@ -1554,6 +1617,7 @@ async function save(remove) {
     if ($("replica")) data.replica = $("replica").checked;
     if (!data.exportSMB) data.rw = data.ro = "";
     plan = await api("save", data);
+    void updateDrives();
     $("editor").close();
     draw();
   } catch (e) {

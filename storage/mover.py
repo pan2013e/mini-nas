@@ -1,9 +1,9 @@
-"""Offline staging mover. The caller must quiesce *all* writers first.
+"""Shared copy and publish path for quiesced and guarded SMB staging.
 
 Run inside the isolated Linux storage container. Use directory-relative FDs,
 never overwrite an existing file, and prefer a duplicate to losing a source.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import fcntl
 import hashlib
@@ -54,14 +54,17 @@ def snapshot(s):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_nlink
 
 
-def digest(fd, target=None):
+def digest(fd, target=None, pace=None, limit=None):
     h = hashlib.sha256()
     os.lseek(fd, 0, os.SEEK_SET)
     while True:
-        data = os.read(fd, CHUNK)
+        data = os.read(fd, CHUNK if limit is None else min(CHUNK,limit))
+        if limit is not None: limit -= len(data)
         if not data:
             return h.digest()
         h.update(data)
+        if pace:
+            pace(len(data))
         if target is not None:
             buf = memoryview(data)
             while buf:
@@ -86,7 +89,10 @@ def metadata(src, dst):
         require(os.getxattr(dst, key) == data, 'attribute verification failed')
 
 
-def move_file(src, dst, name, guard, settle, reserve):
+def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scratch=None, pace=None):
+    # For live SMB, never create a temporary file in a visible branch.
+    require(transaction is None or scratch is not None, 'private scratch required')
+    scratch = dst if scratch is None else scratch
     original = os.stat(name, dir_fd=src, follow_symlinks=False)
     require(stat.S_ISREG(original.st_mode) and original.st_nlink == 1, 'unsafe source')
     require(not original.st_mode & 0o7000, 'unsupported file mode')
@@ -99,34 +105,39 @@ def move_file(src, dst, name, guard, settle, reserve):
             require(snapshot(original) == snapshot(os.fstat(source)) ==
                     snapshot(os.stat(name, dir_fd=src, follow_symlinks=False)), 'source changed')
         stable()
+        if transaction:
+            with transaction(original):
+                stable()
         free = os.fstatvfs(dst)
         require(free.f_frsize * free.f_bavail >= reserve + original.st_size, 'low space')
         tmp = '.mini-transfer-' + secrets.token_hex(16)
-        with opened(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, dst) as out:
+        with opened(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, scratch) as out:
             try:
-                expected = digest(source, out)
+                expected = digest(source,out,pace,original.st_size) if transaction else digest(source,out)
+                # A writer may have grown/truncated the source while we copied.
+                # Separate this ordinary retry from actual target corruption.
+                stable()
                 if (os.fstat(out).st_uid, os.fstat(out).st_gid) != (original.st_uid, original.st_gid):
                     os.fchown(out, original.st_uid, original.st_gid)
                 os.fchmod(out, stat.S_IMODE(original.st_mode))
                 os.utime(out, ns=(original.st_atime_ns, original.st_mtime_ns))
                 metadata(source, out)
                 os.fsync(out)
-                require(os.fstat(out).st_size == original.st_size and digest(out) == expected,
+                require(os.fstat(out).st_size == original.st_size and (digest(out, pace=pace) if pace else digest(out)) == expected,
                         'copy verification failed')
-                stable()
-                # Atomic NOREPLACE on the destination filesystem. An existing
-                # file or unsupported hard link leaves the source untouched.
-                require(os.path.samestat(os.fstat(out),os.stat(tmp,dir_fd=dst,follow_symlinks=False)),
-                        'temporary changed')
-                os.link(tmp, name, src_dir_fd=dst, dst_dir_fd=dst, follow_symlinks=False)
+                with transaction(original) if transaction else nullcontext():
+                    stable()
+                    require(os.path.samestat(os.fstat(out),os.stat(tmp,dir_fd=scratch,follow_symlinks=False)),
+                            'temporary changed')
+                    os.link(tmp,name,src_dir_fd=scratch,dst_dir_fd=dst,follow_symlinks=False)
+                    os.fsync(dst)
+                    stable()
+                    require(os.path.samestat(os.fstat(out),os.stat(name,dir_fd=dst,follow_symlinks=False)),
+                            'destination changed')
+                    os.unlink(name,dir_fd=src)
+                    os.fsync(src)
             finally:
-                os.unlink(tmp, dir_fd=dst)
-            os.fsync(dst)
-            stable()
-            require(os.path.samestat(os.fstat(out),os.stat(name,dir_fd=dst,follow_symlinks=False)),
-                    'destination changed')
-            os.unlink(name, dir_fd=src)
-            os.fsync(src)
+                os.unlink(tmp,dir_fd=scratch)
     return 'moved'
 
 

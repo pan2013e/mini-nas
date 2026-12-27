@@ -5,8 +5,14 @@ CMD ["node","storage.mjs"]
 FROM storage AS mover-test
 RUN apk add --no-cache python3 tzdata || apk add --no-cache python3 tzdata
 CMD ["python3","-B","/scripts/check-storage.py"]
-FROM storage AS integration
+FROM storage AS gate-builder
+RUN apk add --no-cache build-base fuse3-dev
+COPY gate.c /tmp/gate.c
+RUN cc -O2 -Wall -Wextra -Werror -shared -fPIC /tmp/gate.c -lfuse3 -o /tmp/libfusemod_nasgate.so
+FROM storage AS guarded
+COPY --from=gate-builder /tmp/libfusemod_nasgate.so /usr/lib/
+FROM guarded AS integration
 RUN apk add --no-cache samba-client && command -v smbclient
-FROM storage AS runtime
+FROM guarded AS runtime
 RUN apk add --no-cache restic || apk add --no-cache restic
 COPY *.mjs *.py /storage/

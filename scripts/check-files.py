@@ -19,7 +19,7 @@ def run(*args,**opts):
 def output(*args):
     return sp.check_output(args,text=True,timeout=30).strip()
 
-def check(tmp):
+def check(tmp,cache_lab=None):
     project='lab-'+secrets.token_hex(6)
     accounts=project+'_samba'
     ctl.RUN=tmp/'state'
@@ -31,7 +31,7 @@ def check(tmp):
     tokens={}
     ids={}
     for i in ctl.SLOTS:
-        p=tmp/i/'MiniNAS'
+        p=(cache_lab if i=='cache' and cache_lab else tmp/i)/'MiniNAS'
         p.mkdir(parents=True)
         p.chmod(0o711)
         tokens[i]=secrets.token_hex(16)
@@ -41,13 +41,18 @@ def check(tmp):
     digest=secrets.token_hex(32)
     bindings=dict(volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
     row=dict(name='Team',target='disk1',mode='stage',hour=0,size=4,exportSMB=True,ro='',rw='editor',replica=True,secondary='disk2')
-    atomic(ctl.POLICY/'shares.json',dict(revision=1,shares=[row]))
+    daily=dict(row,mode='direct',name='Daily',target='disk2',replica=False)
+    daily.pop('secondary')
+    atomic(ctl.POLICY/'shares.json',dict(revision=1,shares=[row,daily]))
     atomic(ctl.POLICY/'bindings.json',bindings)
     def signal(ok):
         atomic(ctl.GUARD/'check.json',dict(at=int(time.time()),volumes=ids if ok else {},planHash=digest))
     signal(True)
     spec=ctl.manifest(cfg,set(ctl.SLOTS),True,True)
     services=spec['services']
+    if os.getenv('STORAGE_BENCH')=='1':
+        services['files']['image']='mini-nas-storage:bench'
+        services['files']['tmpfs'].append('/fixture-benchmark')
     # Ensure an internal network only and zero published host ports.
     del services['files']['ports']
     services['files']['healthcheck']['interval']='2s'
@@ -64,9 +69,9 @@ def check(tmp):
         signal(True)
         compose('up','--no-build','-d','--force-recreate','--wait','--wait-timeout','40','files')
     password=secrets.token_hex(15)
-    def smb(cmd):
+    def smb(cmd,share='Team'):
         proc=sp.run(['docker','run','--rm','--network','container:'+cid(),'-e','PASSWD',
-             'mini-nas-storage:integration','smbclient','//127.0.0.1/Team','-U','editor',
+             'mini-nas-storage:integration','smbclient','//127.0.0.1/'+share,'-U','editor',
              '-p','445','-m','SMB3','-c',cmd],timeout=15,env=dict(os.environ,PASSWD=password),stdout=sp.PIPE)
         assert proc.returncode==0 and b'NT_STATUS_' not in proc.stdout,proc.stdout
     run('docker','volume','create',accounts)
@@ -82,19 +87,64 @@ def check(tmp):
         worker('prepare')
         start()
         smb('put /etc/hosts test')
-        src=tmp/'cache/MiniNAS/Team/test'
+        src=Path(cfg['bindings']['cache']['mount'])/'MiniNAS/Team/test'
         dst=tmp/'disk1/MiniNAS/Team/test'
         data=src.read_bytes()
         assert data and not dst.exists()
+        smb('put /etc/hosts normal','Daily')
+        smb('put /etc/hosts held')
+        smb('put /etc/hosts recent')
+        container=cid()
+        def python(code):
+            return output('docker','exec','-w','/storage',container,'python3','-B','-c',code)
+        python("import os;[os.utime('/volumes/cache/Team/'+p,(1000,1000)) for p in ['held','test']]")
+        # Keep one real SMB client handle open across a move.
+        command=['docker','run','--rm','-i','--network','container:'+container,'-e','PASSWD',
+                 'mini-nas-storage:integration','smbclient','//127.0.0.1/Team','-U','editor','-p','445','-m','SMB3']
+        client=sp.Popen(command,env=dict(os.environ,PASSWD=password),stdin=sp.PIPE,
+                        stdout=sp.PIPE,stderr=sp.STDOUT)
+        try:
+            client.stdin.write(b'open held\n')
+            client.stdin.flush()
+            proof=python("""
+import os,time
+from online import View
+v=View('Team')
+for _ in range(40):
+    if any(os.path.realpath(path)=='/volumes/cache/Team/held' for path in (v.proc/'fd').iterdir()):
+        print('OPEN'); break
+    time.sleep(.1)
+""")
+            assert proof=='OPEN',proof
+            signal(True)
+            result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
+            print('Online move with real SMB handle:',result,flush=True)
+            assert result['busy']==1 and result['recent']==1 and result['moved']==1,result
+            assert (src.parent/'held').read_bytes() and dst.read_bytes()==data and not src.exists()
+            assert cid()==container and client.poll() is None
+            smb('get test /tmp/read')
+        finally:
+            text=client.communicate(b'quit\n',timeout=10)[0]
+            print('Handle closed',text[-200:])
+        time.sleep(.25)
+        result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
+        assert result['moved']==1,result
+        assert not (tmp/'disk2/MiniNAS/.versions').exists()
+        assert (tmp/'disk2/MiniNAS/Daily/normal').is_file()
+        if os.getenv('STORAGE_BENCH')=='1':
+            import storage_bench
+            storage_bench.measure(tmp,container,password,signal)
         compose('stop','-t','5','files')
-        # Age the fixture on the same side of the Mac/Linux boundary that wrote it.
-        run('docker','run','--rm','--network','none','--mount','type=bind,src='+str(src.parent)+',dst=/fixture',
-             'mini-nas-storage:runtime','python3','-c','import os; os.utime("/fixture/test",(1000,1000))')
         signal(True)
         worker('maintain')
-        assert dst.read_bytes()==data and not src.exists()
+        assert not (tmp/'disk2/MiniNAS/.versions').exists()
+        signal(True)
+        worker('backup','Team')
+        assert (tmp/'disk2/MiniNAS/.versions/config').is_file()
         start()
         smb('get test /tmp/read')
+        smb('get normal /tmp/normal','Daily')
+        smb('ls','Daily')
         signal(False)
         for i in range(15):
             if not cid():break
@@ -113,4 +163,14 @@ def check(tmp):
         run('docker','volume','rm',accounts)
 
 with tempfile.TemporaryDirectory(dir=Path.cwd(),prefix='.disposable-files-') as tmp:
-    check(Path(tmp))
+    if os.getenv('INTERNAL_APFS_LAB') and os.getenv('STORAGE_BENCH')=='1':
+        from drive_state import info
+        cache=Path(os.environ['INTERNAL_APFS_LAB']).resolve(strict=True)
+        meta=info(cache)
+        assert cache.parent==Path('/Volumes') and meta.get('Internal') and meta.get('FilesystemType')=='apfs'
+        assert meta['MountPoint']==str(cache) and cache.stat().st_dev!=Path(tmp).stat().st_dev
+        with tempfile.TemporaryDirectory(prefix='.disposable-files-',dir=cache) as lab:
+            assert Path(lab).stat().st_dev!=Path(tmp).stat().st_dev
+            check(Path(tmp),Path(lab))
+    else:
+        check(Path(tmp))

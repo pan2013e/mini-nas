@@ -38,7 +38,7 @@ NAMED = {
     'io.mutagen.mutagen':('Mutagen','网络与监控','常驻','本机访问转发'),
     'com.p5sys.jump.connect.service':('Jump Desktop Connect','远程桌面','常驻','远程访问服务'),
     'org.chromium.chromoting':('Chrome 远程桌面','远程桌面','常驻','远程访问代理'),
-    'dev.local.mini-nas-storage':('文件维护','存储','定时','离线转存和版本副本'),
+    'dev.local.mini-nas-storage':('文件维护','存储','定时','在线转存和手动备份请求'),
 }
 
 

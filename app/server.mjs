@@ -428,6 +428,8 @@ const vaultEnabled = process.env.CONSOLE_VAULT === "1";
 let lastSnapshot = 0;
 async function snapshotJob(action) {
   if (!vaultEnabled) throw Error("未启用备份组件。");
+  if (action === "daily" && ui.autoConsoleBackup !== true)
+    return { skipped: true };
   if (editing || busy || checking) throw Error("配置正在更新，请稍后重试。");
   if (action === "create" && Date.now() - lastSnapshot < 60000)
     throw Error("上次备份不足一分钟。");
@@ -575,6 +577,7 @@ async function handle(req, res) {
     ["/password", "password"],
     ["/settings/save", "settings"],
     ["/save", "shares"],
+    ["/files/backup", "fileBackup"],
     ["/users/save", "users"],
     ["/desktop/enroll", "enroll"],
     ["/trust/revoke", "revoke"],
@@ -796,6 +799,7 @@ async function handle(req, res) {
       persist(settingsFile, next);
       ui = next;
       ops.config = ui.monitoring;
+      if (!ui.autoConsoleBackup) ops.alert("backup", "自动备份已关闭", false);
       setImmediate(sampleOps);
       checkUntil = 0;
       pending = null;
@@ -808,6 +812,34 @@ async function handle(req, res) {
     } catch (e) {
       return send(400, { error: e.message });
     }
+  }
+  if (url === "/files/backup") {
+    if (!(await verifyRoot(req, id, data.current)))
+      return send(403, { error: "请重新验证 root 密码。" });
+    const plan = load(),
+      status = hostMetrics()?.storage?.tasks;
+    if (
+      !status?.ready ||
+      status.revision !== plan.revision ||
+      plan.revision !== data.revision ||
+      !plan.shares.some((row) => row.replica)
+    )
+      return send(409, {
+        error: "需要已批准的备份目录、在线卷和本机维护组件。",
+      });
+    const path = "/data/files-request.json";
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      ["pending", "running"].includes(status.backup) ||
+      (fs.existsSync(path) && now - readJson(path).time < 600)
+    )
+      return send(409, { error: "已有请求或距上次请求不足十分钟。" });
+    persist(path, {
+      time: now,
+      id: crypto.randomBytes(16).toString("hex"),
+      revision: plan.revision,
+    });
+    return send(200, { queued: true });
   }
   if (url === "/shares") return send(200, load());
   if (["/users", "/users/save", "/preview", "/save"].includes(url)) {

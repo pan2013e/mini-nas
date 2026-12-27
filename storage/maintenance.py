@@ -52,11 +52,15 @@ def main(argv):
         return
     def versions():
         return Replicas(ROOT,bindings['volumes'],'/key/password')
-    if argv==['maintain']:
-        for row in plan['shares']:
-            if row.get('replica'):
-                guard(bindings)
-                versions().save(row)
+    if len(argv) in (1,2) and argv[0]=='backup':
+        selected=[r for r in plan['shares'] if r.get('replica') and
+                  (len(argv)==1 or r['name']==argv[1])]
+        require(selected, 'no approved backup selection')
+        for row in selected:
+            guard(bindings)
+            versions().save(row)
+        print('Verified snapshots:',len(selected))
+    elif argv==['maintain']:
         # All SMB clients have been disconnected and this container owns the lock.
         guard(bindings)
         offline=dict(plan,shares=[dict(r,exportSMB=False) for r in plan['shares']])

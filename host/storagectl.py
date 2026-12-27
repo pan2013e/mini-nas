@@ -177,6 +177,9 @@ def approve(cfg, revision):
     binding=dict(approvedRevision=revision,pins=pins,planHash=hashlib.sha256(raw).hexdigest(),
                  cacheGiB=cap,timeZone=settings['timeZone'],volumes={k:ids[k]['token'] for k in slots},
                  uuids={k:ids[k]['uuid'] for k in slots})
+    rate=cfg.get('moveMiB',64)
+    require(type(rate) is int and 1<=rate<=1024,'invalid moveMiB')
+    binding['moveMiB']=rate
     replica=any(r.get('replica') for r in plan['shares'])
     if replica:
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
@@ -198,6 +201,8 @@ def cli():
     bindcmd.add_argument('uuid')
     for k in ['status','start','stop','maintain','recover','tick']:sub.add_parser(k)
     sub.add_parser('approve').add_argument('revision',type=int)
+    sub.add_parser('backup').add_argument('--name')
+    sub.add_parser('move-online')
     for k in ['versions','restore']:
         cmd=sub.add_parser(k)
         cmd.add_argument('slot',choices=SLOTS[:2])
@@ -247,23 +252,44 @@ def cli():
             start()
         return
     running=run('ps','-q','files',capture=True)
+    rows=read(POLICY/'shares.json')['shares']
+    def backup(name=None):
+        require(any(r.get('replica') and (not name or r['name']==name) for r in rows),
+                'no approved backup selection')
+        if running:
+            status=json.loads(run('exec','-T','files','smbstatus','--json',capture=True))
+            require(status.get('sessions')=={} and status.get('open_files')=={},
+                    'close SMB sessions before a manual backup')
+            run('stop','files')
+        try:
+            worker('backup',*([name] if name else []))
+        finally:
+            if running:start()
+    if action=='backup':
+        backup(args.name)
+        return
     if action=='tick':
+        from storage_jobs import execute_request
+        if execute_request(ROOT,binding['approvedRevision'],backup):
+            return
+    if action in ('tick','move-online'):
         from datetime import datetime
         from zoneinfo import ZoneInfo
         now=datetime.now(ZoneInfo(binding['timeZone']))
-        hours={r['hour'] for r in read(POLICY/'shares.json')['shares'] if r['mode']=='stage'}
-        if any(r.get('replica') for r in read(POLICY/'shares.json')['shares']):
-            hours.add(cfg.get('backupHour',3))
-        last=RUN/'last.json'
-        stamp=now.strftime('%Y-%m-%d-%H')
-        if now.hour not in hours or (last.exists() and read(last)==stamp):return
-        if running:
-            status=json.loads(run('exec','-T','files','smbstatus','--json',capture=True))
-            require(status.get('sessions')=={} and status.get('open_files')=={},'clients active; retry later')
+        eligible=[r for r in rows if r['mode']=='stage' and r['exportSMB']]
+        if not eligible or (action=='tick' and not any(r['hour']==now.hour for r in eligible)):
+            return
+        require(running,'online move requires an active SMB worker')
+        raw=run('exec','-T','files','python3','-B','/storage/online.py',
+                'tick' if action=='tick' else 'now',capture=True)
+        result=json.loads(raw)
+        atomic(RUN/'last-move.json',dict(at=int(now.timestamp()),revision=binding["approvedRevision"],result=result))
+        print(raw)
+        return
+    require(action=='maintain','unknown action')
     if running:run('stop','files')
     worker('maintain')
     if running:start()
-    if action=='tick':atomic(last,stamp)
 
 
 if __name__=='__main__':

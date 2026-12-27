@@ -74,6 +74,9 @@ def snapshot():
             atomic(ROOT / 'stats/guard/check.json', guard)
         if result['disks']:
             health(result['disks'], cfg)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError, plistlib.InvalidFileException, subprocess.SubprocessError):
+        if volumes:
+            from storage_jobs import task_state
+            result['tasks']=task_state(ROOT, guard)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError, plistlib.InvalidFileException):
         pass
     return result

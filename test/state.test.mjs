@@ -44,3 +44,14 @@ test("Web preferences cannot change Docker ceilings or exceed storage budget", (
   ])
     assert.throws(() => options(base, { ...source, ...bad }, 8));
 });
+test("console snapshots are opt-in including pre-option settings", () => {
+  const ui = defaults(base);
+  assert.equal(ui.autoConsoleBackup, false);
+  delete ui.autoConsoleBackup;
+  assert.equal(options(base, ui).autoConsoleBackup, false);
+  assert.equal(
+    options(base, { ...ui, autoConsoleBackup: true }).autoConsoleBackup,
+    true,
+  );
+  assert.throws(() => options(base, { ...ui, autoConsoleBackup: "false" }));
+});

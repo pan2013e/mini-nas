@@ -361,7 +361,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
   $("exportKey").onclick = () => download("console.key");
   $("makeBackup").onclick = () => vault("create");
   function select(id) {
-    $("apply").hidden = id === "net" || id === "backup";
+    $("apply").hidden = id === "net";
     if (id === "backup") vault();
     for (const b of $("menu").children) {
       const yes = b.dataset.section === id;
@@ -497,6 +497,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     ])
       $(k).value = ui[k];
     $("desktopOn").checked = ui.desktop;
+    if ($("autoConsoleBackup"))
+      $("autoConsoleBackup").checked = ui.autoConsoleBackup === true;
     $("desktopOn").disabled = !model.desktopAllowed;
     put(
       "desktopHint",
@@ -609,6 +611,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       readMonitors(ui.monitoring);
       ui.name = $("machineName").value.trim();
       ui.desktop = $("desktopOn").checked;
+      if ($("autoConsoleBackup"))
+        ui.autoConsoleBackup = $("autoConsoleBackup").checked;
       for (const k of ["timeZone", "cacheName"]) ui[k] = $(k).value.trim();
       for (const k of ["refreshSeconds", "sessionHours", "cacheGiB"])
         ui[k] = Number($(k).value);

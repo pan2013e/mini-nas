@@ -66,11 +66,16 @@ export function view(name, hot, cold, create) {
       "/usr/bin/unionfs",
       [
         "-o",
-        "allow_other,default_permissions,gid=100,preserve_branch,hide_meta_files,attr_timeout=0,entry_timeout=0",
+        (cold ? "modules=nasgate," : "") +
+          "allow_other,default_permissions,gid=100,preserve_branch,hide_meta_files,attr_timeout=0,entry_timeout=0",
         hot + "=RW" + (cold ? ":" + cold + "=RW" : ""),
         path,
       ],
-      { timeout: 10000, stdio: "ignore" },
+      {
+        timeout: 10000,
+        stdio: "ignore",
+        env: { ...process.env, MINI_GATE: "/run/samba/gate-" + id },
+      },
     );
   }
   if (

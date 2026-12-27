@@ -80,6 +80,7 @@ export function defaults(base) {
     timeZone,
     icons,
     shortcuts,
+    autoConsoleBackup: false,
     revision: 0,
     locked: [],
     sessionHours: 8,
@@ -164,7 +165,13 @@ export function options(base, source, used = 0) {
       ),
     "请检查服务入口名称、图标及路径。",
   );
+  check(
+    source.autoConsoleBackup === undefined ||
+      typeof source.autoConsoleBackup === "boolean",
+    "配置备份设置无效",
+  );
   const result = {
+    autoConsoleBackup: source.autoConsoleBackup === true,
     name: name.trim(),
     desktop,
     cacheName,

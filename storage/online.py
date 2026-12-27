@@ -1,0 +1,199 @@
+"""Run inside the approved files container. Only the guarded union view may write."""
+from contextlib import contextmanager
+from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import sys
+import time
+from maintenance import ROOT, STATE, POLICY, guard
+from mover import DIRECTORY, READ, opened, due, move_file, require
+
+
+class Busy(Exception):
+    pass
+
+
+class Pace:
+    def __init__(self, mib):
+        require(type(mib) is int and 1 <= mib <= 1024, 'invalid I/O budget')
+        self.rate = mib * 1048576
+        self.deadline = 0
+
+    def __call__(self, length):
+        now = time.monotonic()
+        self.deadline = max(self.deadline, now-.04) + length/self.rate
+        if self.deadline > now:
+            time.sleep(self.deadline-now)
+
+
+class View:
+    def __init__(self, name):
+        key = hashlib.sha256(name.encode()).hexdigest()
+        self.mount = '/run/samba/union-'+key
+        self.path = '/run/samba/gate-'+key
+        require(' '+self.mount+' fuse.unionfs ' in Path('/proc/mounts').read_text(), 'no guarded mount')
+        self.pid = int(Path(self.path).read_text())
+        self.proc = Path('/proc')/str(self.pid)
+        self.start = (self.proc/'stat').read_text().split()[21]
+        self.gate = os.lstat(self.path)
+        require(self.gate.st_uid == 0 and stat.S_ISREG(self.gate.st_mode), 'invalid gate')
+
+    @contextmanager
+    def lock(self, inode=None):
+        with opened(self.path,READ) as fd:
+            require(os.path.samestat(os.fstat(fd),self.gate), 'gate replaced')
+            try:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Busy()
+            require((self.proc/'stat').read_text().split()[21]==self.start and
+                    (self.proc/'comm').read_text().strip()=='unionfs', 'view process changed')
+            if inode is not None:
+                # The unionfs daemon holds a real lower descriptor from open
+                # until release. New opens and renames cannot enter the gate.
+                fuse = False
+                for handle in (self.proc/'fd').iterdir():
+                    try:
+                        if os.readlink(handle)=='/dev/fuse':
+                            fuse=True
+                        elif os.path.samestat(handle.stat(),inode):
+                            raise Busy()
+                    except FileNotFoundError:
+                        # The handle closed while enumerating. No new open
+                        # can race publication because we hold the gate.
+                        continue
+                require(fuse, 'cannot confirm live view')
+            yield
+
+
+def same_path(base,parts,expected):
+    # Pin every ancestor, including the immediate parent, across a long copy.
+    current=os.dup(base)
+    try:
+        for part in parts:
+            nxt=os.open(part,DIRECTORY,dir_fd=current)
+            os.close(current)
+            current=nxt
+        return os.path.samestat(os.fstat(current),os.fstat(expected))
+    finally:
+        os.close(current)
+
+
+def transfer(row, bindings, *, settle=600, pace=None):
+    require(row['mode']=='stage' and row['exportSMB'] is True and
+            row['target'] in ('disk1','disk2'), 'not a managed SMB share')
+    name=row['name']
+    require(name and '/' not in name and name not in ('.','..'), 'bad root')
+    view=View(name)
+    counts=dict(moved=0,busy=0,recent=0,conflict=0,changed=0,unsafe=0,bytes=0)
+    guard(bindings)
+    def check():
+        guard(bindings)
+
+    with opened(ROOT/'cache') as cache, opened(ROOT/row['target']) as disk:
+        def walk(src,dst,parts):
+            require(len(parts)<=64, 'depth limit')
+            require(os.fstat(src).st_dev==os.fstat(cache).st_dev and
+                    os.fstat(dst).st_dev==os.fstat(disk).st_dev, 'nested mount')
+
+            @contextmanager
+            def transaction(inode=None):
+                with view.lock(inode):
+                    if not same_path(cache,parts,src) or not same_path(disk,parts,dst):
+                        raise Busy()
+                    yield
+
+            for item in os.listdir(src):
+                try:
+                    check()
+                    info=os.stat(item,dir_fd=src,follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        with opened(item,DIRECTORY,src) as child:
+                            with transaction():
+                                if not os.path.samestat(os.fstat(child),os.stat(item,dir_fd=src,follow_symlinks=False)):
+                                    raise Busy()
+                                if info.st_mode & 0o7000:
+                                    counts['unsafe']+=1
+                                    continue
+                                # Only ordinary SMB directories. Never silently
+                                # weaken an existing directory's permissions.
+                                try:
+                                    os.mkdir(item,0o700,dir_fd=dst)
+                                except FileExistsError:
+                                    pass
+                                else:
+                                    with opened(item,DIRECTORY,dst) as new:
+                                        os.fchown(new,info.st_uid,info.st_gid)
+                                        os.fchmod(new,stat.S_IMODE(info.st_mode))
+                                        os.fsync(new)
+                                    os.fsync(dst)
+                            with opened(item,DIRECTORY,dst) as dest:
+                                meta=os.fstat(dest)
+                                if (info.st_uid,info.st_gid,info.st_mode)!=(meta.st_uid,meta.st_gid,meta.st_mode) or any(
+                                    k not in os.listxattr(dest) or os.getxattr(child,k)!=os.getxattr(dest,k)
+                                    for k in os.listxattr(child)):
+                                    counts['unsafe']+=1
+                                    continue
+                                walk(child,dest,parts+[item])
+                    elif not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode & 0o7000:
+                        counts['unsafe']+=1
+                    else:
+                        try:
+                            os.stat(item,dir_fd=dst,follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            counts['conflict']+=1
+                            continue
+                        result=move_file(src,dst,item,check,settle,2**30,transaction=transaction,
+                                         scratch=disk,pace=pace)
+                        counts[result]+=1
+                        if result=='moved':
+                            counts['bytes']+=info.st_size
+                except (Busy,BlockingIOError):
+                    counts['busy']+=1
+                except FileExistsError:
+                    counts['conflict']+=1
+                except (FileNotFoundError,NotADirectoryError):
+                    check()
+                    counts['changed']+=1
+                except RuntimeError as e:
+                    if str(e)=='source changed':
+                        counts['changed']+=1
+                    elif str(e).startswith('unsupported metadata:'):
+                        counts['unsafe']+=1
+                    else:
+                        raise
+        with opened(name,DIRECTORY,cache) as src, opened(name,DIRECTORY,disk) as dst:
+            walk(src,dst,[name])
+    guard(bindings)
+    return counts
+
+
+def run(now=False):
+    os.umask(0o077)
+    plan=json.loads((POLICY/'shares.json').read_text())
+    config=json.loads((POLICY/'bindings.json').read_text())
+    require(config['approvedRevision']==plan['revision'],'unapproved plan')
+    guard(config)
+    pace=Pace(config.get('moveMiB',64))
+    results={}
+    with (STATE/'online.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        for row in plan['shares']:
+            if row['mode']!='stage' or not row['exportSMB']:
+                continue
+            if not now and datetime.now(ZoneInfo(config['timeZone'])).hour != row['hour']:
+                continue
+            results[row['name']]=transfer(row,config,pace=pace)
+    return results
+
+
+if __name__=='__main__':
+    require(sys.argv[1:] in (['now'],['tick']),'unknown action')
+    print(json.dumps(run(sys.argv[1]=='now'),ensure_ascii=False))

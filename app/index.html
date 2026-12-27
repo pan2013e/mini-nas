@@ -1110,6 +1110,13 @@ SOFTWARE.
             </p>
           </div>
           <div id="policies"></div>
+          <div class="box storageSummary" id="fileTasks" hidden>
+            <div class="row"><h2>目录维护</h2>
+              <button id="fileBackup" disabled>手动备份</button>
+            </div>
+            <p id="fileTaskStatus" role="status"></p>
+            <p id="fileMoveStatus"></p>
+          </div>
           <div class="storageLegend">
             <article>
               <h3>只写入硬盘 / 阵列</h3>
@@ -1125,7 +1132,7 @@ SOFTWARE.
             <article>
               <h3>优先写入缓存</h3>
               <p>
-                适合已写完的普通文件。按计划移入硬盘，不适合运行中的数据库。
+                已导出的目录可在线转存，跳过打开或刚修改的文件。仅本机目录需停写后维护。请勿用于数据库。
               </p>
             </article>
           </div>
@@ -1305,7 +1312,9 @@ SOFTWARE.
               </section>
               <section id="backup" hidden>
                 <div class="row"><h2>备份与恢复</h2><button id="exportKey">下载恢复密钥</button><button class="primary" id="makeBackup" disabled>立即备份</button></div>
-                <p>加密保存管理中心配置、登录凭据、目录策略和 Samba 账号库。每小时检查，距最近备份满 24 小时自动创建。最多保留 366 份，满后暂停新增。</p>
+                <p>加密保存管理中心配置、登录凭据、目录策略和 Samba 账号库。默认仅在点击「立即备份」时创建。最多保留 366 份，满后暂停新增。</p>
+                <label class="exportToggle"><input type="checkbox" id="autoConsoleBackup" />自动备份管理中心配置</label>
+                <small>勾选并保存后每小时检查一次，距上次备份满 24 小时才创建。关闭不会删除已有备份，也不影响共享文件的手动备份。</small>
                 <div class="line"><h3 id="vaultSummary">检查备份组件…</h3><p id="vaultNote" role="status"></p><div id="vaultRows"></div></div>
                 <div class="line"><h3>恢复到新目录</h3>
                 <p>在 Mac 上用独立密钥恢复到空白环境，先核对数据再切换。网页不能覆盖运行中的服务。</p>
@@ -1455,11 +1464,11 @@ SOFTWARE.
             value="4"
         /></label>
         <label id="schedule"
-          >每天转存时间（<span id="zone"></span>）<select id="hour"></select
+          >每天在线转存时间（<span id="zone"></span>）<select id="hour"></select
         ></label>
         <small id="modeHint"></small>
-        <label class="exportToggle"><input type="checkbox" id="replica" />保留独立数据盘上的版本副本</label>
-        <small>仅写入规划。硬盘目录备份到另一块盘，常驻缓存备份到数据盘。维护时执行，不跟随源文件删除。</small>
+        <label class="exportToggle"><input type="checkbox" id="replica" />允许手动备份此目录到另一块数据盘</label>
+        <small>默认关闭。勾选后仍需主动执行，不会随转存自动备份。目标盘可同时存放普通文件，备份仓库不通过 SMB 导出。</small>
         <label class="exportToggle"
           ><input type="checkbox" id="exportSMB" />导出到 SMB</label
         >

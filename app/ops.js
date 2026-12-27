@@ -11,6 +11,7 @@ const titles = {
   key: "下载恢复密钥",
   download: "下载备份",
   backup: "手动备份",
+  fileBackup: "请求共享文件备份",
   "auto-backup": "自动备份",
   verify: "校验备份",
   logs: "查看容器日志",
