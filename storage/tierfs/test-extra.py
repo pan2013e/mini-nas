@@ -279,3 +279,27 @@ def save_races():
     stop(proc)
     print('NATIVE concurrent writer, incomplete source and NOREPLACE PASS')
 save_races()
+
+def split_meta():
+    proc=start()
+    folder=mount/'shared-meta'
+    folder.mkdir()
+    (folder/'item').write_bytes(b'data')
+    assert move('shared-meta/item').returncode==0
+    (folder/'local').write_bytes(b'cache')
+    folder.chmod(0o750)
+    os.setxattr(folder,'user.tint',b'blue')
+    os.utime(folder,(1711111111,1711111111))
+    for base in (hot,data):
+        d=base/folder.name
+        assert d.stat().st_mode&0o777==0o750 and d.stat().st_mtime==1711111111
+        assert os.getxattr(d,'user.tint')==b'blue'
+    os.removexattr(folder,'user.tint')
+    for base in (hot,data):
+        assert 'user.tint' not in os.listxattr(base/folder.name)
+    (folder/'item').unlink()
+    (folder/'local').unlink()
+    folder.rmdir()
+    stop(proc)
+    print('NATIVE directory modes, timestamps and xattrs mirrored PASS')
+split_meta()

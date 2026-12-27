@@ -13,10 +13,13 @@ static atomic_uint_fast64_t heartbeat;
 // Pause new requests on stale proof. Only the independent watcher can
 // resume them after checking both devices and the approved host lease.
 // The experimental kernel lease cannot be extended in userspace.
+static uint64_t proof_timeout(void){
+    return lease>=0?2000000000ULL:(host_lease?16000000000ULL:6000000000ULL);
+}
 static void heartbeat_check(void){
     uint64_t t=atomic_load(&heartbeat);
     if(!t||tick()<=t+2000000000ULL)return;
-    uint64_t deadline=t+6000000000ULL;
+    uint64_t deadline=t+proof_timeout();
     while(!atomic_load(&blocked)){
         if(lease>=0||tick()>deadline){SEAL();return;}
         usleep(10000);

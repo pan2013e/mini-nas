@@ -66,7 +66,13 @@ static int change_acl(const char*p,const char*k,const char*b,size_t n,int flags,
     if(!S_ISDIR(st.st_mode)&&st.st_nlink!=1)return -EPERM;
     int f=file_at(d,p,O_RDONLY,0,0);
     if(f<0)return f;
+    int second=companion(f,p,NULL);
+    if(second<0&&second!=-ENOENT){close(f);return second;}
     int rc=remove?fremovexattr(f,k):fsetxattr(f,k,b,n,flags);
     if(rc<0)rc=-errno;
+    else if(second>=0 && (remove?fremovexattr(second,k):fsetxattr(second,k,b,n,flags))<0){
+        rc=-errno;SEAL();
+    }
+    if(second>=0)close(second);
     close(f);return rc;
 }

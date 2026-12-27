@@ -43,3 +43,23 @@ TEST_CHROME=1 node scripts/check-webkit.mjs "$helper"
 ```
 
 检查正常首帧、缺失编解码偏好接口及首帧回调、播放被阻止后点击恢复、另一会话占用时保留 VNC。移动视口下的 macOS WebKit 无法替代 iOS 真机、低电量模式或真实跨网 UDP 路径。双指滚动与物理滚轮使用 `node scripts/check-desktop.mjs` 分别核对。
+
+### 文件服务完整配置和测试盘
+
+独立测试环境先构建上面的 integration、测试 runtime 和 accounts 镜像。下面的示例沿用上面的运行时标签。测试中的 SMB3 只在临时项目的内部网络提供，主机不发布端口。测试账号、TDB、配置和状态卷均临时创建。
+
+```sh
+export TEST_RUNTIME=mini-nas-review:runtime
+TIER_SCALE=1 python3 -B scripts/check-files.py
+TIER_EXERCISE=1 python3 -B scripts/check-files.py
+```
+
+第一项创建 80 个测试目录策略，检查监听前验证、互斥锁、转存中途停服、控制套接字清理、退出统计和重启。第二项验证三种存放位置、编辑与只读账号、拒绝未授权写入、中文长文件名、并发小文件和转存后内容校验。吞吐和延迟是本机客户端、缓存、签名及进程启动开销共同作用的结果。
+
+只有在使用专用测试盘、确认宿主机及 OrbStack 能访问对应卷后，才可给后一项指定下面四个环境变量。需提供精确挂载点及独立核验的 UUID。每一层都使用指定卷下新创建的随机目录，禁止把已有业务根目录直接交给测试。失败时保留临时目录待核验。禁止在物理卷上叠加故障注入或写满测试。第二块数据盘始终使用独立模拟目录，不能据此证明异盘备份可用。
+
+```sh
+INTERNAL_APFS_LAB="$CACHE_MOUNT" CACHE_LAB_UUID="$CACHE_UUID" \
+EXTERNAL_APFS_LAB="$DISK_MOUNT" DISK_LAB_UUID="$DISK_UUID" \
+python3 -B scripts/check-files.py
+```

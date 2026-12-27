@@ -32,7 +32,7 @@ static void attach_read(Handle *h,const struct stat *st,struct fuse_file_info *f
     for(Handle *q=pins[h->ino%257];q;q=q->next){
         if(q->dev!=h->dev||q->ino!=h->ino)continue;
         // Never mix an inode in the ordinary mode with a newly mapped open.
-        if(!q->backing)return;
+        if(!eligible||!q->backing)return;
         h->backing=q->backing;
         reused++;
         break;

@@ -20,7 +20,17 @@ def run(*args,**opts):
 def output(*args):
     return sp.check_output(args,text=True,timeout=30).strip()
 
-def check(tmp,cache_lab=None):
+def check(tmp,cache_lab=None,disk_lab=None):
+    physical=disk_lab is not None
+    extra=physical or os.getenv('TIER_EXERCISE')=='1'
+    if physical:
+        assert cache_lab and not any(os.getenv(k)=='1' for k in ('CRASH_FIXTURE','STORAGE_BENCH'))
+    disk1=disk_lab or tmp/'disk1'
+    cache=cache_lab or tmp/'cache'
+
+    scale=os.getenv('TIER_SCALE')=='1'
+    if scale:
+        assert not physical and not cache_lab and not extra and os.getenv('TEST_DRIVER','tierfs')=='tierfs'
     project='lab-'+secrets.token_hex(6)
     accounts=project+'_samba'
     ipc=project+'_tdb'
@@ -34,7 +44,7 @@ def check(tmp,cache_lab=None):
     tokens={}
     ids={}
     for i in ctl.SLOTS:
-        p=(cache_lab if i=='cache' and cache_lab else tmp/i)/'MiniNAS'
+        p=dict(cache=cache,disk1=disk1).get(i,tmp/i)/'MiniNAS'
         p.mkdir(parents=True)
         p.chmod(0o711)
         tokens[i]=secrets.token_hex(16)
@@ -53,9 +63,23 @@ def check(tmp,cache_lab=None):
     daily=dict(row,mode='direct',name='Daily',target='disk2',replica=False)
     daily.pop('secondary')
     shares=[row,daily]
-    if driver=='tierfs':
+    if extra:
+        assert driver=='tierfs'
+        row['ro']='reader'
+        shares.extend([dict(daily,name='Disk',target='disk1',ro='reader'),
+                       dict(daily,name='Hot',mode='ssd',target='cache',ro='reader')])
+        cfg['_viewCount']=len(shares)
+    if driver=='tierfs' and not physical and not scale:
         shares.append(dict(row,name='BadTree',replica=False,secondary=None))
         shares[-1].pop('secondary')
+    if scale:
+        row['size']=1
+        bindings['moveMiB']=2
+        for i in range(80-len(shares)):
+            spec=dict(row if i<31 else daily,name='Extra'+str(i),size=1,replica=False)
+            spec.pop('secondary',None)
+            shares.append(spec)
+        cfg['_viewCount']=len(shares)
     atomic(ctl.POLICY/'shares.json',dict(revision=1,shares=shares))
     atomic(ctl.POLICY/'bindings.json',bindings)
     def signal(ok):
@@ -110,13 +134,77 @@ def check(tmp,cache_lab=None):
             guard_id=output('docker','run','-d','--rm','--network','none','--cap-drop=ALL','--tmpfs','/ipc',
                 '-v',accounts+':/var/lib/samba','-v',ipc+':/tdb-ipc','-e','TDB_BARRIER=1',
                 *mounts,image)
+        if extra:
+            run('docker','run','--rm','--network','none','-i','-v',accounts+':/var/lib/samba',
+                '-v',str(root/'accounts/smb.conf')+':/etc/samba/smb.conf:ro',runtime,'sh','-ec','''
+            echo 'reader:!:20001:100::/nonexistent:/sbin/nologin' >>/etc/passwd
+            echo '{"users":[{"login":"editor","uid":20000},{"login":"reader","uid":20001}]}' >/var/lib/samba/identities.json
+            smbpasswd -s -a reader
+            ''',input=(password+'\n'+password+'\n').encode())
         worker('prepare')
-        if driver=='tierfs':
+        if driver=='tierfs' and not physical and not scale:
             (tmp/'disk1/MiniNAS/BadTree'/('/'.join(['d']*65))).mkdir(parents=True)
+        before=time.monotonic()
         start()
+        if scale:
+            c=cid()
+            def query(code):
+                return output('docker','exec','-w','/storage',c,'python3','-B','-c',code)
+            print('SCALE boot seconds',round(time.monotonic()-before,2),flush=True)
+            lock=sp.run(['docker','exec',c,'flock','-n','/work/write.lock','true'])
+            assert lock.returncode==1,'write lock is not held'
+            snapshot=query('''
+from pathlib import Path
+p=Path('/sys/fs/cgroup')
+print("views",Path('/proc/mounts').read_text().count(" fuse.tierfs "),"tasks",(p/'pids.current').read_text().strip(),"max",(p/'pids.max').read_text().strip(),"memoryMiB",int((p/'memory.current').read_text())//1048576)
+''')
+            print(snapshot,flush=True)
+            assert int(snapshot.split()[1])>=32
+            smb('put /etc/hosts stable','Extra0')
+            smb('put /etc/hosts stable','Extra76')
+            key=hashlib.sha256(b'Team').hexdigest()
+            source=cache/'MiniNAS/Team/long'
+            dest=disk1/'MiniNAS/Team/long'
+            payload=os.urandom(12*1024*1024)
+            run('docker','exec','-i',c,'sh','-ec','cat >/run/samba/tier-'+key+'/long',input=payload)
+            query('''
+from pathlib import Path
+import time
+p=Path('/volumes/cache/Team/long')
+for _ in range(120):
+    if time.time()-max(p.stat().st_mtime,p.stat().st_ctime)>2.2:break
+    time.sleep(.1)
+else:raise TimeoutError('idle threshold')
+''')
+            signal(True)
+            moving=sp.Popen(['docker','exec',c,'tierfs','--move','/work/tierfs-'+key,'/long'])
+
+            for _ in range(50):
+                if any(dest.parent.glob('.tierfs-*')):break
+                time.sleep(.05)
+            assert any(dest.parent.glob('.tierfs-*')),moving.poll()
+            at=time.monotonic()
+            compose('stop','-t','45','files')
+            moving.wait(timeout=5)
+            assert 'File views unmounted and drained' in output(*ctl.command(cfg,'logs','files'))
+            assert not any(dest.parent.glob('.tierfs-*'))
+            assert source.exists()!=dest.exists() and (source if source.exists() else dest).read_bytes()==payload
+            state=project+'_file_state'
+            run('docker','run','--rm','--network','none','--read-only','-v',state+':/work:ro',runtime,'python3','-B','-c','''
+from pathlib import Path
+dirs=list(Path('/work').glob('tierfs-*'))
+assert not any(p.name in ('move.sock','publish','rename','replace') for d in dirs for p in d.iterdir())
+assert sum((d/'metrics.json').is_file() for d in dirs)>=32
+''')
+            print('DRAIN seconds',round(time.monotonic()-at,2),flush=True)
+            start()
+            smb('get long /tmp/read')
+            smb('get stable /tmp/read','Extra76')
+            print('PASS 80 valid policies, lease, exclusive lock, stop mid-move, state and restart')
+            return
         smb('put /etc/hosts test')
         src=Path(cfg['bindings']['cache']['mount'])/'MiniNAS/Team/test'
-        dst=tmp/'disk1/MiniNAS/Team/test'
+        dst=disk1/'MiniNAS/Team/test'
         data=src.read_bytes()
         assert data and not dst.exists()
         smb('put /etc/hosts normal','Daily')
@@ -126,7 +214,7 @@ def check(tmp,cache_lab=None):
         def python(code):
             return output('docker','exec','-w','/storage',container,'python3','-B','-c',code)
         python("import os;[os.utime('/volumes/cache/Team/'+p,(1000,1000)) for p in ['held','test']]")
-        if driver=='tierfs':
+        if driver=='tierfs' and not physical and not scale:
             assert json.loads(python("print(open('/run/samba/quarantine.json').read())"))==['BadTree']
             print('PASS bad share quarantined, healthy shares served',flush=True)
             smb('put /etc/hosts partial')
@@ -147,7 +235,7 @@ for _ in range(120):
     time.sleep(.1)
 else:raise TimeoutError('idle threshold')
 """%(list(names),))
-        wait_idle('held','test',*(['partial'] if driver=='tierfs' else []))
+        wait_idle('held','test',*(['partial'] if driver=='tierfs' and not physical else []))
         # Keep one real SMB client handle open across a move.
         command=['docker','run','--rm','-i','--network','container:'+container,'-e','PASSWD',
                  'mini-nas-storage:integration','smbclient','//127.0.0.1/Team','-U','editor','-p','445','-m','SMB3']
@@ -192,7 +280,7 @@ console.log('PASS TDB read barrier, encrypted restore and pdbedit during live di
             python("import os;os.utime('/volumes/cache/Team/recent',(1000,1000))")
             result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
             print('Online move with real SMB handle:',result,flush=True)
-            if driver=='tierfs':
+            if driver=='tierfs' and not physical and not scale:
                 assert result['unsafe']==1 and (src.parent/'partial').exists(),result
             assert result['busy']==1 and result['recent']==1 and result['moved']==1,result
             assert (src.parent/'held').read_bytes() and dst.read_bytes()==data and not src.exists()
@@ -230,6 +318,9 @@ console.log('PASS TDB read barrier, encrypted restore and pdbedit during live di
             assert (src.parent/'History/a.jpg').read_bytes()==expected
             assert not (src.parent/'History/save.tmp').exists() and not (dst.parent/'History/a.jpg').exists()
             print('PASS mixed-directory SMB editor replacement',flush=True)
+        if extra:
+            from tier_exercise import exercise
+            exercise(container,password,signal,disk1/'MiniNAS',cache/'MiniNAS')
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench
             storage_bench.measure(tmp,container,password,signal)
@@ -268,14 +359,17 @@ online.run(True)
             report=json.loads(output('docker','exec',cid(),'python3','-B','/storage/online.py','now'))
             assert report['Team']['moved']==1 and dest.read_bytes()==saved and not source.exists()
             print('PASS: container loss after publication, verify both, reconcile and retry',flush=True)
-        compose('stop','-t','5','files')
+        compose('stop','-t','45','files')
+        if driver=='tierfs':
+            assert 'File views unmounted and drained' in output(*ctl.command(cfg,'logs','files'))
+            print('PASS graceful shutdown',flush=True)
         signal(True)
         worker('maintain')
         assert not (tmp/'disk2/MiniNAS/.versions').exists()
         signal(True)
         worker('backup','Team')
         assert (tmp/'disk2/MiniNAS/.versions/config').is_file()
-        if driver=='tierfs':
+        if driver=='tierfs' and not physical and not scale:
             worker('reconcile')
             try:worker('verify-write','Team','cache','partial','0'*64)
             except sp.CalledProcessError:pass
@@ -286,6 +380,10 @@ online.run(True)
         smb('get test /tmp/read')
         smb('get normal /tmp/normal','Daily')
         smb('ls','Daily')
+        if physical:
+            smb('get History/a.jpg /tmp/reopened')
+            print('PASS two APFS volumes, restart with preserved data and no published ports',flush=True)
+            return
         signal(False)
         for i in range(15):
             if not cid():break
@@ -300,7 +398,7 @@ online.run(True)
         compose('logs' ,'--tail','20','files')
         raise
     finally:
-        compose('down','-v','-t','4')
+        compose('down','-v','-t','45')
         if guard_id:
             sp.run(['docker','rm','-f',guard_id],stdout=sp.DEVNULL)
         if driver=='tierfs':
@@ -308,7 +406,14 @@ online.run(True)
         run('docker','volume','rm',accounts)
 
 with tempfile.TemporaryDirectory(dir=Path.cwd(),prefix='.disposable-files-') as tmp:
-    if os.getenv('INTERNAL_APFS_LAB'):
+    if os.getenv('EXTERNAL_APFS_LAB'):
+        from apfs_lab import scratch
+        if not __debug__:raise RuntimeError('assertions required')
+        devices={Path(tmp).stat().st_dev}
+        with scratch('cache',os.environ['INTERNAL_APFS_LAB'],os.environ['CACHE_LAB_UUID'],devices) as hot:
+            with scratch('disk1',os.environ['EXTERNAL_APFS_LAB'],os.environ['DISK_LAB_UUID'],devices|{hot.stat().st_dev}) as cold:
+                check(Path(tmp),hot,cold)
+    elif os.getenv('INTERNAL_APFS_LAB'):
         from drive_state import info
         cache=Path(os.environ['INTERNAL_APFS_LAB']).resolve(strict=True)
         meta=info(cache)

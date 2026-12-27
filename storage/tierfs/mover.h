@@ -31,7 +31,8 @@ static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
     // Preserve holes. Only fresh, private staging files may be extended.
     if(!compare&&ftruncate(dst,size)){rc=-errno;goto end_copy;}
     for(off_t pos=0;pos<size;){
-        if(atomic_load(&quitting)||atomic_load(&blocked)){rc=-EIO;break;}
+        if(atomic_load(&quitting)){rc=-ECANCELED;break;}
+        if(atomic_load(&blocked)){rc=-EIO;break;}
         size_t chunk=(size-pos)>BUF?BUF:(size_t)(size-pos);
         uint64_t started=tick();
         if((rc=exact_io(src,a,chunk,pos,0)))break;
@@ -234,7 +235,7 @@ done:
         close(tmp);
     }
     if(!e){COUNT(t_moves,1);COUNT(t_move_bytes,st.st_size);}
-    else if(e==-EBUSY||e==-EAGAIN||e==-EMLINK||e==-ENODATA||e==-EOPNOTSUPP||e==-E2BIG||e==-ERANGE)COUNT(t_skips,1);
+    else if(e==-ECANCELED||e==-EBUSY||e==-EAGAIN||e==-EMLINK||e==-ENODATA||e==-EOPNOTSUPP||e==-E2BIG||e==-ERANGE)COUNT(t_skips,1);
     else COUNT(t_errors,1);
     return e;
 }

@@ -22,6 +22,7 @@
 #include <signal.h>
 
 static int meta_fd(const char *,struct fuse_file_info *,int);
+static int companion(int,const char *,struct fuse_file_info *);
 static int hot=-1,cold=-1,statefd=-1,latch=-1;
 static int pages,multi,vector_read,vector_write,metadata;
 static atomic_ulong attrs,lists,pluses;
@@ -69,6 +70,7 @@ static int check_marker(int d,const char *expected){
 static pthread_mutex_t lease_lock=PTHREAD_MUTEX_INITIALIZER;
 static struct timespec last_stamp;
 static uint64_t last_seen;
+static int starting;
 static int host_authorized(void){
     if(atomic_load(&blocked))return 0;
     if(host_lease){
@@ -79,7 +81,8 @@ static int host_authorized(void){
         if(valid&&(!last_seen||g.st_mtim.tv_sec!=last_stamp.tv_sec||g.st_mtim.tv_nsec!=last_stamp.tv_nsec)){
             last_stamp=g.st_mtim;last_seen=now;
         }
-        int expired=!valid||now-last_seen>10000000000ULL;
+        if(valid&&starting&&g.st_size!=0)starting=0;
+        int expired=!valid||now-last_seen>(starting?300000000000ULL:18000000000ULL);
         pthread_mutex_unlock(&lease_lock);
         if(expired){SEAL();return 0;}
     }
@@ -639,20 +642,57 @@ static int meta_fd(const char *p,struct fuse_file_info *fi,int wr){
 }
 #define META_OP(op,wr,mutation) do {heartbeat_check();READ_LOCK();int fd=atomic_load(&blocked)?-EIO:meta_fd(p,fi,wr); \
     int rc=fd<0?fd:(int)(op);if(fd>=0){if(rc<0)rc=-errno;close(fd);if(mutation)invalidate();} UNLOCK();return rc;}while(0)
-#define META(op,wr) META_OP(op,wr,0)
-static int chmod_cb(const char*p,mode_t m,struct fuse_file_info *fi){META(fchmod(fd,m&0777),0);}
-static int chown_cb(const char*p,uid_t u,gid_t g,struct fuse_file_info *fi){META(fchown(fd,u,g),0);}
-static int utime_cb(const char*p,const struct timespec tv[2],struct fuse_file_info *fi){META(futimens(fd,tv),0);}
+// A split directory has one logical metadata namespace. Never apply a
+// change to an unrelated replacement when libfuse supplies an open handle.
+// A failure after one lower mutation seals the view for explicit inspection.
+static int companion(int fd,const char *path,struct fuse_file_info *fi){
+    struct stat st,other;
+    if(fstat(fd,&st))return -errno;
+    if(!S_ISDIR(st.st_mode)||only)return -ENOENT;
+    if(fi&&fi->fh){
+        Dir *d=(Dir*)(uintptr_t)fi->fh;
+        if(d->branch[0]<0||d->branch[1]<0)return -ENOENT;
+        int next=dup(d->branch[1]);
+        return next<0?-errno:next;
+    }
+    if(!path)return -EBADF;
+    int rc=inspect(hot,path,&other);
+    if(rc)return rc;
+    if(st.st_ino!=other.st_ino||st.st_dev!=other.st_dev)return -ESTALE;
+    int second=file_at(cold,path,O_RDONLY|O_DIRECTORY,0,0);
+    if(second<0)return second;
+    if(fstat(second,&other)||st.st_uid!=other.st_uid||st.st_gid!=other.st_gid){
+        close(second);return -ESTALE;
+    }
+    return second;
+}
+#define DIRECTORY_META(op) do { \
+    LIVE();WRITE_LOCK(); \
+    int first=atomic_load(&blocked)?-EIO:meta_fd(p,fi,0); \
+    int second=first<0?-ENOENT:companion(first,p,fi); \
+    int rc=first<0?first:((second<0&&second!=-ENOENT)?second:0); \
+    if(!rc){ \
+        int fd=first; \
+        if((op)<0)rc=-errno; \
+        else if(second>=0){fd=second;if((op)<0){rc=-errno;SEAL();}} \
+    } \
+    if(first>=0)close(first); \
+    if(second>=0)close(second); \
+    invalidate();UNLOCK();return rc; \
+}while(0)
+static int chmod_cb(const char*p,mode_t m,struct fuse_file_info *fi){DIRECTORY_META(fchmod(fd,m&0777));}
+static int chown_cb(const char*p,uid_t u,gid_t g,struct fuse_file_info *fi){DIRECTORY_META(fchown(fd,u,g));}
+static int utime_cb(const char*p,const struct timespec tv[2],struct fuse_file_info *fi){DIRECTORY_META(futimens(fd,tv));}
 static int truncate_cb(const char*p,off_t n,struct fuse_file_info *fi){META_OP(ftruncate(fd,n),1,1);}
 static int listx_cb(const char*p,char*b,size_t n){RD(get_user(p,NULL,b,n));}
 static int getx_cb(const char*p,const char*k,char*b,size_t n){RD(get_user(p,k,b,n));}
 static int setx_cb(const char*p,const char*k,const char*b,size_t n,int flags){
     if(strncmp(k,"user.",5))WR(change_acl(p,k,b,n,flags,0));
-    struct fuse_file_info *fi=NULL;META_OP(fsetxattr(fd,k,b,n,flags),0,1);
+    struct fuse_file_info *fi=NULL;DIRECTORY_META(fsetxattr(fd,k,b,n,flags));
 }
 static int removex_cb(const char*p,const char*k){
     if(strncmp(k,"user.",5))WR(change_acl(p,k,NULL,0,0,1));
-    struct fuse_file_info *fi=NULL;META_OP(fremovexattr(fd,k),0,1);
+    struct fuse_file_info *fi=NULL;DIRECTORY_META(fremovexattr(fd,k));
 }
 #include <sys/random.h>
 static uint64_t cold_reserve=1ULL<<30;
@@ -704,7 +744,7 @@ static void *watch_mounts(void *arg){
 #endif
         if(!intact()||(lease>=0&&ioctl(lease,TG_PULSE)<0)){SEAL();fuse_exit(session);break;}
         uint64_t now=tick();
-        if(before && now>before+(lease>=0?2000000000ULL:6000000000ULL)){
+        if(before && now>before+proof_timeout()){
             SEAL();fuse_exit(session);break;
         }
         atomic_store(&heartbeat,now);
@@ -867,6 +907,7 @@ int main(int argc,char **argv){
     if(replay()||recover_replace()||recover_copy()||preflight(hot,cold,0)){fprintf(stderr,"unresolved intent; refusing mount\n");return 3;}
     if(getenv("TIER_RECOVER_ONLY"))return 0;
     host_lease=getenv("TIER_HOST_LEASE");
+    starting=getenv("TIER_STARTING")!=NULL;
     if(!intact())return 3;
     telemetry=getenv("TIER_TELEMETRY")&&!strcmp(getenv("TIER_TELEMETRY"),"1");
     unlinkat(statefd,"metrics.new",0);

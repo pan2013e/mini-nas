@@ -3,6 +3,20 @@ import { execFileSync, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const mounts = new Map();
+// One private lease per container. No SMB listener exists during preflight.
+// The first full signature check arms the live deadline for all views together.
+const lease = "/run/samba/tier.lease";
+let created=false,armed=false;
+export function confirmViews(){
+  if(!created)return;
+  if(!armed){
+    fs.writeFileSync(lease,"1",{flag:"a"});
+    armed=true;
+  }else {
+    const now=new Date();
+    fs.utimesSync(lease,now,now);
+  }
+}
 let mountTable;
 export function beginScan(){ mountTable=undefined; }
 function mounted(path,type,create){
@@ -95,7 +109,6 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
   const state = "/work/tierfs-" + id;
   if (bindings.stageDriver === "tierfs") {
     const path = "/run/samba/tier-" + id;
-    const lease = "/run/samba/lease-" + id;
     if (create) {
       if (fs.existsSync("/work/rename-" + id) ||
           fs.readdirSync("/work").some(n => n.startsWith("incomplete-")))
@@ -131,16 +144,16 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       }
       if (process.env.STORAGE_PROFILE === "approved") {
         checkLease(bindings,JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
-        fs.writeFileSync(lease,"",{mode:0o600,flag:"wx"});
+        if(!created){
+          fs.writeFileSync(lease,"",{mode:0o600,flag:"wx"});
+          created=true;
+        }
         env.TIER_HOST_LEASE=lease;
+        env.TIER_STARTING="1";
       }
       execFileSync("/usr/bin/tierfs", args, {env:{...env,TIER_BACKGROUND:"1"},timeout:120000,stdio:"inherit"});
     }
     mounted(path,"tierfs",create);
-    if (!create && process.env.STORAGE_PROFILE === "approved") {
-      const now = new Date();
-      fs.utimesSync(lease,now,now);
-    }
     return path;
   }
   if (bindings.stageDriver !== undefined && bindings.stageDriver !== "unionfs")

@@ -1,6 +1,6 @@
 // Standalone Samba worker. No web endpoint, Docker
 // socket, implicit exports, host paths from the browser or disk creation.
-import { checkLease, view, beginScan, unmountViews } from "./views.mjs";
+import { checkLease, view, beginScan, confirmViews, unmountViews } from "./views.mjs";
 import fs from "node:fs";
 import { networkInterfaces } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -298,6 +298,11 @@ function serve() {
   const file = "/run/samba/verified.conf";
   fs.writeFileSync(file, config, { mode: 0o600, flag: "wx" });
   execFileSync("testparm", ["-s", file], { timeout: 5000, stdio: "pipe" });
+  if(live){
+    checkLease(JSON.parse(fs.readFileSync("/policy/bindings.json","utf8")),
+      JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
+    confirmViews();
+  }
   const child = spawn(
     "capsh",
     [
@@ -330,7 +335,7 @@ function serve() {
   const watch = setInterval(() => {
     try {
       const next = load();
-      if (config === next.config && signature === next.signature) return;
+      if (config === next.config && signature === next.signature) return confirmViews();
     } catch {}
     console.error("Storage, accounts or approvals changed. Closing SMB.");
     clearInterval(watch);

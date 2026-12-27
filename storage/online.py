@@ -137,6 +137,10 @@ def tier_transfer(row, bindings, counts, settle):
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or len(path) >= 4096:
                 counts['unsafe'] += 1
                 continue
+            if (os.path.lexists(STATE/('tierfs-'+key)/('incomplete-0-'+str(info.st_ino))) or
+                os.path.lexists(STATE/('tierfs-'+key)/('incomplete-'+str(info.st_ino)))):
+                counts['unsafe'] += 1
+                continue
             if settle and time.time() - max(info.st_mtime,info.st_ctime) < settle:
                 counts['recent'] += 1
                 continue
@@ -229,6 +233,8 @@ def transfer(row, bindings, *, settle=600, pace=None):
                                     continue
                                 walk(child,dest,parts+[item])
                     elif not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode & 0o7000:
+                        counts['unsafe']+=1
+                    elif os.path.lexists(STATE/('incomplete-'+str(info.st_ino))):
                         counts['unsafe']+=1
                     elif settle and time.time()-max(info.st_mtime,info.st_ctime) < settle:
                         counts['recent']+=1
