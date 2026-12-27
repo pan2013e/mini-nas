@@ -43,9 +43,9 @@ static struct fuse *session;
 #define READ_LOCK() pthread_rwlock_rdlock(&namespace_lock)
 #define WRITE_LOCK() pthread_rwlock_wrlock(&namespace_lock)
 #define UNLOCK() pthread_rwlock_unlock(&namespace_lock)
-#define NS(action,lock) do {lock();int rc=atomic_load(&blocked)?-EIO:(action);UNLOCK();return rc;}while(0)
+#define NS(action,lock) do {heartbeat_check();lock();int rc=atomic_load(&blocked)?-EIO:(action);UNLOCK();return rc;}while(0)
 #define RD(action) NS(action,READ_LOCK)
-#define WR(action) do{WRITE_LOCK();int rc=atomic_load(&blocked)?-EIO:(action);invalidate();UNLOCK();return rc;}while(0)
+#define WR(action) do{heartbeat_check();WRITE_LOCK();int rc=atomic_load(&blocked)?-EIO:(action);invalidate();UNLOCK();return rc;}while(0)
 #define LIVE() do{heartbeat_check();if(atomic_load(&blocked))return -EIO;}while(0)
 #define SEAL() do{atomic_store(&blocked,1);revoke_lease();}while(0)
 
@@ -66,7 +66,7 @@ static int check_marker(int d,const char *expected){
     close(fd);
     return (n==32||(n==33&&buf[32]=='\n'))&&!memcmp(expected,buf,32);
 }
-static int intact(void){
+static int host_authorized(void){
     if(atomic_load(&blocked))return 0;
     if(host_lease){
         struct stat g;
@@ -74,11 +74,15 @@ static int intact(void){
         if(lstat(host_lease,&g)||!S_ISREG(g.st_mode)||g.st_uid!=geteuid()||
            g.st_nlink!=1||now-g.st_mtime>10||g.st_mtime>now+2){SEAL();return 0;}
     }
+    return 1;
+}
+static int intact(void){
+    if(!host_authorized())return 0;
     if(!equivalent(hot,base[0])||!equivalent(cold,base[1])||!equivalent(statefd,base[2])||
        !check_marker(hot,mark[0])||!check_marker(cold,mark[1])){
         SEAL();return 0;
     }
-    return 1;
+    return !host_lease || host_authorized();
 }
 
 static int where(struct statvfs *out){
@@ -308,12 +312,26 @@ static int checked(struct fuse_file_info *fi,ssize_t r,size_t n){
     }
     return (int)r;
 }
+// Writes through an already open handle bypass the namespace lock. Drain
+// just the source stripe while a replacement is made durable. Reader locks
+// here allow parallel writes, including writes to different file offsets.
+static pthread_rwlock_t io_stripes[127]={
+    [0 ... 126]=PTHREAD_RWLOCK_INITIALIZER
+};
+static pthread_rwlock_t *write_guard(struct fuse_file_info *fi){
+    Handle *h=(Handle*)(uintptr_t)fi->fh;
+    return &io_stripes[h->ino%127];
+}
 #include "buffers.h"
 static int write_cb(const char*p,const char*b,size_t n,off_t o,struct fuse_file_info *fi){
     (void)p;LIVE();
 
+    pthread_rwlock_t *guard=write_guard(fi);
+    pthread_rwlock_rdlock(guard);
     ssize_t r=pwrite(raw(fi),b,n,o);
-    return checked(fi,r<0?-errno:r,n);
+    int rc=checked(fi,r<0?-errno:r,n);
+    pthread_rwlock_unlock(guard);
+    return rc;
 }
 static int flush_cb(const char*p,struct fuse_file_info*fi){
     (void)p; int d=dup(raw(fi));if(d<0)return -errno;return close(d)?-errno:0;
@@ -513,6 +531,7 @@ static int fsyncdir_cb(const char*p,int data,struct fuse_file_info*fi){
     return 0;
 }
 
+#include "replace.h"
 static int rename_path(const char *a,const char*b,unsigned flags){
     if(!valid_path(a)||!valid_path(b))return -EINVAL;
     if(flags&~RENAME_NOREPLACE)return -EOPNOTSUPP;
@@ -532,8 +551,16 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     if(ca && ca!=-ENOENT)return ca;
     if(ha&&ca)return -ENOENT;
     int root=ha?cold:hot;
-    int other=inspect(ha?hot:cold,b,&s);
-    if(!other)return -EEXIST;
+    struct stat target;
+    int other=inspect(ha?hot:cold,b,&target);
+    if(!other){
+        const struct stat *source=ha?&t:&s;
+        pthread_rwlock_t *guard=&io_stripes[source->st_ino%127];
+        pthread_rwlock_wrlock(guard);
+        int status=replace_file(root,a,b,flags,source,&target);
+        pthread_rwlock_unlock(guard);
+        return status;
+    }
     if(other!=-ENOENT)return other;
     int src=parent_fd(root,a,0);
     if(src<0)return src;
@@ -578,7 +605,7 @@ static int remove_path(const char*p,int directory){
 // Each regular unlink is one atomic unlinkat, with no cross-layer change.
 // Multiple removes can share the barrier. Creates, moves and renames exclude them.
 static int unlink_cb(const char*p){
-    READ_LOCK();
+    LIVE();READ_LOCK();
     int rc=atomic_load(&blocked)?-EIO:remove_path(p,0);
     invalidate();UNLOCK();return rc;
 }
@@ -600,7 +627,7 @@ static int meta_fd(const char *p,struct fuse_file_info *fi,int wr){
     }
     return f;
 }
-#define META_OP(op,wr,mutation) do {READ_LOCK();int fd=atomic_load(&blocked)?-EIO:meta_fd(p,fi,wr); \
+#define META_OP(op,wr,mutation) do {heartbeat_check();READ_LOCK();int fd=atomic_load(&blocked)?-EIO:meta_fd(p,fi,wr); \
     int rc=fd<0?fd:(int)(op);if(fd>=0){if(rc<0)rc=-errno;close(fd);if(mutation)invalidate();} UNLOCK();return rc;}while(0)
 #define META(op,wr) META_OP(op,wr,0)
 static int chmod_cb(const char*p,mode_t m,struct fuse_file_info *fi){META(fchmod(fd,m&0777),0);}
@@ -661,9 +688,16 @@ static void *work(void *arg){
 static void *watch_mounts(void *arg){
     (void)arg;
     while(!atomic_load(&quitting)){
-        heartbeat_check();
+        uint64_t before=atomic_load(&heartbeat);
+#ifdef MINI_TEST_FAULTS
+        if(before&&getenv("SLOW_PROBE")&&!unlinkat(statefd,"pause-probe",0))usleep(3000000);
+#endif
         if(!intact()||(lease>=0&&ioctl(lease,TG_PULSE)<0)){SEAL();fuse_exit(session);break;}
-        atomic_store(&heartbeat,tick());
+        uint64_t now=tick();
+        if(before && now>before+(lease>=0?2000000000ULL:6000000000ULL)){
+            SEAL();fuse_exit(session);break;
+        }
+        atomic_store(&heartbeat,now);
         usleep(host_lease?250000:50000);
     }
     return NULL;
@@ -820,7 +854,7 @@ int main(int argc,char **argv){
         if(errno)return 2;
         closedir(dir);
     }
-    if(replay()||recover_copy()||preflight(hot,cold,0)){fprintf(stderr,"unresolved intent; refusing mount\n");return 3;}
+    if(replay()||recover_replace()||recover_copy()||preflight(hot,cold,0)){fprintf(stderr,"unresolved intent; refusing mount\n");return 3;}
     if(getenv("TIER_RECOVER_ONLY"))return 0;
     host_lease=getenv("TIER_HOST_LEASE");
     if(!intact())return 3;

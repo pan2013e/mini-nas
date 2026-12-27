@@ -176,3 +176,106 @@ def corruption():
     stop(proc)
     print('NATIVE refused mismatched destination and truncated record, preserved both PASS')
 corruption()
+
+def replacement_checks():
+    # The replacement stays on the source branch, including when the target
+    # descriptor remains open. No copying, no partially populated target.
+    for reverse in (False,True):
+        for cut,code in [('',0),('INTENT',91),('RENAME',92),('SYNC',93),('UNLINK',94)]:
+            source,dest=(data,hot) if reverse else (hot,data)
+            (source/'new').write_bytes(b'new content')
+            (dest/'doc').write_bytes(b'previous')
+            identity=(source/'new').stat().st_ino
+            os.setxattr(source/'new','user.version',b'2')
+            proc=start(fault=True,extra={'CUT_REPLACE_'+cut:'1'} if cut else {})
+            if not cut:
+                with (mount/'doc').open('rb') as old:
+                    os.replace(mount/'new',mount/'doc')
+                    assert old.read()==b'previous'
+            else:
+                try:os.replace(mount/'new',mount/'doc')
+                except OSError:pass
+                assert proc.wait(timeout=4)==code
+                sp.run(['umount','-l',mount],check=True)
+                assert (state/'replace').is_file()
+                if cut=='RENAME':
+                    record=(state/'replace').read_bytes()
+                    (state/'replace').write_bytes(record[:-1])
+                    start(expect=False)
+                    assert (source/'doc').read_bytes()==b'new content'
+                    assert (dest/'doc').read_bytes()==b'previous'
+                    (state/'replace').write_bytes(record)
+                proc=start()
+            assert not (state/'replace').exists()
+            if cut=='INTENT':
+                assert (mount/'doc').read_bytes()==b'previous'
+                assert (mount/'new').read_bytes()==b'new content'
+                os.replace(mount/'new',mount/'doc')
+            assert (mount/'doc').read_bytes()==b'new content'
+            assert (source/'doc').stat().st_ino==identity
+            assert not (mount/'new').exists() and not (dest/'doc').exists()
+            assert os.getxattr(mount/'doc','user.version')==b'2'
+            (mount/'doc').unlink()
+            stop(proc)
+    print('NATIVE two-way replacement, old FD, xattr, damaged log and 8 crash replays PASS')
+
+replacement_checks()
+
+def slow_probe():
+    for detach in (False,True):
+        proc=start(extra={'SLOW_PROBE':'1'},fault=True)
+        f=(mount/'slow').open('w+b',buffering=0)
+        f.write(b'alive')
+        (state/'pause-probe').touch()
+        wait_for(lambda:not (state/'pause-probe').exists())
+        time.sleep(2.15)
+        if detach:(data.parent/'.mini-nas-volume').unlink()
+        then=time.monotonic()
+        try:
+            assert os.pread(f.fileno(),5,0)==b'alive' and not detach
+            elapsed=time.monotonic()-then
+            assert 0.3<elapsed<3,elapsed
+            print('NATIVE delayed 3s proof, suspended request seconds',round(elapsed,3),'PASS')
+        except OSError:
+            assert detach
+        finally:
+            try:f.close()
+            except OSError:assert detach
+        if detach:
+            proc.wait(timeout=5)
+            assert (hot/'slow').read_bytes()==b'alive'
+            (data.parent/'.mini-nas-volume').write_text('2'*32)
+            (hot/'slow').unlink()
+        else:
+            (mount/'slow').unlink()
+            stop(proc)
+    print('NATIVE marker removed during slow probe, open handle denied PASS')
+slow_probe()
+
+# Keep a writer and reader open across an editor's rename and make sure
+# NOREPLACE and incomplete data can never destroy the good old path.
+def save_races():
+    import ctypes
+    (data/'old').write_bytes(b'old')
+    (hot/'temp').write_bytes(b'edit')
+    proc=start()
+    libc=ctypes.CDLL(None,use_errno=True)
+    rc=libc.renameat2(-100,bytes(mount/'temp'),-100,bytes(mount/'old'),1)
+    assert rc==-1 and ctypes.get_errno()==errno.EEXIST
+    marker=state/('incomplete-0-'+str((hot/'temp').stat().st_ino))
+    marker.touch()
+    try:os.replace(mount/'temp',mount/'old')
+    except OSError:pass
+    else:raise AssertionError('short write overwrote existing file')
+    assert (data/'old').read_bytes()==b'old' and (hot/'temp').read_bytes()==b'edit'
+    marker.unlink()
+    with (mount/'temp').open('ab',buffering=0) as f:
+        with ThreadPoolExecutor(2) as pool:
+            writes=pool.submit(lambda:[f.write(b'z') for _ in range(400)])
+            os.replace(mount/'temp',mount/'old')
+            assert sum(writes.result())==400
+    assert (mount/'old').read_bytes()==b'edit'+400*b'z'
+    (mount/'old').unlink()
+    stop(proc)
+    print('NATIVE concurrent writer, incomplete source and NOREPLACE PASS')
+save_races()

@@ -10,7 +10,17 @@ static int fast_fd(int root,const char *p,int flags,mode_t mode){
 }
 static int fallback(int e){return e==-ENOSYS||e==-EPERM||e==-EINVAL;}
 static atomic_uint_fast64_t heartbeat;
+// Pause new requests on stale proof. Only the independent watcher can
+// resume them after checking both devices and the approved host lease.
+// The experimental kernel lease cannot be extended in userspace.
 static void heartbeat_check(void){
     uint64_t t=atomic_load(&heartbeat);
-    if(t&&tick()>t+2000000000ULL){SEAL();}
+    if(!t||tick()<=t+2000000000ULL)return;
+    uint64_t deadline=t+6000000000ULL;
+    while(!atomic_load(&blocked)){
+        if(lease>=0||tick()>deadline){SEAL();return;}
+        usleep(10000);
+        uint64_t refreshed=atomic_load(&heartbeat);
+        if(refreshed!=t&&tick()<=refreshed+2000000000ULL)return;
+    }
 }

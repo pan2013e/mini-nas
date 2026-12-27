@@ -62,7 +62,7 @@ def pending(state):
     for item in state.iterdir():
         if item.name.startswith('incomplete-'):
             issues.append("incomplete write")
-        if item.name in ('rename','publish'):
+        if item.name in ('rename','publish','replace'):
             s = item.lstat()
             if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or not 8 < s.st_size < 16384:
                 raise ValueError("invalid journal")

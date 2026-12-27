@@ -87,7 +87,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       const idle=bindings.settleSeconds ?? 600;
       if (!Number.isInteger(idle) || idle<1 || idle>86400) throw Error("invalid idle time");
       if (create !== "mount") {
-        if (["rename","publish"].some(f => fs.existsSync(state+"/"+f)))
+        if (["rename","publish","replace"].some(f => fs.existsSync(state+"/"+f)))
           execFileSync("/usr/bin/tierfs", args, {env:{...env,TIER_RECOVER_ONLY:"1"},timeout:120000});
         try {
           execFileSync("python3", ["-B","/storage/tiercheck.py",hot,second], {timeout:120000});
@@ -116,7 +116,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
   if (bindings.stageDriver !== undefined && bindings.stageDriver !== "unionfs")
     throw Error("unknown storage driver");
   if (create && fs.existsSync(state) && fs.readdirSync(state).some(f =>
-      f === "rename" || f === "publish" || f.startsWith("incomplete-")))
+      f === "rename" || f === "publish" || f === "replace" || f.startsWith("incomplete-")))
     throw Error("resolve TierFS state before rollback");
   const path = "/run/samba/union-" + id;
   if (create) {

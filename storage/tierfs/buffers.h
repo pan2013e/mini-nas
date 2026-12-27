@@ -16,6 +16,10 @@ static int write_vec(const char*p,struct fuse_bufvec*in,off_t o,struct fuse_file
     struct fuse_bufvec v=FUSE_BUFVEC_INIT(n);
     v.buf[0].flags=FUSE_BUF_IS_FD|FUSE_BUF_FD_SEEK;
     v.buf[0].fd=raw(fi);v.buf[0].pos=o;
+    pthread_rwlock_t *guard=write_guard(fi);
+    pthread_rwlock_rdlock(guard);
     ssize_t r=fuse_buf_copy(&v,in,FUSE_BUF_SPLICE_MOVE);
-    return checked(fi,r,n);
+    int rc=checked(fi,r,n);
+    pthread_rwlock_unlock(guard);
+    return rc;
 }
