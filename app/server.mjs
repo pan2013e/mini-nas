@@ -257,14 +257,17 @@ function broker(path, body = undefined, vault = false) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
-        socketPath: vault
-          ? "/vault-ipc/vault.sock"
-          : body
-            ? "/users/accounts.sock"
-            : "/ipc/broker.sock",
+        socketPath:
+          path === "/apps"
+            ? "/ipc/broker.sock"
+            : vault
+              ? "/vault-ipc/vault.sock"
+              : body
+                ? "/users/accounts.sock"
+                : "/ipc/broker.sock",
         path,
         method: "POST",
-        timeout: 36000,
+        timeout: path === "/apps" ? 57000 : 36000,
       },
       (res) => {
         let body = "";
@@ -640,6 +643,65 @@ async function handle(req, res) {
   }
   const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
+  if (url === "/docker/apps") {
+    const { current, ...payload } = data;
+    const mutate = !["inventory", "preview"].includes(data.op);
+    if (mutate) {
+      const verb = [
+        "create",
+        "update",
+        "restore",
+        "remove",
+        "lock",
+        "unlock",
+        "rollback",
+        "start",
+        "stop",
+        "restart",
+      ].includes(data.op)
+        ? data.op
+        : "invalid";
+      const subject = data.project || data.spec?.name;
+      res.once("finish", () =>
+        ops.record(
+          "deploy",
+          res.statusCode === 200,
+          verb +
+            (typeof subject === "string" &&
+            /^[a-z][a-z0-9-]{0,62}$/.test(subject)
+              ? " · " + subject
+              : ""),
+        ),
+      );
+      if (
+        root.initial ||
+        ui.locked.includes(data.project) ||
+        !(await verifyRoot(req, id, current))
+      )
+        return send(403, {
+          error: "请核对 root 密码、初始密码状态与服务保护设置",
+        });
+      if (busy || editing) return send(409, { error: "另一个操作正在执行" });
+      busy = true;
+    }
+    try {
+      const result = await broker("/apps", payload);
+      return active(id, req) ? send(200, result) : send(401, {});
+    } catch (e) {
+      return send(e.code === 409 ? 409 : 502, {
+        error:
+          e.code === 409
+            ? e.message
+            : "部署代理不可用或请求超时，请刷新状态后再操作",
+      });
+    } finally {
+      if (mutate) {
+        pending = null;
+        checkUntil = 0;
+        busy = false;
+      }
+    }
+  }
   if (url === "/operations") {
     const view = data.view ?? "monitor",
       hours = data.hours ?? 24;
@@ -789,8 +851,8 @@ async function handle(req, res) {
       return send(409, { error: "设置已更新，请刷新后再试。" });
     try {
       const drafts = load().shares;
-      if (drafts.some(r => r.minFreeGiB && r.minFreeGiB >= data.cacheGiB))
-        return send(400, {error:"请先调低目录的缓存直写阈值。"});
+      if (drafts.some((r) => r.minFreeGiB && r.minFreeGiB >= data.cacheGiB))
+        return send(400, { error: "请先调低目录的缓存直写阈值。" });
       const used = drafts.reduce((n, r) => n + r.size, 0);
       const next = options(
         settings,

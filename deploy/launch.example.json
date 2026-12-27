@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "prefix": "console-app",
+  "portMin": 20000,
+  "portMax": 29999,
+  "expose": []
+}

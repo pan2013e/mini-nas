@@ -15,12 +15,22 @@ x-base: &base
 services:
   broker:
     <<: *base
+    build: ./deploy/broker
+    image: ${BROKER_IMAGE:-mini-nas-broker:compose-v1}
+    tmpfs: [/tmp]
+    environment:
+      LAN_IP: "${LAN_IP}"
+      TAIL_IP: "${TAIL_IP:-}"
+      CONSOLE_PROJECT: "${COMPOSE_PROJECT_NAME:-mini-console}"
     network_mode: none
     command: ["sh", "-ec", "chmod 770 /ipc-api && exec node broker.mjs"]
     volumes:
       - ./local:/settings:ro
       - ./app/policy.mjs:/app/policy.mjs:ro
       - ./app/broker.mjs:/app/broker.mjs:ro
+      - ./app/deployer.mjs:/app/deployer.mjs:ro
+      - ./app/launch.mjs:/app/launch.mjs:ro
+      - managed:/managed
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ipc:/ipc
       - api-ipc:/ipc-api
@@ -56,6 +66,7 @@ services:
       - ./app/style.css:/public/style.css:ro
       - ./app/app.js:/public/app.js:ro
       - ./app/ops.js:/public/ops.js:ro
+      - ./app/services.mjs:/public/services.mjs:ro
       - ./app/admin.js:/public/admin.js:ro
       - ./app/projects.mjs:/public/projects.mjs:ro
       - ./app/desktop-tools.mjs:/public/desktop-tools.mjs:ro
@@ -106,6 +117,7 @@ services:
       - ipc:/ipc:ro
 
 volumes:
+  managed:
   ipc:
   users-ipc:
   samba:

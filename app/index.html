@@ -1048,6 +1048,14 @@ SOFTWARE.
         <div id="dockerPage" hidden>
           <section class="row">
             <h1>服务</h1>
+            <button id="resourceHub">Docker 资源</button>
+            <button id="appCreate" class="primary"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>创建容器</button>
+          </section>
+          <section class="row serviceControls">
+            <div class="viewSwitch" role="group" aria-label="服务视图">
+              <button type="button" id="showList" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>列表</button>
+              <button type="button" id="showMap" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-workflow"/></svg>拓扑图</button>
+            </div>
             <select id="stateFilter" aria-label="服务状态"><option value="all">全部状态</option><option value="on">正常运行</option><option value="attention">异常或停止</option><option value="protected">受保护</option><option value="editable">可操作</option></select>
             <input
               autocomplete="off"
@@ -1063,10 +1071,17 @@ SOFTWARE.
             <button data-scope="docker" aria-pressed="false">Docker <span id="containerCount"></span></button>
             <small id="nativeTime"></small>
           </div>
-          <article><div id="list"></div></article>
-          <p>本机服务全部受保护，仅显示采样状态。Docker 操作权限由本机管理员配置。</p>
+          <article id="listSurface"><div id="list"></div></article>
+          <div id="topology" hidden></div>
+          <p>本机服务仅供查看。托管应用默认受保护，修改前需验证 root 身份。</p>
         </div>
 
+        <dialog id="appSheet" aria-labelledby="sheetTitle">
+          <div class="sheetHeader"><h2 id="sheetTitle"></h2><button class="plain" id="sheetClose" aria-label="关闭"><svg class="ico"><use href="#i-x"/></svg></button></div>
+          <div id="sheetBody"></div>
+          <div id="sheetMessage" role="status"></div>
+          <div id="sheetActions" class="opActions"></div>
+        </dialog>
         <dialog id="detail">
           <div class="row">
             <h2 id="detailName"></h2>

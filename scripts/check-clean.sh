@@ -30,6 +30,7 @@ services:
 YAML
 if [[ ${PREBUILT:-0} != 1 ]];then
   export EDGE_IMAGE="$name-edge:check"
+  export BROKER_IMAGE="$name-broker:check"
   printf '  accounts:\n    image: "%s-accounts:check"\n' "$name" >> local/test.yaml
 fi
 # Only disposable test credentials are readable inside the non-root containers.
@@ -43,6 +44,7 @@ node --test test/*.test.mjs
 node scripts/check-animation.mjs
 node scripts/build-zrle.mjs
 node scripts/check-animation.mjs
+python3 -B scripts/check-startup.py
 python3 host/install-stats.py --health --dry-run
 swiftc -O host/clipboard.swift -o bin/test-input
 plutil -lint bin/dev.local.mini-nas-health.plist
@@ -60,11 +62,11 @@ test "$(docker compose config --format json | node -pe 'JSON.parse(require("fs")
 cleanup(){
   docker compose -p "$name" down --volumes --timeout 2
   if [[ ${PREBUILT:-0} != 1 ]];then
-    docker image rm "$name-accounts:check" "$name-edge:check" >/dev/null 2>&1 || true
+    docker image rm "$name-accounts:check" "$name-edge:check" "$name-broker:check" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
-if [[ ${PREBUILT:-0} != 1 ]];then docker compose build accounts caddy;fi
+if [[ ${PREBUILT:-0} != 1 ]];then docker compose build accounts caddy broker;fi
 docker compose run --rm --no-deps -v "$PWD/deploy/Caddyfile:/tmp/validate.Caddyfile:ro" -e CF_API_TOKEN=$(printf %040d 0) --entrypoint caddy caddy validate --config /tmp/validate.Caddyfile --adapter caddyfile
 # This disposable project binds only to loopback. Exercise the real gate
 # first, then use a fixture-only config for the headless functional suite.

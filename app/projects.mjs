@@ -19,3 +19,36 @@ export function byProject(rows, filter = "") {
     ([a, aa], [b, bb]) => bb.length - aa.length || a.localeCompare(b),
   );
 }
+
+// Compose gives service names, not container IDs. Unknown or filtered-out
+// dependencies are deliberately not drawn. Cycles share a level.
+export function layers(rows) {
+  const parents = new Map(
+    rows.map((r) => [
+      r,
+      rows.filter((x) => x !== r && r.depends?.includes(x.service)),
+    ]),
+  );
+  const depth = new Map(),
+    rest = new Set(rows);
+  while (rest.size) {
+    const leaves = [...rest].filter((r) =>
+      parents.get(r).every((x) => depth.has(x)),
+    );
+    if (!leaves.length) {
+      for (const r of rest) depth.set(r, 0);
+      break;
+    }
+    for (const r of leaves) {
+      rest.delete(r);
+      depth.set(r, Math.max(0, ...parents.get(r).map((x) => depth.get(x) + 1)));
+    }
+  }
+  const ranks = [];
+  for (const r of rows)
+    (ranks[depth.get(r)] ??= []).push({
+      row: r,
+      from: parents.get(r).filter((x) => depth.get(x) < depth.get(r)),
+    });
+  return ranks;
+}

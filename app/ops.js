@@ -8,6 +8,7 @@ const titles = {
   enroll: "授权 Mac 自动登录",
   revoke: "撤销浏览器信任",
   manage: "容器操作",
+  deploy: "应用部署",
   key: "下载恢复密钥",
   download: "下载备份",
   backup: "手动备份",

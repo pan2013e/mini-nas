@@ -1,3 +1,4 @@
+import { serviceTools } from "/services.mjs";
 import { operations } from "/ops.js";
 import { admin } from "/admin.js";
 import { byProject } from "/projects.mjs";
@@ -448,7 +449,7 @@ function customize(v) {
 }
 function item(c) {
   if (Object.hasOwn(apps, c.name)) return apps[c.name];
-  const title = c.service || c.name;
+  const title = c.managed?.title || c.service || c.name;
   const types = [
     ["caddy", "caddy", "#159dbe"],
     ["proxy", "route", "#5651b0"],
@@ -506,6 +507,16 @@ function detail(c) {
     ["状态", c.status],
   ]);
   ops.details(c);
+  if (c.managed) {
+    const open = el("button", "应用管理");
+    open.prepend(icon("settings-2"));
+    open.onclick = () => {
+      $("detail").close();
+      launcher.manage(c.managed.project);
+    };
+    $("actions").append(open);
+    if (c.manage) return;
+  }
   if (!c.manage) {
     const lock = el("small", "受保护 · 仅可查看", "protected");
     lock.prepend(icon("lock"));
@@ -539,6 +550,24 @@ function detail(c) {
     $("actions").append(btn);
   }
 }
+const launcher = serviceTools({
+  $,
+  el,
+  api,
+  icon,
+  stepUp,
+  refresh,
+  getContainers: () => current,
+  item,
+  label,
+  okay,
+  detail,
+  nativeDetail,
+  states: nativeStatesProxy,
+});
+function nativeStatesProxy(r) {
+  return nativeStates[r.state] || "未知";
+}
 const projectState = new Map(history.state?.folds || []);
 let previous = "";
 const nativeStates = {
@@ -551,6 +580,20 @@ const nativeStates = {
   stopped: "已停止",
   failed: "上次失败",
 };
+function nativeDetail(r) {
+  info(r.name, [
+    ["来源", "macOS · " + r.domain],
+    ["状态", state],
+    ["类型", r.mode],
+    ["用途", r.description],
+    ["标识", r.source],
+    ...(Number.isInteger(r.last) ? [["上次退出码", String(r.last)]] : []),
+    ["采样时间", new Date(nativeTime * 1000).toLocaleString("zh-CN")],
+  ]);
+  const lock = el("small", "本机服务受保护 · 仅可查看", "protected");
+  lock.prepend(icon("lock"));
+  $("actions").append(lock);
+}
 function nativeGroup(project, rows, key) {
   const group = el("details", "", "project hostGroup"),
     summary = el("summary", ""),
@@ -609,20 +652,7 @@ function nativeGroup(project, rows, key) {
       icon("chevron-right"),
     );
     card.setAttribute("aria-label", r.name + " · " + state + " · 本机受保护");
-    card.onclick = () => {
-      info(r.name, [
-        ["来源", "macOS · " + r.domain],
-        ["状态", state],
-        ["类型", r.mode],
-        ["用途", r.description],
-        ["标识", r.source],
-        ...(Number.isInteger(r.last) ? [["上次退出码", String(r.last)]] : []),
-        ["采样时间", new Date(nativeTime * 1000).toLocaleString("zh-CN")],
-      ]);
-      const lock = el("small", "本机服务受保护 · 仅可查看", "protected");
-      lock.prepend(icon("lock"));
-      $("actions").append(lock);
-    };
+    card.onclick = () => nativeDetail(r);
     body.append(card);
   }
   group.append(summary, body);
@@ -642,7 +672,18 @@ for (const btn of document.querySelectorAll("#serviceScope button"))
 function services() {
   const key = $("search").value.trim().toLowerCase();
   const filter = $("stateFilter").value;
-  const next = JSON.stringify([current, nativeRows, key, filter, scope]);
+  const next = JSON.stringify([
+    current.map(({ status, ...r }) => ({
+      ...r,
+      display: label({ status, ...r }),
+    })),
+    nativeRows,
+    key,
+    filter,
+    scope,
+    launcher.mode(),
+    apps,
+  ]);
   if ($("nativeCount")) {
     put("nativeCount", nativeRows?.length ?? "—");
     put("containerCount", current.length);
@@ -702,6 +743,10 @@ function services() {
       );
       if (scope === "all" && !key) groups.push(...sorted);
       else groups.unshift(...sorted);
+    }
+    if (!compact && launcher.mode() === "map") {
+      launcher.draw(groups, key);
+      continue;
     }
     if (!groups.length) {
       area.replaceChildren(
@@ -821,6 +866,15 @@ function machine(v) {
     }),
   );
 }
+for (const [key, mode] of [
+  ["showList", "list"],
+  ["showMap", "map"],
+])
+  $(key).onclick = () => {
+    launcher.setView(mode);
+    services();
+    remember();
+  };
 $("stateFilter").onchange = () => {
   services();
   remember();
@@ -952,7 +1006,9 @@ function shareRows(p, compact) {
           "span",
           targetName(r) +
             (r.replica ? " · 手动备份" : "") +
-            (r.exportSMB && r.mode === "stage" && r.minFreeGiB ? " · 剩余 ≤ "+r.minFreeGiB+" GiB 直写" : "") +
+            (r.exportSMB && r.mode === "stage" && r.minFreeGiB
+              ? " · 剩余 ≤ " + r.minFreeGiB + " GiB 直写"
+              : "") +
             (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
             (r.mode === "stage"
               ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
@@ -1121,6 +1177,7 @@ function remember() {
       ...history.state,
       scroll: scrollY,
       serviceScope: scope,
+      serviceView: launcher.mode(),
       serviceFilter: $("stateFilter").value,
       search: currentPath === "/services" ? $("search").value : "",
     },
@@ -1198,6 +1255,7 @@ async function navigate(
     } else {
       if (area === "dockerPage") {
         chooseScope(view.serviceScope);
+        launcher.setView(view.serviceView);
         $("stateFilter").value = view.serviceFilter || "all";
         $("search").value = view.search || "";
         services();
@@ -1423,13 +1481,14 @@ function drawDrives(host) {
   const active = job.state === "running";
   const phase = {
     WRITE: "写入测试数据",
-    READ_VERIFY: "逐字节回读校验",
+    READ_VERIFY: job.resumed ? "只读续验 · 本机日志" : "逐字节回读校验",
     PRECHECK: "设备核对",
   }[job.phase];
   const state = {
     stopped: "已停止",
     passed: "全盘校验通过",
     stale: "进度中断，待确认",
+    review: "续验结束，请核对本机日志",
   }[job.state];
   put(
     "verifyTitle",
@@ -1457,7 +1516,9 @@ function drawDrives(host) {
   );
   put(
     "verifyTip",
-    active
+    job.resumed && job.state === "review"
+      ? "本机续验记录显示回读结束，验收前请核对原始记录和 SMART。"
+      : active
       ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
       : job.state === "passed"
         ? "测试数据已全部比对。尚未初始化文件系统。"
@@ -1568,10 +1629,18 @@ function showThreshold() {
   input.required = enabled;
   if (!enabled) return;
   const n = input.valueAsNumber;
-  put("routeHint", !input.validity.valid ? "请填写 0 到 " + input.max + " 的整数。" :
-    n === 0 ? "已关闭低空间直写。缓存满时，新写入可能失败。" :
-    "缓存卷剩余 ≤ " + n + " GiB 时，新文件直写数据盘。回升到 " +
-    (n + Math.min(n / 4, 1)) + " GiB 后恢复缓存。按整个缓存卷的剩余空间判断。");
+  put(
+    "routeHint",
+    !input.validity.valid
+      ? "请填写 0 到 " + input.max + " 的整数。"
+      : n === 0
+        ? "已关闭低空间直写。缓存满时，新写入可能失败。"
+        : "缓存卷剩余 ≤ " +
+          n +
+          " GiB 时，新文件直写数据盘。回升到 " +
+          (n + Math.min(n / 4, 1)) +
+          " GiB 后恢复缓存。按整个缓存卷的剩余空间判断。",
+  );
 }
 if ($("minFreeGiB")) $("minFreeGiB").oninput = showThreshold;
 $("mode").onchange = () => {
@@ -1598,10 +1667,15 @@ function edit(i) {
   $("size").value = r.size || Math.min(4, settings.cacheGiB);
   $("hour").value = r.hour ?? 3;
   if ($("minFreeGiB")) {
-    const max = Math.max(0,settings.cacheGiB-1);
+    const max = Math.max(0, settings.cacheGiB - 1);
     $("minFreeGiB").max = max;
-    $("minFreeGiB").value = r.mode === "stage" ? (r.minFreeGiB ?? 0) :
-      Math.min(max,Math.max(1,Math.min(4,Math.floor(settings.cacheGiB/8))));
+    $("minFreeGiB").value =
+      r.mode === "stage"
+        ? (r.minFreeGiB ?? 0)
+        : Math.min(
+            max,
+            Math.max(1, Math.min(4, Math.floor(settings.cacheGiB / 8))),
+          );
   }
   $("mode").value = r.mode || "direct";
   if ($("diskTarget"))
@@ -1639,8 +1713,11 @@ async function save(remove) {
     if ($("diskTarget") && plan.diskTargets && data.mode !== "ssd")
       data.target = $("diskTarget").value;
     if ($("replica")) data.replica = $("replica").checked;
-    if ($("minFreeGiB")) data.minFreeGiB =
-      data.exportSMB && data.mode === "stage" ? $("minFreeGiB").valueAsNumber : 0;
+    if ($("minFreeGiB"))
+      data.minFreeGiB =
+        data.exportSMB && data.mode === "stage"
+          ? $("minFreeGiB").valueAsNumber
+          : 0;
     if (!data.exportSMB) data.rw = data.ro = "";
     plan = await api("save", data);
     void updateDrives();

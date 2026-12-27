@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from storage_start import admission, remember, resume
 import subprocess
 import uuid
 from drive_state import ROOT, SLOTS, atomic, info, inspect, bound
@@ -185,6 +186,7 @@ def approve(cfg, revision):
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
                 KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
     spec=manifest(cfg,slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
+    remember(RUN, False)
     atomic(POLICY/'shares.json',plan)
     atomic(POLICY/'bindings.json',binding)
     atomic(RUN/'files.json',spec)
@@ -226,6 +228,7 @@ def cli():
         subprocess.run(a,check=True)
     def worker(*cmd):run('run','--no-deps','--rm','maintenance',*cmd)
     if action=='stop':
+        remember(RUN, False)
         run('stop','files')
         return
     if action=='approve':
@@ -241,17 +244,30 @@ def cli():
     if action in ('versions','restore'):
         worker(action,args.slot,*([args.snapshot] if action=='restore' else []))
         return
+    def verify():
+        require(binding['planHash']==hashlib.sha256(PLAN.read_bytes()).hexdigest(),'plan changed during operation')
+        admission(cfg,binding,read(GUARD/'check.json'))
     def start():
-        run('up','-d','--wait','--wait-timeout','60','--no-deps','--force-recreate','files')
+        verify()
+        try:
+            run('up','--no-build','--pull','never','-d','--wait','--wait-timeout','60','--no-deps','--force-recreate','files')
+            verify()
+        except Exception:
+            run('stop','files')
+            raise
     if action in ('start','recover'):
         require(not run('ps','-q','files',capture=True),'already running')
+        remember(RUN, False)
         if action=='start':
             run('build','files')
+            verify()
         else:
+            verify()
             worker('reconcile')
-        worker('prepare')
+        worker('prepare' if action=='start' else 'verify-ready')
         if any(r['exportSMB'] for r in read(POLICY/'shares.json')['shares']):
             start()
+            remember(RUN, cfg.get('autoRecover') is True)
         return
     running=run('ps','-q','files',capture=True)
     rows=read(POLICY/'shares.json')['shares']
@@ -271,6 +287,14 @@ def cli():
         backup(args.name)
         return
     if action=='tick':
+        if cfg.get('autoRecover') is True and any(r['exportSMB'] for r in rows):
+            verify()
+            def guarded_start():
+                # Do not create vanished folders or erase ambiguous copies.
+                worker('verify-ready')
+                start()
+            if resume(RUN, bool(running), guarded_start):
+                return
         from storage_jobs import execute_request
         if execute_request(ROOT,binding['approvedRevision'],backup):
             return

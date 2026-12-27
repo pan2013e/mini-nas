@@ -42,10 +42,14 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 |---|---|---|
 | web | Nginx 提供静态前端、HTTPS 和代理 | 无管理密码库、Docker 套接字或存储盘 |
 | api | root 认证、设置、会话与桌面网关 | 通过 Unix socket 与后台组件通信 |
-| broker | Docker 查询与有限启停操作 | 唯一挂载 Docker socket 的容器，没有 TCP 网络 |
+| broker | Docker 查询、有限启停与可选的模板部署 | 唯一挂载 Docker socket 的容器，没有 TCP 网络 |
 | accounts | 调用 Samba 原生工具维护账号，运行 `testparm` | 无网络、无宿主机用户修改权限、无共享盘挂载 |
 
 额外基础设施可在本机 `compose.override.yaml` 定义，在 `.env` 设置 `COMPOSE_PROJECT_NAME` 统一分组。加入该项目的基础设施应使用 `mini-nas.protected: "true"` 标签，并在部署配置中将项目加入保护列表。整组停止会停掉组内所有容器。更新单个服务可使用 `docker compose up -d --no-deps --force-recreate web`。
+
+## 服务拓扑和受限创建
+
+在「服务」切换列表与拓扑。支持项目折叠、原有搜索和状态筛选，连线来自同一 Compose 项目的依赖标签。macOS 服务仅可查看。可在「Docker 资源」查看镜像、网络、卷和托管应用。启用模板创建需要独立的部署策略、固定摘要镜像和带 Compose CLI 的 broker。参见 [应用管理与回退](docs/apps.md)。
 
 ## 页面与登录
 

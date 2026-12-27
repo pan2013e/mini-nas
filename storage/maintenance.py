@@ -23,11 +23,11 @@ def guard(bindings):
             mounted(handle,token)
 
 
-def prepare(plan):
+def prepare(plan, create=True):
     for row in plan['shares']:
         for slot in set([row['target']]+(['cache'] if row['mode']=='stage' else [])):
             p=ROOT/slot/row['name']
-            if not p.exists():
+            if create and not p.exists():
                 p.mkdir(mode=0o700)
                 os.chown(p,0,100)
                 os.chmod(p,0o770)
@@ -52,6 +52,10 @@ def main(argv):
         for row in plan['shares']:
             if row['mode']=='stage':
                 print(reconcile(ROOT,row,lambda:guard(bindings)))
+        return
+    if argv==['verify-ready']:
+        prepare(plan,create=False)
+        guard(bindings)
         return
     if argv==['prepare']:
         prepare(plan)

@@ -1,5 +1,7 @@
 import { readConfig, canManage } from "./policy.mjs";
+import { deployer } from "./deployer.mjs";
 const policy = readConfig();
+const apps = deployer(api, policy);
 import fs from "node:fs";
 import http from "node:http";
 const path = "/ipc/broker.sock";
@@ -70,7 +72,9 @@ async function inspect(c, logs) {
   const root = "/containers/" + c.id;
   const m = await api("GET", root + "/json");
   if (logs) {
-    if (!canManage(policy, mData(c, m))) throw Error();
+    const current = mData(c, m);
+    const app = apps.owned({ ...current, Id: m.Id });
+    if (!canManage(policy, current) && !(app && !app.locked)) throw Error();
     return {
       text: textLogs(
         await api(
@@ -128,9 +132,28 @@ fs.rmSync(path, { force: true });
 http
   .createServer(async (req, res) => {
     try {
+      if (req.method === "POST" && req.url === "/apps") {
+        try {
+          let raw = "";
+          req.setEncoding("utf8");
+          for await (const chunk of req) {
+            raw += chunk;
+            if (raw.length > 16384) throw Error();
+          }
+          return res.end(JSON.stringify(await apps.handle(JSON.parse(raw))));
+        } catch (e) {
+          res.writeHead(e.safe ? 409 : 502);
+          return res.end(
+            JSON.stringify({
+              error: e.safe ? e.message : "Docker 操作未完成，请检查部署状态",
+            }),
+          );
+        }
+      }
       const containers = (await api("GET", "/containers/json?all=true")).map(
         (c) => {
-          const name = c.Names[0].slice(1);
+          const name = c.Names[0].slice(1),
+            managed = apps.owned(c);
           return {
             id: c.Id,
             name,
@@ -139,7 +162,20 @@ http
             project: c.Labels["com.docker.compose.project"] || "—",
             state: c.State,
             status: c.Status,
-            manage: canManage(policy, c),
+            managed,
+            depends: (c.Labels["com.docker.compose.depends_on"] || "")
+              .split(",")
+              .map((x) => x.split(":")[0])
+              .filter(Boolean)
+              .slice(0, 64),
+            networks: Object.keys(c.NetworkSettings?.Networks || {}).slice(
+              0,
+              16,
+            ),
+            endpoints: c.Ports.filter((p) => p.PublicPort)
+              .map((p) => [p.IP, p.PublicPort, p.PrivatePort, p.Type])
+              .slice(0, 24),
+            manage: managed ? !managed.locked : canManage(policy, c),
           };
         },
       );
@@ -161,6 +197,7 @@ http
       }
       const target = containers.find(
         (c) =>
+          !c.managed &&
           c.manage &&
           ["stop", "start", "restart"].some(
             (a) => req.url === "/" + c.name + "/" + a,

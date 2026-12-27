@@ -152,3 +152,11 @@ CRASH_FIXTURE=1 python3 -B scripts/check-files.py
 - `scripts/check-faults.sh` 会在独立 tmpfs 上检查缓存剩余阈值、回切间隔、写满、在途句柄、错误目标标记和混合目录移动。另运行 `scripts/check-rename.sh`，只在专用故障镜像内编译第二层失败和进程中断注入点，检查回滚、重挂恢复和冲突拒绝。正常运行镜像不编译注入逻辑。
 - `UNIFIED_VIEW=1 scripts/check-smb.sh` 验证真实 SMB3 读写权限、同路径改名与低空间直写。按前面步骤构建镜像后可用 `CRASH_FIXTURE=1 python3 -B scripts/check-files.py` 验证服务端重建和 APFS 临时目录。
 - `VIEW_COST=1 scripts/check-storage-bench.sh` 交替六轮测量容器直达缓存分支及访问同一分支上的受控联合视图。可指定前述 INTERNAL_APFS_LAB。不使用硬盘原始设备、不做物理盘随机负载。操作是 32 MiB 顺序读、32 MiB 新建写入及 fsync、250 次属性查询、250 个 4 KiB 文件的打开读取关闭。测试在独立临时目录内绕过 SMB，仅用于估算额外合并层开销。底层仍可能包含宿主机共享机制，不能等同于比较内核态联合文件系统和 FUSE。
+
+## 重启与失效处理
+
+SMB 文件容器仍为 restart=no。启动需要当前主机心跳、批准的草稿哈希、匹配的卷 UUID、物理盘、专用目录与标记。检查失败时不能自行创建挂载点。首次准备用 start，恢复已有目录用 recover。recover 仅在停服状态下显式运行离线核对。后端发生故障时保留原件并人工核对冲突。
+
+可选的 local/storage.json 布尔配置 autoRecover 默认关闭。设置为 true 后，需要由 storagectl.py start 或 recover 成功启动一次，并启用 host/install-stats.py --storage 的任务。已启动意图与三个审批文件的内容绑定，审批变更或 storagectl.py stop 会撤销该意图。手动停服必须使用该 stop 命令，单独用 Docker 停止会被视为异常退出。自动恢复仅调用无目录创建的 verify-ready 和带健康检查的启动，禁止隐式构建、拉取镜像、自动选择冲突副本。每五分钟检查一次，累计三次未稳定的启动会锁定，需人工核对并显式启动。macOS 用户登录和 OrbStack 启动仍是前提。不要为依赖外盘的普通业务容器设置直接抢跑的自动重启策略。
+
+当 root 验盘日志停在 READ_VERIFY，宿主可选地把 verificationResume 设为和 verificationJob 完全相同的任务标识，并在 storage-runtime 下提供同名加 .read.log 的本机只读续验记录。采集器限定文件类型、所有者、写权限、断点检查记录、时间和容量，拒绝符号链接。用户日志的完成状态只提示人工复核，不能替代 root 验收、审批或触发挂载。该功能不读取硬盘原始内容。

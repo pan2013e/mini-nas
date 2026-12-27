@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "launch": {"enabled": false},
   "project": "mini-console",
   "lanIP": "127.0.0.1",
   "tailIP": "",

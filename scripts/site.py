@@ -59,7 +59,8 @@ def valid(path):
     require(not host['health'] or edge['mode']=='managed','The integrated health collector requires the managed network overlay')
     run('node','--input-type=module','-e','''import {config} from "./app/policy.mjs";
 import {rules} from "./app/operations.mjs";
-import fs from "node:fs";const x=JSON.parse(fs.readFileSync(0));config(x.console);rules(x.monitoring);''',
+import {catalog} from "./app/launch.mjs";
+import fs from "node:fs";const x=JSON.parse(fs.readFileSync(0));config(x.console);rules(x.monitoring);catalog(x.launch,{LAN_IP:x.lanIP,TAIL_IP:x.tailIP});''',
         input=json.dumps(obj),text=True)
     return obj
 
@@ -77,6 +78,7 @@ def prepare(obj):
     save('local/site.json',obj)
     save('local/console.json',obj['console'])
     save('local/monitoring.json',obj['monitoring'])
+    save('local/launch.json',obj['launch'])
     if host['clipboard']:
         for d in ['clip-ipc/in','clip-ipc/out']:Path(d).mkdir(parents=True)
         Path('secrets/clip.key').write_bytes(secrets.token_bytes(32))
@@ -112,6 +114,7 @@ def capture(target):
     if Path('data/settings.json').exists():monitor=read('data/settings.json').get('monitoring',monitor)
     result={**example,'project':env.get('COMPOSE_PROJECT_NAME','mini-console'),'lanIP':env['LAN_IP'],'tailIP':env.get('TAIL_IP',''),'hosts':env['CONSOLE_HOSTS'].split(','),'cacheStats':env.get('CACHE_STATS','./stats'),'console':console,'backup':'compose.backup.yaml' in parts,'monitoring':monitor,
         'network':{'mode':mode,'domain':env.get('CONSOLE_FQDN',''),'bind':env.get('EDGE_BIND','127.0.0.1')}}
+    if Path('local/launch.json').is_file():result['launch']=read('local/launch.json')
     if Path('local/site.json').is_file():
         current=read('local/site.json')
         result['checks']=current['checks']
@@ -123,7 +126,7 @@ def capture(target):
 
 def provision(obj,install):
     host=obj['host']
-    require(Path('.env').is_file() and obj==read('local/site.json'),'Use the generated local/site.json')
+    require(Path('.env').is_file() and obj==valid('local/site.json'),'Use the generated local/site.json')
     if obj['backup']:run('node','scripts/vault.mjs','init')
     run('./init.sh')
     if not install:return

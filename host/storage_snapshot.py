@@ -1,6 +1,8 @@
 """Read-only physical disk inventory and optional local verification telemetry."""
 from pathlib import Path
 import json
+import os
+import stat
 import plistlib
 import re
 import subprocess
@@ -31,6 +33,30 @@ def progress(text, now):
                 temperature=int(temps[-1]) if temps else None)
 
 
+def continued(original, path, now):
+    """Display-only telemetry. Never treat a user log as a trusted PASS."""
+    if not original or original['state'] != 'stopped' or original['phase'] != 'READ_VERIFY':
+        return original
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return original
+        head = stream.read(4096).decode('ascii', 'replace')
+        if 'SENTINELS_OK start/checkpoint/end' not in head:
+            return original
+        stream.seek(max(0, st.st_size-32768))
+        sample = progress(stream.read().decode('ascii','replace'), now)
+    if (not sample or sample['at'] <= original['at'] or sample['total'] != original['total']
+            or sample['phase'] not in ('READ_VERIFY','PASS')
+            or sample['done'] < original['done']-2**30):
+        return original
+    sample['resumed'] = True
+    if sample['state'] == 'passed':
+        sample['state'] = 'review'
+    return sample
+
+
 def inventory():
     disks = plistlib.loads(subprocess.check_output(
         ['/usr/sbin/diskutil', 'list', '-plist', 'external', 'physical'],
@@ -57,6 +83,8 @@ def snapshot():
                 with log.open('rb') as src:
                     src.seek(max(0, log.stat().st_size - 32768))
                     result['check'] = progress(src.read().decode('ascii', 'replace'), time.time())
+                if cfg.get('verificationResume') == job:
+                    result['check'] = continued(result['check'], ROOT/'storage-runtime'/(job+'.read.log'), time.time())
     except (OSError, ValueError, AttributeError, TypeError):
         pass
     try:

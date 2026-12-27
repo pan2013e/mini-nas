@@ -2848,3 +2848,94 @@ textarea {
   .hostGroup summary b { flex:1 0 60%; }
   .hostGroup summary small { order:2; flex-basis:100%; padding-left:23px; }
 }
+
+/* Services: the list and the dependency map share the same filtered rows. */
+.viewSwitch,.hubTabs,.flowLegend,.nodeHeading,.nodeCaption,.appTag,.sheetHeader,.resourceLine,.launchSummary{
+  display:flex;align-items:center;gap:10px;
+}
+.viewSwitch {padding:3px;border-radius:10px;background:#e3e6eb;gap:2px}
+.viewSwitch button,.hubTabs button{border:0;background:transparent;font-size:13px;color:#505968;padding:7px 13px}
+.viewSwitch button[aria-pressed=true],.hubTabs button[aria-pressed=true]{background:white;color:#222a36;box-shadow:0 1px 4px #25324520;font-weight:600}
+.viewSwitch .ico,.flowLegend .ico,.appTag .ico{width:16px;height:16px}
+.serviceControls #stateFilter{margin-left:auto}
+.serviceControls #search{width:min(32%,350px)}
+.flowLegend{flex-wrap:wrap;font-size:12px;color:#626b78;margin:10px 0}
+.flowLegend button{margin-left:auto;font-size:12px;padding:5px 9px}
+.appTag{gap:5px;font-size:13px}
+.flowPanel{border:1px solid #d8dfe6;border-radius:12px;background:white;overflow:hidden;margin:0 0 14px}
+.flowPanel summary{display:flex;align-items:center;gap:10px;cursor:pointer;padding:13px 18px;list-style:none}
+.flowPanel summary:hover{background:#fff9f5}
+.flowPanel summary::-webkit-details-marker{display:none}
+.flowPanel summary b{overflow-wrap:anywhere}
+.flowPanel summary small{margin-left:auto;white-space:nowrap}
+.flowPanel .typeTag{margin:0;background:#f2f4f7;color:#607084;border-radius:5px;font-size:11px;padding:1px 7px}
+.flowPanel summary .ico{flex-shrink:0}
+.flowPanel:not([open]) summary .ico:last-child{transform:rotate(-90deg)}
+.appFlow{position:relative;display:flex;column-gap:50px;align-items:center;isolation:isolate;overflow:auto;padding:23px 28px;background:radial-gradient(#dce2e9 0.8px,transparent 1px) 0 0/14px 14px,#f9fafc;border-top:1px solid #e6e9ef;}
+.appFlow>svg{position:absolute;pointer-events:none;inset:0;z-index:-1;max-width:none}
+.appFlow>svg path{stroke:#a9b9cd;stroke-width:1.5;stroke-linejoin:round;fill:none}
+.appFlow>svg path.dependency{stroke:#ee9156;stroke-width:1.8}
+.flowRoot{flex:0 0 108px;display:grid;justify-items:center;gap:2px;background:#253246;color:white;padding:14px 8px;border-radius:11px;box-shadow:0 5px 14px #132a4c12}
+.flowRoot .ico{width:23px;height:23px;margin-bottom:4px}
+.flowRoot small{font-size:11px;color:#d4dfec}
+.flowLane{display:grid;flex:1 0 187px;gap:10px;min-width:0;max-width:320px}
+.flowLane.single{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));max-width:none}
+.flowNode{display:grid;text-align:left;gap:6px;justify-content:stretch;min-width:0;padding:11px 13px;border:1px solid #d9e1eb;border-radius:10px;box-shadow:0 2px 5px #21335206}
+.flowNode:hover{border-color:var(--orange);box-shadow:0 3px 8px #b4471510}
+.nodeHeading{gap:7px;min-width:0}
+.nodeHeading b,.nodeCaption small:last-child{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.nodeHeading .ico{flex-shrink:0;width:18px;height:18px}
+.nodeHeading .ico:last-child{width:13px;height:13px;color:#718098;margin-left:auto}
+.nodeCaption{justify-content:space-between;gap:8px}
+.nodeCaption small{font-size:11px;color:#647181}
+.nodeCaption .nodeState{display:flex;align-items:center;gap:5px;color:#08765e;white-space:nowrap;flex-shrink:0}
+.nodeState:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.flowNode.warn .nodeState{color:#b33a26}
+.flowNode.warn{border-color:#f4c8bc}
+.parentLabels{display:none}
+.mapNote,#dockerPage>p{font-size:12px;color:#69727e;margin-top:7px}
+#appSheet{width:min(680px,94vw);max-width:none;max-height:91dvh;padding:0;overflow:auto;overscroll-behavior:contain}
+.sheetHeader{padding:15px 22px;border-bottom:1px solid var(--rule);justify-content:space-between;position:sticky;top:0;background:#fff;z-index:2}
+.sheetHeader h2{overflow-wrap:anywhere}
+#sheetBody{padding:18px 22px 6px}
+#sheetMessage{padding:0 22px;color:#505a66;overflow-wrap:anywhere}
+#sheetMessage.error{color:#b13819;margin:6px 0}
+#sheetActions{display:flex;flex-wrap:wrap;gap:9px;justify-content:flex-end;position:sticky;bottom:0;padding:16px 22px;background:#fff;border-top:1px solid var(--rule);margin-top:12px}
+#sheetBody .opActions{gap:8px;flex-wrap:wrap;margin:16px 0 0}
+#sheetBody .appTag{font-weight:600;color:#42546a}
+.launchGrid{display:grid;grid-template-columns:1fr 1fr;gap:14px 17px}
+.launchGrid label{margin:0;font-size:13px;color:#55616f;min-width:0}
+.launchGrid label :is(input,select){margin-top:5px;font-size:14px;color:#222c3a;height:40px}
+.launchSummary{margin-top:18px;padding:15px;border-radius:10px;border:1px solid #f6d6be;background:#fff8f2}
+.launchSummary .ico{width:27px;height:27px;flex-shrink:0}
+.launchSummary div,.resourceLine div{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.launchSummary small,.resourceLine small,.launchNote{font-size:12px;line-height:1.6;color:#596573}
+.launchNote{margin-top:15px}
+.composePreview{white-space:pre-wrap;word-break:break-all;padding:16px;color:#d9e3f1;background:#192637;border-radius:9px;font:12px/1.6 ui-monospace,monospace;max-height:47vh;overflow:auto}
+.resourceLine{justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--rule)}
+.resourceLine button{white-space:nowrap}
+.hubTabs{padding:4px;flex-wrap:wrap;gap:4px;background:#eff1f5;border-radius:9px}
+#appSheet .danger{color:#ad3017}
+#appSheet a{color:#b8480d}
+@media(max-width:900px){
+  .appFlow{flex-direction:column;align-items:stretch;gap:18px;overflow:visible;padding:16px}
+  .appFlow>svg{display:none}
+  .flowRoot{display:none}
+  .flowLane,.flowLane.single{max-width:none;flex:0 0 auto;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));position:relative}
+  .flowLane+.flowLane:before{content:"";width:2px;height:18px;background:#e88650;position:absolute;left:18px;top:-18px}
+  .parentLabels{display:block;color:#ae4d17;font-size:11px;overflow-wrap:anywhere}
+}
+@media(max-width:580px){
+  #dockerPage section.row{gap:7px}
+  #dockerPage section.row button,.viewSwitch button,.hubTabs button{font-size:12px;padding:7px 9px}
+  .serviceControls #stateFilter{width:115px}
+  .serviceControls #search{width:100%}
+  .flowPanel summary{padding:12px;gap:7px}
+  .flowLegend{gap:7px}
+  .flowLegend .appTag{font-size:11px}
+  #sheetBody,.sheetHeader,#sheetActions{padding:13px}
+  .launchGrid{grid-template-columns:minmax(0,1fr);gap:9px}
+  .launchGrid label :is(input,select){font-size:16px}
+  #appSheet button{font-size:13px;padding:8px 11px}
+  .flowPanel .typeTag{display:none}
+}
