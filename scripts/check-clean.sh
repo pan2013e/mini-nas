@@ -41,6 +41,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -su
   -addext "subjectAltName=DNS:console.example.com" -keyout local/test.key -out local/test.crt
 chmod 644 secrets/{lan.crt,cloudflare} local/test.{Caddyfile,key,crt}
 node --test test/*.test.mjs
+node scripts/check-adaptive.mjs
 node scripts/check-animation.mjs
 node scripts/build-zrle.mjs
 node scripts/check-animation.mjs

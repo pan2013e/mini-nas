@@ -1081,7 +1081,7 @@ async function handle(req, res) {
     const viewer = mediaViewer(id, req, session);
     if (!viewer || !["start", "alive", "stop"].includes(op))
       return send(403, {});
-    if (height !== undefined && ![720, 1080, 1440].includes(height))
+    if (height !== undefined && ![720, 1080, 1440, 2160].includes(height))
       return send(400, { error: "不支持该画质。" });
     if (fps !== undefined && ![15, 30, 60].includes(fps))
       return send(400, { error: "不支持该帧率。" });

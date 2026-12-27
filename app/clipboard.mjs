@@ -103,7 +103,7 @@ export function mediaBridge({ dir = "/clip-ipc", secret = "/clip.key" } = {}) {
       payload.fps = fps;
     }
     if (height !== undefined && (op === "start" || op === "alive")) {
-      if (![720, 1080, 1440].includes(height)) throw Error("不支持该画质。");
+      if (![720, 1080, 1440, 2160].includes(height)) throw Error("不支持该画质。");
       payload.height = height;
     }
     if (op === "displayFit") {

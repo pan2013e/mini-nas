@@ -13,7 +13,9 @@ fs.writeFileSync(path.join(root, "secrets/clip.key"), crypto.randomBytes(32), {
   mode: 0o600,
 });
 assert.ok(process.argv[2], "Pass the path to the test executable");
-const proc = child.spawn(process.argv[2], [root, "--test"], {
+const large = process.argv.includes("--large");
+const nativeHeight = large ? 1728 : 1440;
+const proc = child.spawn(process.argv[2], [root, "--test", ...(large ? ["--large"] : [])], {
   stdio: "inherit",
 });
 const media = mediaBridge({
@@ -78,8 +80,8 @@ try {
     op: "start",
     sdp,
     session,
-    height: 1440,
-    fps: 60,
+    height: large ? 2160 : 1440,
+    fps: large ? 30 : 60,
   });
   if (answer.error) throw Error(answer.error);
   assert.match(answer.sdp, /a=candidate:/);
@@ -122,7 +124,7 @@ try {
     );
     console.log("Received", (height * 16) / 9, "×", height);
   };
-  await verify(1440);
+  await verify(nativeHeight);
   // Measure actual received frames over wall time, never the requested rate.
   async function measure(target, ms) {
     await p.waitForTimeout(550);
@@ -146,15 +148,17 @@ try {
     }, ms);
     const fps = report.decoded / report.seconds;
     console.log("Target", target, "actual fps", fps.toFixed(2), report);
-    assert.equal(report.width, 2560);
-    assert.equal(report.height, 1440);
+    assert.equal(report.width, nativeHeight * 16 / 9);
+    assert.equal(report.height, nativeHeight);
     assert.ok(
       fps > target * 0.75 && fps < target * 1.18,
       "unexpected decoded cadence",
     );
   }
-  await measure(60, 5000);
+  await measure(large ? 30 : 60, 5000);
   const { video: report } = await media({ op: "alive", session });
+  assert.equal(report.sourceHeight,nativeHeight);
+  assert.equal(report.sourceWidth,nativeHeight*16/9);
   assert.ok(report.peak > 0 && report.peak <= 2);
   assert.ok(report.encoderP95 > 0 && report.targetKbps > 0);
   if (
@@ -167,14 +171,14 @@ try {
     );
   }
   console.log("Sender queue and encode time", report);
-  for (const fps of [15, 30, 60]) {
-    assert.ok((await media({ op: "alive", session, height: 1440, fps })).ok);
+  for (const fps of large ? [15, 30] : [15, 30, 60]) {
+    assert.ok((await media({ op: "alive", session, height: large ? 2160 : 1440, fps })).ok);
     await measure(fps, 1900);
   }
   await assert.rejects(media({ op: "alive", session, fps: "60" }));
-  for (const height of [720, 1080, 1440]) {
+  for (const height of [720, 1080, 1440, 2160]) {
     assert.ok((await media({ op: "alive", session, height })).ok);
-    await verify(height);
+    await verify(Math.min(height,nativeHeight));
   }
   await assert.rejects(media({ op: "alive", session, height: "1440" }));
   assert.equal(
