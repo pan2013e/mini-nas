@@ -227,6 +227,66 @@ function load(create = false) {
   return compile(plan, b, members, "/volumes", options);
 }
 
+// A password change alone leaves Samba's existing sessions authenticated.
+// Scope revocation to the worker(s) serving this UID, never a client IP.
+// If workers cannot be identified or revoked, close this SMB service.
+function credentialWatch(child, file) {
+  const read = () => {
+    const users=JSON.parse(fs.readFileSync("/var/lib/samba/identities.json","utf8")).users;
+    return new Map(users.map(u => [u.uid,u]));
+  };
+  const sessions = () => {
+    const status = JSON.parse(execFileSync("smbstatus",["-s",file,"--json"],
+      {encoding:"utf8", timeout:2500, maxBuffer:8*1024*1024}));
+    check(status.sessions && typeof status.sessions === "object","unknown session format");
+    return Object.values(status.sessions);
+  };
+  let previous = read();
+  const pending = new Map();
+  return () => {
+    const latest = read();
+    const changed = new Map();
+    for (const [uid,user] of latest) {
+      if (user.changing) {
+        if (!pending.has(uid)) pending.set(uid, Date.now());
+        check(Date.now()-pending.get(uid)<8000, "incomplete password change");
+      } else pending.delete(uid);
+      const old = previous.get(uid);
+      if (old && (old.reauth !== user.reauth || old.changing || user.changing))
+        changed.set(uid,user.login);
+    }
+    if (changed.size) {
+      const list=sessions(), workers=new Set();
+      for (const session of list) {
+        check(Number.isSafeInteger(session.uid),"unknown session UID");
+        if (!changed.has(session.uid)) continue;
+        const pid=String(session.server_id?.pid);
+        check(session.username === changed.get(session.uid) &&
+          /^[1-9][0-9]*$/.test(pid) && Number(pid)>1 && Number(pid)!==child.pid,
+          "ambiguous Samba worker");
+        workers.add(pid);
+      }
+      for (const pid of workers) {
+        check(!list.some(s=>String(s.server_id?.pid)===pid && !changed.has(s.uid)),
+          "worker shared between users");
+        // A disconnect can race the status query. Verify disappearance below.
+        try {
+          execFileSync("smbcontrol",["-s",file,"-t","1",pid,"shutdown"],
+            {timeout:1500,stdio:"ignore"});
+        } catch {}
+      }
+      if (workers.size) {
+        for (let n=0;n<6;n++) {
+          if (!sessions().some(s=>workers.has(String(s.server_id?.pid)))) break;
+          check(n<5,"unable to revoke old Samba session");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,60);
+        }
+      }
+    }
+    previous=latest;
+  };
+}
+
 function serve() {
   check(
     live || Object.keys(networkInterfaces()).every((name) => name === "lo"),
@@ -250,9 +310,22 @@ function serve() {
       stdio: "inherit",
     },
   );
-  const stop = () => child.kill("SIGTERM");
+  const stop = () => {
+    clearInterval(credentials);
+    clearInterval(watch);
+    child.kill("SIGTERM");
+  };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
+  const reauth = credentialWatch(child,file);
+  const credentials = setInterval(() => {
+    try { reauth(); }
+    catch {
+      console.error("Unable to confirm session revocation. Closing SMB.");
+      clearInterval(credentials);
+      stop();
+    }
+  },500);
   const watch = setInterval(() => {
     try {
       const next = load();
@@ -264,6 +337,7 @@ function serve() {
   }, 2000);
   child.once("exit", (code) => {
     clearInterval(watch);
+    clearInterval(credentials);
     process.exitCode = code ?? 1;
   });
 }

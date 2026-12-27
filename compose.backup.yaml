@@ -1,5 +1,10 @@
 # Optional local encrypted backup worker. Only the API can reach its socket.
 services:
+  accounts:
+    environment:
+      TDB_BARRIER: "1"
+    volumes:
+      - tdb-ipc:/tdb-ipc
   api:
     environment:
       CONSOLE_VAULT: "1"
@@ -26,6 +31,7 @@ services:
       mini-nas.protected: "true"
       dev.orbstack.domains: ""
     volumes:
+      - tdb-ipc:/tdb-ipc:ro
       - ./scripts/vault.mjs:/job/vault.mjs:ro
       - ./data:/snapshot/data:ro
       - ./local:/snapshot/local:ro
@@ -49,3 +55,4 @@ services:
       - vault-ipc:/vault-ipc
 volumes:
   vault-ipc:
+  tdb-ipc:

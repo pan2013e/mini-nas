@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import http from "node:http";
+import net from "node:net";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
@@ -159,6 +160,37 @@ export function unpack(snapshot, target) {
     });
   }
 }
+// Production cannot silently fall back to an unlocked copy. No archive may
+// be published until the peer confirms the same live locks covered both reads.
+export async function lockedCollect(base, endpoint="/tdb-ipc/read.sock") {
+  const socket = net.createConnection(endpoint);
+  const timeout = setTimeout(() => socket.destroy(Error("TDB lock timeout")), 5000);
+  try {
+    let files, message = "";
+    for await (const chunk of socket) {
+      message += chunk.toString();
+      check(message.length <= 16384, "Invalid TDB handshake");
+      if (!message.endsWith("\n")) continue;
+      if (files) {
+        check(message === "OK\n", "TDB lock lost");
+        return files;
+      }
+      files = collect(base);
+      const dbs = Object.keys(files).filter(n => n.startsWith("samba/") && n.endsWith(".tdb"))
+        .map(n => n.slice(6)).sort();
+      check(dbs.includes("private/passdb.tdb") && JSON.stringify(dbs)+"\n" === message,
+        "Incomplete TDB manifest");
+      check(JSON.stringify(files) === JSON.stringify(collect(base)), "Configuration changed");
+      message = "";
+      socket.write("Y");
+    }
+    throw Error("TDB barrier unavailable");
+  } finally {
+    clearTimeout(timeout);
+    socket.destroy();
+  }
+}
+
 function start() {
   const dir = "/archives",
     key = keyAt("/recovery.key"),
@@ -170,13 +202,8 @@ function start() {
       .filter((x) => archive.test(x))
       .sort()
       .reverse();
-  function create() {
-    const files = collect("/snapshot");
-    // The API excludes concurrent writes. Reject out-of-band changes too.
-    check(
-      JSON.stringify(files) === JSON.stringify(collect("/snapshot")),
-      "State changed during snapshot",
-    );
+  async function create() {
+    const files = await lockedCollect("/snapshot");
     const body = seal(files, key);
     const stamp = new Date()
       .toISOString()
@@ -205,7 +232,7 @@ function start() {
   const socket = "/vault-ipc/vault.sock";
   fs.rmSync(socket, { force: true });
   http
-    .createServer((req, res) => {
+    .createServer(async (req, res) => {
       try {
         check(req.method === "POST");
         if (req.url === "/export-key") return res.end(key);
@@ -225,7 +252,7 @@ function start() {
           (req.url === "/daily" && (!latest || Date.now() - latest >= 86400000))
         ) {
           check(names.length < 366, "Archive limit");
-          checked = create();
+          checked = await create();
         } else if (req.url.startsWith("/verify/")) {
           const name = req.url.slice(8);
           check(archive.test(name));

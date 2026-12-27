@@ -36,7 +36,7 @@ async function until(fn) {
   }
   throw Error("timed out waiting for Samba");
 }
-function account(login, enabled, create = true) {
+function account(login, enabled, create = true, next = "") {
   return new Promise((resolve, reject) => {
     const req = http.request(
       { socketPath, path: "/change", method: "POST" },
@@ -52,12 +52,12 @@ function account(login, enabled, create = true) {
         login,
         enabled,
         create,
-        password: create ? password : "",
+        password: create ? password : next,
       }),
     );
   });
 }
-function client(name, user, command, allowed) {
+function client(name, user, command, allowed, pass=password) {
   const res = spawnSync(
     "smbclient",
     [
@@ -74,7 +74,7 @@ function client(name, user, command, allowed) {
       command,
     ],
     {
-      env: { ...process.env, PASSWD: password },
+      env: { ...process.env, PASSWD: pass },
       timeout: 4000,
       encoding: "utf8",
     },
@@ -233,6 +233,16 @@ try {
     assert.equal(fs.readFileSync("/tmp/download","utf8"),"archived");
     client("Stage","reader","get Archive/new /tmp/download",true);
     assert.deepEqual(fs.readFileSync("/tmp/download"),fs.readFileSync("/tmp/data"));
+    if(bindings.stageDriver==="tierfs"){
+      fs.writeFileSync("/tmp/edited","from editor");
+      client("Stage","writer","put /tmp/edited Archive/editor.tmp",true);
+      client("Stage","writer","rename Archive/editor.tmp Archive/original -f",true);
+      client("Stage","reader","get Archive/original /tmp/reopened",true);
+      assert.equal(fs.readFileSync("/tmp/reopened","utf8"),"from editor");
+      assert(!fs.existsSync("/volumes/disk1/Stage/Archive/original"));
+      assert(!fs.existsSync("/volumes/cache/Stage/Archive/editor.tmp"));
+      console.log("SMB editor save and reader reopen across layers PASS");
+    }
     if(!process.env.APFS_FIXTURE){
       const p="/volumes/cache/ballast";
       fs.writeFileSync(p,Buffer.alloc(30*1024*1024));
@@ -241,6 +251,13 @@ try {
       assert(!fs.existsSync("/volumes/cache/Stage/Archive/spill"));
       client("Stage","reader","get Archive/spill /tmp/download",true);
       client("Stage","reader","del Archive/spill",false);
+      if(bindings.stageDriver==="tierfs"){
+        client("Stage","writer","rename Archive/spill Archive/original -f",true);
+        client("Stage","reader","get Archive/original /tmp/reverse",true);
+        assert.deepEqual(fs.readFileSync("/tmp/reverse"),fs.readFileSync("/tmp/data"));
+        assert(!fs.existsSync("/volumes/cache/Stage/Archive/original"));
+        console.log("SMB low-space reverse replacement PASS");
+      }
       fs.unlinkSync(p);
       console.log("SMB threshold bypass passed");
     }
@@ -249,6 +266,32 @@ try {
     );
   }
   client("Hidden", "writer", "ls", false);
+  const statuses = () => Object.values(JSON.parse(spawnSync("smbstatus",
+    ["-s","/run/samba/verified.conf","--json"],{encoding:"utf8"}).stdout).sessions);
+  const hold = user => {
+    const c=spawn("smbclient",["//mininas/Files","-I","127.0.0.1","-U",user,"-p","445","-m","SMB3"],
+      {env:{...process.env,PASSWD:password}});
+    c.stdin.on("error",()=>{});
+    c.stdin.write("ls\n");
+    return c;
+  };
+  const one=hold("writer"),two=hold("reader");
+  try {
+    await until(()=>statuses().length===2);
+    const before=statuses();
+    const reader=before.find(s=>s.username==="reader").session_id;
+    assert.ok(before.some(s=>s.username==="writer"));
+    const newPassword=randomBytes(18).toString("hex");
+    assert.equal(await account("writer",true,false,newPassword),200);
+    await until(()=>!statuses().some(s=>s.username==="writer"));
+    assert.ok(statuses().some(s=>s.session_id===reader));
+    client("Files","writer","ls",false);
+    client("Files","writer","ls",true,newPassword);
+    assert.equal(await account("writer",true,false,password),200);
+    console.log("SMB password rotation, old session closed and unrelated session retained PASS");
+  } finally {
+    one.kill();two.kill();
+  }
 
   client("Files", "reader", "get link /tmp/link", false);
   if (process.env.APFS_FIXTURE) {

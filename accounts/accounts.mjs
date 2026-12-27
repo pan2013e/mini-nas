@@ -1,7 +1,8 @@
 // Private, offline Samba administration. No smbd, TCP listener or data disks.
 import fs from "node:fs";
 import http from "node:http";
-import { execFileSync } from "node:child_process";
+import net from "node:net";
+import { spawn, execFileSync } from "node:child_process";
 import { persist, passwordCheck } from "./state.mjs";
 import { render, exported } from "./shares.mjs";
 const home = "/var/lib/samba",
@@ -85,9 +86,58 @@ function list() {
   }
   return state.users
     .filter((u) => flags.has(u.login))
-    .map((u) => ({ ...u, enabled: flags.get(u.login) }));
+    .map(({login,uid,label}) => ({ login,uid,label, enabled: flags.get(login) }));
 }
+// Only the vault and the accounts process share this socket. Return the list
+// of locked files, never TDB contents. A broken handshake aborts the backup.
+let snapshotActive = false;
+if (process.env.TDB_BARRIER === "1") {
+  const endpoint = "/tdb-ipc/read.sock";
+  const databases = () => ["", "private/"].flatMap(prefix =>
+    fs.readdirSync(home + "/" + prefix)
+      .filter(name => name.endsWith(".tdb"))
+      .map(name => prefix + name)).sort();
+  fs.rmSync(endpoint, { force: true });
+  net.createServer(socket => {
+    socket.on("error", () => socket.destroy());
+    if (snapshotActive) return socket.destroy();
+    try {
+      const names = databases(), manifest = JSON.stringify(names);
+      if (!names.includes("private/passdb.tdb") || names.length > 64 ||
+          names.some(name => !/^((private\/)?[a-z0-9_.-]+\.tdb)$/i.test(name)))
+        return socket.destroy();
+      const guard = spawn("/usr/bin/tdb-lock", names, {stdio:["pipe","pipe","ignore"]});
+      snapshotActive = true;
+      let collecting = false, released = false;
+      const abort = () => socket.destroy();
+      guard.on("error", abort);
+      guard.stdin.on("error", abort);
+      socket.setTimeout(4500, abort);
+      socket.once("close", () => guard.stdin.destroy());
+      guard.stdout.once("data", data => {
+        if (data.toString() !== "R" || socket.destroyed) return guard.stdin.destroy();
+        collecting = true;
+        socket.write(manifest + "\n");
+      });
+      socket.once("data", ack => {
+        if (!collecting || ack.toString() !== "Y") return abort();
+        released = true;
+        guard.stdin.end("Y");
+      });
+      guard.once("close", code => {
+        snapshotActive = false;
+        try {
+          if (released && code === 0 && manifest === JSON.stringify(databases()))
+            return socket.end("OK\n");
+        } catch {}
+        abort();
+      });
+    } catch { socket.destroy(); }
+  }).listen(endpoint, () => fs.chmodSync(endpoint, 0o600));
+}
+
 function change(d) {
+  check(!snapshotActive, "正在备份账号，请稍后重试。");
   const { login, label = "", password = "", enabled, create } = d;
   check(
     valid(login),
@@ -123,6 +173,13 @@ function change(d) {
     // Persist the stable UID first. If adding to passdb fails a retry reuses it.
     persist(file, state);
   }
+  // Persist an intent before changing the passdb. A crash between the two
+  // writes must not leave an old authenticated session usable indefinitely.
+  if (!create && password) {
+    user.reauth = (user.reauth ?? 0) + 1;
+    user.changing = true;
+    persist(file, state);
+  }
   if (!enabled && current?.enabled) run("smbpasswd", ["-d", login]);
   if (password)
     run(
@@ -132,6 +189,7 @@ function change(d) {
     );
   if (!enabled || !current?.enabled)
     run("smbpasswd", [enabled ? "-e" : "-d", login]);
+  if (password) delete user.changing;
   user.label = label.trim();
   persist(file, state);
   const result = list();

@@ -23,6 +23,8 @@ def output(*args):
 def check(tmp,cache_lab=None):
     project='lab-'+secrets.token_hex(6)
     accounts=project+'_samba'
+    ipc=project+'_tdb'
+    guard_id=None
     ctl.RUN=tmp/'state'
     ctl.GUARD=tmp/'guard'
     ctl.POLICY=tmp/'policy'
@@ -97,6 +99,17 @@ def check(tmp,cache_lab=None):
             echo '{"users":[{"login":"editor","uid":20000}]}' >/var/lib/samba/identities.json
             smbpasswd -s -a editor
             """,input=(password+'\n'+password+'\n').encode())
+        if driver=='tierfs':
+            image=os.getenv('TEST_ACCOUNTS_IMAGE','mini-nas-storage:accounts-test')
+            if not os.getenv('TEST_ACCOUNTS_IMAGE'):
+                run('docker','build','-t',image,str(root/'accounts'))
+            run('docker','volume','create',ipc)
+            mounts=[]
+            for name in ['accounts/accounts.mjs','app/state.mjs','app/shares.mjs','app/policy.mjs']:
+                mounts.extend(['-v',str(root/name)+':/service/'+Path(name).name+':ro'])
+            guard_id=output('docker','run','-d','--rm','--network','none','--cap-drop=ALL','--tmpfs','/ipc',
+                '-v',accounts+':/var/lib/samba','-v',ipc+':/tdb-ipc','-e','TDB_BARRIER=1',
+                *mounts,image)
         worker('prepare')
         if driver=='tierfs':
             (tmp/'disk1/MiniNAS/BadTree'/('/'.join(['d']*65))).mkdir(parents=True)
@@ -155,15 +168,15 @@ for _ in range(40):
             assert proof=='OPEN',proof
             signal(True)
             if driver=='tierfs':
-                run('docker','run','--rm','--network','none','-v',accounts+':/fixture/samba:ro',
+                run('docker','run','--rm','--network','none','-v',accounts+':/fixture/samba:ro','-v',ipc+':/tdb-ipc:ro',
                     '-v',str(root/'scripts/vault.mjs')+':/vault.mjs:ro',runtime,'node','--input-type=module','-e','''
-import {collect,seal,decode,unpack} from '/vault.mjs';
+import {lockedCollect,seal,decode,unpack} from '/vault.mjs';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 for(const d of ['local','secrets','data'])fs.mkdirSync('/fixture/'+d);
 for(const f of ['.env','data/root.json','local/console.json'])fs.writeFileSync('/fixture/'+f,'{}');
-const a=collect('/fixture'),b=collect('/fixture');
+const a=await lockedCollect('/fixture'),b=await lockedCollect('/fixture');
 if(!a['samba/private/passdb.tdb']||JSON.stringify(a)!==JSON.stringify(b))throw Error('unstable TDB');
 if(Object.keys(a).some(k=>k.includes('msg.sock/')||k.includes('msg.lock/')))throw Error('unexpected IPC');
 const key=crypto.randomBytes(32);
@@ -173,7 +186,7 @@ const db='/tmp/restored/samba';
 const users=execFileSync('pdbedit',['--option=private dir='+db+'/private',
   '--option=state directory='+db,'-L'],{encoding:'utf8'});
 if(!users.includes('editor:20000:'))throw Error('restored account missing');
-console.log('PASS vault, encrypted restore and pdbedit during live disposable SMB session');
+console.log('PASS TDB read barrier, encrypted restore and pdbedit during live disposable SMB session');
 ''')
             smb('put /etc/hosts recent')
             python("import os;os.utime('/volumes/cache/Team/recent',(1000,1000))")
@@ -208,6 +221,15 @@ console.log('PASS vault, encrypted restore and pdbedit during live disposable SM
         smb('rename Renamed History')
         assert (src.parent/'History/b.jpg').exists() and (dst.parent/'History/a.jpg').exists()
         print("Real SMB mixed-directory rename and round trip passed",flush=True)
+        if driver=='tierfs':
+            # Replace a disk file via a new cache temp in a split directory.
+            smb('put /etc/hosts History/save.tmp')
+            expected=(src.parent/'History/save.tmp').read_bytes()
+            smb('rename History/save.tmp History/a.jpg -f')
+            smb('get History/a.jpg /tmp/save;get History/b.jpg /tmp/still')
+            assert (src.parent/'History/a.jpg').read_bytes()==expected
+            assert not (src.parent/'History/save.tmp').exists() and not (dst.parent/'History/a.jpg').exists()
+            print('PASS mixed-directory SMB editor replacement',flush=True)
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench
             storage_bench.measure(tmp,container,password,signal)
@@ -279,6 +301,10 @@ online.run(True)
         raise
     finally:
         compose('down','-v','-t','4')
+        if guard_id:
+            sp.run(['docker','rm','-f',guard_id],stdout=sp.DEVNULL)
+        if driver=='tierfs':
+            sp.run(['docker','volume','rm',ipc],stdout=sp.DEVNULL)
         run('docker','volume','rm',accounts)
 
 with tempfile.TemporaryDirectory(dir=Path.cwd(),prefix='.disposable-files-') as tmp:

@@ -90,3 +90,27 @@ test("Recovery rejects tampering, wrong keys, unsafe paths and overwrites", (t) 
   archive[25] ^= 4;
   assert.throws(() => decode(archive, key));
 });
+
+import net from "node:net";
+import { lockedCollect } from "../scripts/vault.mjs";
+
+test("A missing, incomplete or lost TDB barrier cannot produce a snapshot", async t => {
+  const base = temp(t);
+  for (const d of ["data","local","secrets","samba/private"])
+    mkdirSync(join(base,d),{recursive:true});
+  for (const f of ["data/root.json",".env","samba/private/passdb.tdb"])
+    writeFileSync(join(base,f),"{}");
+  const path = join(base,"read.sock");
+  await assert.rejects(lockedCollect(base,path));
+  for (const manifest of [[],["private/passdb.tdb"]]) {
+    const server = net.createServer(s => {
+      s.on("error",()=>{});
+      s.write(JSON.stringify(manifest)+"\n");
+      // Simulate the native lock holder exiting before confirmation.
+      s.once("data",()=>s.end());
+    });
+    await new Promise((resolve,reject)=>server.on("error",reject).listen(path,resolve));
+    try { await assert.rejects(lockedCollect(base,path)); }
+    finally { await new Promise(resolve=>server.close(resolve)); }
+  }
+});

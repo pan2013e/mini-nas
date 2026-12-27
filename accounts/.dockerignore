@@ -1,3 +1,4 @@
 *
 !smb.conf
 !Dockerfile
+!tdb-lock.c
