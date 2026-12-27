@@ -27,3 +27,53 @@ test("Mac desktop approval reuse requires a successful RFB result and initialize
   assert.equal(handshake(1).authenticated, false);
   assert.equal(handshake(99).authenticated, false);
 });
+
+import { orderedInput } from "../app/desktop-login.mjs";
+import { LoginQueue } from "../app/login-queue.mjs";
+
+test("Ordered input requires this socket's live Mac login before and after IPC", async () => {
+  const ws = {readyState:1, desktopLogin:new DesktopLogin()};
+  let called = 0, active = true;
+  const send = (op, fn = async () => ++called) =>
+    orderedInput(ws, () => active, fn, {op, text:"x"});
+  for (const login of [new DesktopLogin(), handshake(30,false), handshake(2,false)]) {
+    ws.desktopLogin = login;
+    for (const op of ["type","punctuation"]) await assert.rejects(send(op), /login required/);
+  }
+  assert.equal(called, 0);
+  ws.desktopLogin = handshake(30);
+  assert.equal(await send("type"),1);
+  await assert.rejects(send("punctuation", async () => {
+    active = false;
+    return {chinese:false};
+  }),/expired/);
+  active = true;
+  await assert.rejects(send("type", async () => {
+    ws.readyState = 3;
+    throw Error("helper unavailable");
+  }),/expired/);
+});
+
+test("A shared proxy is paced after failures, not locked for a minute", async () => {
+  let now = 0;
+  const delays = [];
+  const queue = new LoginQueue(() => now, async ms => { delays.push(ms); now += ms; });
+  for (let i=0;i<10;i++) assert.equal(await queue.run("proxy", () => false),false);
+  assert.equal(await queue.run("proxy", () => true),true);
+  assert.equal(delays.at(-1),6000);
+  const after = now;
+  assert.deepEqual(await Promise.all([true,true].map(ok => queue.run("proxy",()=>ok))), [true,true]);
+  assert.equal(now,after);
+});
+
+test("Parallel independent sources queue only the expensive check", async () => {
+  const q = new LoginQueue();
+  let running = 0;
+  const verify = async () => {
+    assert.equal(++running,1);
+    await new Promise(resolve => setImmediate(resolve));
+    running--;
+    return true;
+  };
+  assert.deepEqual(await Promise.all(["a","b","a"].map(k => q.run(k,verify))), [true,true,true]);
+});

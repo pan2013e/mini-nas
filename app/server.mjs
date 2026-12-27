@@ -1,4 +1,5 @@
-import { DesktopLogin } from "./desktop-login.mjs";
+import { LoginQueue } from "./login-queue.mjs";
+import { DesktopLogin, orderedInput } from "./desktop-login.mjs";
 import { bridge, mediaBridge, maxImage } from "./clipboard.mjs";
 const clipboard = bridge(),
   media = mediaBridge();
@@ -121,7 +122,7 @@ function hostMetrics() {
 const token = () => crypto.randomBytes(32).toString("hex");
 const sessions = new Map(),
   tickets = new Map(),
-  limits = new Map();
+  logins = new LoginQueue();
 const wss = new WebSocketServer({
   noServer: true,
   maxPayload: 2 ** 21,
@@ -188,7 +189,8 @@ function active(id, req) {
 }
 function expire() {
   const t = Date.now();
-  for (const map of [sessions, tickets, limits])
+  logins.expire();
+  for (const map of [sessions, tickets])
     for (const [k, v] of map) if (v.until < t) map.delete(k);
   for (const ws of viewers()) if (!sessions.has(ws.session)) ws.terminate();
 }
@@ -595,34 +597,36 @@ async function handle(req, res) {
   }
   if (url === "/login") {
     const ip = req.headers["x-real-ip"] || "local";
-    const lim = limits.get(ip) ?? { until: Date.now() + 60000, count: 0 };
-    if (lim.count >= 10 || checking) return send(429, {});
-    lim.count++;
-    limits.set(ip, lim);
-    checking = true;
-    try {
-      if (data.username !== "root" || !(await match(data.password, root)))
-        return send(401, {});
-      limits.delete(ip);
-      const id = token();
-      sessions.set(id, {
-        user: "root",
-        until: Date.now() + ui.sessionHours * 3600000,
-        host: req.headers.host,
-      });
-      if (data.browser === true) {
-        const old = cookieSession(req);
-        if (active(old, req)) {
-          sessions.delete(old);
-          expire();
-        }
-        setLoginCookie(res, id, ui.sessionHours * 3600);
-        return send(200, { id: "cookie" });
+    // nginx overwrites this value. Never fall back to a caller-supplied XFF.
+    let verified;
+    const valid = await logins.run(ip, async () => {
+      if (checking || res.destroyed) return null;
+      checking = true;
+      try {
+        verified = root;
+        return data.username === "root" && await match(data.password, verified);
+      } finally {
+        checking = false;
       }
-      return send(200, { id });
-    } finally {
-      checking = false;
+    });
+    if (valid === null) return send(429, {});
+    if (!valid || verified !== root) return send(401, {});
+    const id = token();
+    sessions.set(id, {
+      user: "root",
+      until: Date.now() + ui.sessionHours * 3600000,
+      host: req.headers.host,
+    });
+    if (data.browser === true) {
+      const old = cookieSession(req);
+      if (active(old, req)) {
+        sessions.delete(old);
+        expire();
+      }
+      setLoginCookie(res, id, ui.sessionHours * 3600);
+      return send(200, { id: "cookie" });
     }
+    return send(200, { id });
   }
   const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
@@ -1079,7 +1083,7 @@ async function handle(req, res) {
   if (url === "/video") {
     const { op, session, sdp, height, fps } = data;
     const viewer = mediaViewer(id, req, session);
-    if (!viewer || !["start", "alive", "stop"].includes(op))
+    if (!viewer?.desktopLogin.authenticated || !["start", "alive", "stop"].includes(op))
       return send(403, {});
     if (height !== undefined && ![720, 1080, 1440, 2160].includes(height))
       return send(400, { error: "不支持该画质。" });
@@ -1320,9 +1324,11 @@ function attach(s) {
               ws.send("input-failed", { binary: false, compress: false });
             done();
           };
-          clipboard({ op: cmd.op, text: cmd.text }).then((result) => {
-            if (ws.readyState !== 1 || !active(ws.session, req))
+          const current = () => ui.desktop && active(ws.session, req);
+          orderedInput(ws, current, clipboard, cmd).then((result) => {
+            if (ws.readyState !== 1 || !current() || !ws.desktopLogin.authenticated)
               return done(Error("closed"));
+            if (!result) return warn();
             if (cmd.op === "punctuation" && result.chinese === false) {
               const pair = Buffer.alloc(16);
               pair[0] = pair[8] = 4;
@@ -1332,7 +1338,7 @@ function attach(s) {
               rfb.write(pair, done);
             } else if (result.authorized) done();
             else warn();
-          }, warn);
+          }, done);
         },
       });
       input.on("error", close);

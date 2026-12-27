@@ -1,4 +1,4 @@
-// Passive check used only for reusing a previous screen-sharing confirmation.
+// Passive check required before using native desktop helpers or reusing approvals.
 // A connected WebSocket is not evidence of Mac login. Recognize the negotiated
 // RFB 3.8 server success and ServerInit. Never retain client credentials, server
 // challenges, names or framebuffer data. Unknown formats keep the Mac prompt.
@@ -77,4 +77,20 @@ export class DesktopLogin {
       }
     }
   }
+}
+
+// Only ordered text controls use the native helper. The binary RFB transport
+// must stay usable during the handshake. Authorization belongs to this socket.
+export async function orderedInput(ws, active, invoke, cmd) {
+  const allowed = () => ws.readyState === 1 &&
+    ws.desktopLogin?.authenticated === true && active();
+  if (!allowed()) throw Error("Desktop login required");
+  let reply;
+  try {
+    reply = await invoke({ op: cmd.op, text: cmd.text });
+  } catch {
+    reply = null;
+  }
+  if (!allowed()) throw Error("Desktop expired");
+  return reply;
 }
