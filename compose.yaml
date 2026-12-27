@@ -7,6 +7,9 @@ x-base: &base
   read_only: true
   security_opt: [no-new-privileges:true]
   cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: {max-size: "5m", max-file: "3"}
   pids_limit: 80
   mem_limit: 256m
   labels:
@@ -17,7 +20,7 @@ services:
     <<: *base
     build: ./deploy/broker
     image: ${BROKER_IMAGE:-mini-nas-broker:compose-v1}
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
     environment:
       LAN_IP: "${LAN_IP}"
       TAIL_IP: "${TAIL_IP:-}"
@@ -56,7 +59,8 @@ services:
     entrypoint: ["nginx", "-g", "daemon off;"]
     user: "${MAC_UID:?set MAC_UID}:0"
     depends_on: [api]
-    tmpfs: [/tmp]
+    networks: [front]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
     ports:
       - "${LAN_IP}:10443:10443"
       - "127.0.0.1:19091:10443"
@@ -80,7 +84,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:10443/health",
+          "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:10443/web-live",
         ]
       interval: 30s
       timeout: 5s
@@ -95,6 +99,11 @@ services:
       CACHE_STATS_ENABLED: "${CACHE_STATS:-./stats}"
     depends_on: [broker, accounts]
     mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "node", "-e", "const r=require('http').get({socketPath:'/ipc-api/api.sock',path:'/health'},s=>process.exit(s.statusCode===200?0:1));r.on('error',()=>process.exit(1))"]
+      interval: 45s
+      timeout: 4s
+      start_period: 8s
     command:
       [
         "sh",
@@ -115,6 +124,9 @@ services:
         bind:
           create_host_path: false
       - ipc:/ipc:ro
+
+networks:
+  front: {}
 
 volumes:
   managed:

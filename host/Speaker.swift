@@ -125,7 +125,7 @@ enum LocalAudio {
 // process tap, device routing or microphone authorization is involved.
 extension LocalAudio {
   @available(macOS 14.2, *)
-  static func streamActivity() -> (input: Bool, output: Bool)? {
+  static func streamActivity(virtualInput: AudioDeviceID?) -> (input: Bool, output: Bool)? {
     let system = AudioObjectID(kAudioObjectSystemObject)
     var a = address(kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal)
     var bytes: UInt32 = 0
@@ -142,9 +142,23 @@ extension LocalAudio {
     var len = UInt32(MemoryLayout<AudioObjectID>.size)
     var selector = address(kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal)
     _ = AudioObjectGetPropertyData(system, &selector, UInt32(MemoryLayout<pid_t>.size), &mine, &len, &own)
+    // An app can own duplex devices while only playing a video. Require
+    // a running input endpoint and a matching input process on that endpoint.
+    let receiving = virtualInput.flatMap { number($0, kAudioDevicePropertyDeviceIsRunningSomewhere) } == 1
     var input = false, output = false
     for obj in objects.prefix(Int(bytes) / 4) where obj != own {
-      input = input || number(obj, kAudioProcessPropertyIsRunningInput) == 1
+      if !input, receiving, let mic = virtualInput,
+        number(obj, kAudioProcessPropertyIsRunningInput) == 1 {
+        var devices = address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeGlobal)
+        var size: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(obj, &devices, 0, nil, &size) == noErr,
+           size > 0, size <= 16384, size % 4 == 0 {
+          var ids = [AudioDeviceID](repeating: 0, count: Int(size) / 4)
+          if AudioObjectGetPropertyData(obj, &devices, 0, nil, &size, &ids) == noErr {
+            input = ids.prefix(Int(size) / 4).contains(mic)
+          }
+        }
+      }
       output = output || number(obj, kAudioProcessPropertyIsRunningOutput) == 1
       if input && output { break }
     }

@@ -1106,7 +1106,9 @@ async function refresh(snapshot = null) {
     put("smb", v.smb ? "SMB 端口已监听" : "SMB 未开启");
     put(
       "budgetMini",
-      "缓存预算　" + budget(v.plan) + " / " + settings.cacheGiB + " GiB",
+      v.plan.unavailable
+        ? "共享策略不可读取，请检查配置"
+        : "缓存预算　" + budget(v.plan) + " / " + settings.cacheGiB + " GiB",
     );
     if (!$("overview").hidden) {
       charts(v);
@@ -1519,10 +1521,10 @@ function drawDrives(host) {
     job.resumed && job.state === "review"
       ? "本机续验记录显示回读结束，验收前请核对原始记录和 SMART。"
       : active
-      ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
-      : job.state === "passed"
-        ? "测试数据已全部比对。尚未初始化文件系统。"
-        : "未确认通过，请先检查任务日志。",
+        ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
+        : job.state === "passed"
+          ? "测试数据已全部比对。尚未初始化文件系统。"
+          : "未确认通过，请先检查任务日志。",
   );
 }
 let driveLoading = false;

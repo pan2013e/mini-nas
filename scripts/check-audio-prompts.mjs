@@ -23,6 +23,7 @@ try {
         body: '<link rel="stylesheet" href="/style.css"><main id="viewer"><div class="tools"><button id="deskOptions">选项</button></div><div id="screen"></div></main>',
       });
     });
+    await page.clock.install();
     await page.goto("https://audio.test/");
     await page.evaluate(async () => {
       const { desktopTools } = await import("/desktop-tools.mjs");
@@ -43,7 +44,7 @@ try {
           audio: true,
           call: async (op) => {
             requests.push(op);
-            return { mic: true, sound: true };
+            return window.activity || { mic: true, sound: true };
           },
         },
       };
@@ -70,16 +71,49 @@ try {
       window.dispose = start();
       window.dispatchEvent(new Event("focus"));
     });
-    await page.click(".audioNudge .primary");
-    await page.waitForFunction(() => requests.includes("prompt"));
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    // Simultaneous input/output (e.g. duplex playback) must never choose mic.
+    const banner = page.locator(".audioNudge");
     await page.getByRole("button", { name: "收听 Mac" }).waitFor();
-    assert.deepEqual(await page.evaluate(() => requests), [
-      "activity",
-      "activity",
-      "prompt",
-      "activity",
-    ]);
+    await page.mouse.move(2, 2);
+    await page.clock.fastForward(8200);
+    assert.equal(await banner.count(), 0);
+    await page.evaluate(() => {
+      window.activity = { mic: true, sound: false };
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.clock.fastForward(2100);
+    assert.equal(await banner.count(), 0);
+    await page.evaluate(() => {
+      window.activity = { mic: false, sound: false };
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.evaluate(() => {
+      window.activity = { mic: true, sound: false };
+      window.dispatchEvent(new Event("focus"));
+    });
+    assert.equal(await banner.count(), 0);
+    await page.clock.fastForward(2100);
+    await page.getByRole("button", { name: "启用本机麦克风" }).waitFor();
+    await banner.hover();
+    await page.clock.fastForward(9000);
+    assert.equal(await banner.count(), 1);
+    await page.mouse.move(2, 2);
+    await page.clock.fastForward(8300);
+    assert.equal(await banner.count(), 0);
+    assert.ok(
+      (await page.evaluate(() => requests)).every((x) => x === "activity"),
+    );
+    await page.evaluate(() => {
+      dispose();
+      window.dispose = start();
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.clock.fastForward(2100);
+    await page.click(".audioNudge .primary");
+    assert.equal(
+      await page.evaluate(() => requests.filter((x) => x === "prompt").length),
+      1,
+    );
     await page.evaluate(() => dispose());
     assert.equal(await page.locator(".audioNudge").count(), 0);
     assert.deepEqual(errors, []);

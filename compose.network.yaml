@@ -3,6 +3,11 @@
 x-network-base: &edge
   image: ${EDGE_IMAGE:-mini-nas-edge:2.11.9-cf0.2.4}
   restart: unless-stopped
+  pids_limit: 96
+  mem_limit: 256m
+  logging:
+    driver: json-file
+    options: {max-size: "5m", max-file: "3"}
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -12,6 +17,7 @@ services:
     volumes:
       - ./stats/public:/snapshots:ro
   caddy:
+    networks: [front]
     <<: *edge
     build:
       context: ./deploy

@@ -135,7 +135,7 @@ func setImage(_ data:Data)->Bool{
         finish(id,Response(speakerMuted:speakerGuard.confirmed))
     case "activity":
         if testing { finish(id,Response(inputActive:false,outputActive:false));return }
-        if #available(macOS 14.2,*), let state=LocalAudio.streamActivity() {
+        if #available(macOS 14.2,*), let state=LocalAudio.streamActivity(virtualInput: useMicDriver ? MicHardware.lookup(MicHardware.micUID) : nil) {
             finish(id,Response(inputActive:state.input,outputActive:state.output))
         } else { finish(id,Response(ok:false)) }
     case "status":finish(id,Response(authorized:testing || CGPreflightScreenCaptureAccess()))

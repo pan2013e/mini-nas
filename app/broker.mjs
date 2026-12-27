@@ -1,7 +1,20 @@
 import { readConfig, canManage } from "./policy.mjs";
 import { deployer } from "./deployer.mjs";
 const policy = readConfig();
-const apps = deployer(api, policy);
+let apps;
+try {
+  apps = deployer(api, policy);
+} catch {
+  console.error("App catalog or state unreadable; disabling deployment only");
+  apps = {
+    owned: () => null,
+    handle: async () => {
+      throw Object.assign(Error("应用部署配置不可用，已停用写操作"), {
+        safe: true,
+      });
+    },
+  };
+}
 import fs from "node:fs";
 import http from "node:http";
 const path = "/ipc/broker.sock";
@@ -12,7 +25,12 @@ function api(method, path, raw = false) {
         socketPath: "/var/run/docker.sock",
         path: "/v1.47" + path,
         method,
-        timeout: 32000,
+        timeout:
+          method === "GET"
+            ? path === "/containers/json?all=true"
+              ? 1900
+              : 5000
+            : 32000,
       },
       (res) => {
         const chunks = [];
@@ -38,7 +56,7 @@ function api(method, path, raw = false) {
       },
     );
     req
-      .on("timeout", () => req.destroy())
+      .on("timeout", () => req.destroy(Error("Docker timeout")))
       .on("error", reject)
       .end();
   });

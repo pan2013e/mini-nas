@@ -253,44 +253,21 @@ const probe = (port) =>
 let snapshotUntil = 0;
 let pending = null,
   busy = false;
+import { ipc } from "./ipc.mjs";
 function broker(path, body = undefined, vault = false) {
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      {
-        socketPath:
-          path === "/apps"
-            ? "/ipc/broker.sock"
-            : vault
-              ? "/vault-ipc/vault.sock"
-              : body
-                ? "/users/accounts.sock"
-                : "/ipc/broker.sock",
-        path,
-        method: "POST",
-        timeout: path === "/apps" ? 57000 : 36000,
-      },
-      (res) => {
-        let body = "";
-        res.on("data", (chunk) => (body += chunk));
-        res.on("end", () => {
-          try {
-            if (res.statusCode !== 200)
-              throw Object.assign(
-                Error(body ? JSON.parse(body).error : "服务请求失败"),
-                { code: res.statusCode },
-              );
-            resolve(JSON.parse(body));
-          } catch (e) {
-            reject(e);
-          }
-        });
-      },
-    );
-    req
-      .on("timeout", () => req.destroy())
-      .on("error", reject)
-      .end(body ? JSON.stringify(body) : undefined);
-  });
+  const socket = vault
+    ? "/vault-ipc/vault.sock"
+    : body && path !== "/apps"
+      ? "/users/accounts.sock"
+      : "/ipc/broker.sock";
+  const query =
+    path === "/list" ||
+    path.startsWith("/logs/") ||
+    path.startsWith("/inspect/") ||
+    (path === "/apps" && ["inventory", "preview"].includes(body?.op));
+  const deadline =
+    path === "/list" ? 2400 : query ? 6500 : path === "/apps" ? 57000 : 36000;
+  return ipc(socket, path, body, deadline);
 }
 let checkUntil = 0,
   checks;
@@ -352,7 +329,13 @@ async function status() {
     network,
     host: hostMetrics(),
     health: health(),
-    plan: load(),
+    plan: (() => {
+      try {
+        return load();
+      } catch {
+        return { revision: 0, shares: [], unavailable: true };
+      }
+    })(),
     cpu,
     memory: os.totalmem() - os.freemem(),
     ram: os.totalmem(),

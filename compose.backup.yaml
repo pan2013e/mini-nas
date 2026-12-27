@@ -17,6 +17,9 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 384m
     pids_limit: 48
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
     environment:
       MAC_UID: ${MAC_UID:?set MAC_UID}
     labels:

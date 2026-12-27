@@ -309,17 +309,23 @@ export function desktopTools(r, hideMenu) {
     probeTimer,
     reading = false,
     dismissed = false;
+  let expiry,
+    micSince = null,
+    suppressInput = false;
+  const removeHint = () => {
+    clearTimeout(expiry);
+    hint?.remove();
+    hint = null;
+  };
   function dismiss() {
     dismissed = true;
     clearInterval(probeTimer);
-    hint?.remove();
-    hint = null;
+    removeHint();
   }
   function hideFor(k) {
     prompted.add(k);
     if (hint?.dataset.kind === k) {
-      hint.remove();
-      hint = null;
+      removeHint();
     }
     if (prompted.size === 2) dismiss();
   }
@@ -339,9 +345,25 @@ export function desktopTools(r, hideMenu) {
       const status = await call("activity");
       if (!visible() || hint) return;
       if (status?.available === false) return dismiss();
-      const k = ["mic", "sound"].find(
+      // Playback wins if a program opens input and output together. Do
+      // not hand off to a mic prompt when that same playback session ends.
+      if (status.mic !== true) {
+        suppressInput = false;
+        micSince = null;
+      } else if (status.sound === true) {
+        suppressInput = true;
+        micSince = null;
+      } else if (!suppressInput) micSince ??= performance.now();
+      const stableInput =
+        status.mic &&
+        !suppressInput &&
+        micSince != null &&
+        performance.now() - micSince >= 1500;
+      const k = ["sound", "mic"].find(
         (key) =>
-          status?.[key] === true && !voices.has(key) && !prompted.has(key),
+          (key === "sound" ? status.sound === true : stableInput) &&
+          !voices.has(key) &&
+          !prompted.has(key),
       );
       if (!k) return;
       const mic = k === "mic";
@@ -377,6 +399,39 @@ export function desktopTools(r, hideMenu) {
       notice.append(text, start, no);
       hint = notice;
       viewer.append(notice);
+      let remaining = 8000,
+        since = performance.now(),
+        hovered = false,
+        focused = false;
+      function timer() {
+        if (hint !== notice) return;
+        if (hovered || focused) {
+          if (expiry) remaining -= performance.now() - since;
+          clearTimeout(expiry);
+          expiry = null;
+        } else if (!expiry) {
+          since = performance.now();
+          expiry = setTimeout(() => hideFor(k), Math.max(0, remaining));
+        }
+      }
+      expiry = null;
+      notice.onmouseenter = () => {
+        hovered = true;
+        timer();
+      };
+      notice.onmouseleave = () => {
+        hovered = false;
+        timer();
+      };
+      notice.onfocusin = () => {
+        focused = true;
+        timer();
+      };
+      notice.onfocusout = (e) => {
+        focused = notice.contains(e.relatedTarget);
+        timer();
+      };
+      timer();
     } catch {
       /* Old helpers or missing permissions must not disrupt the desktop. */
     } finally {
