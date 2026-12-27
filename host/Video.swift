@@ -5,6 +5,8 @@ import CoreMedia
 import CoreGraphics
 
 struct VideoReport:Encodable {
+    let sourceWidth:Int
+    let sourceHeight:Int
     let encoderP95:Double?
     let merged:Int
     let peak:Int
@@ -31,7 +33,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var refreshPending=false
     private var stillSource=false
     // Resolution changes replace the encoder on the serial frame queue.
-    // Capture stays at the source resolution (up to QHD) for instant promotion
+    // Capture stays at the source resolution (bounded to UHD) for instant promotion
     // and a new key frame even when the desktop itself has stopped moving.
     private var sourceSize=(0,0)
     private var transfer:VTPixelTransferSession?
@@ -45,6 +47,8 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var requestedFPS=30
     private var sessionMaxFPS=0
     private var captureFPS=30
+    private var displayID:CGDirectDisplayID?
+    private var captureSize=(0,0)
     private var changingFPS=false
     private var synthetic=false
     var count:Int64=0
@@ -127,7 +131,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [self] in
             let sorted=latencies.sorted()
             let p95=sorted.isEmpty ? nil:sorted[(sorted.count-1)*95/100]
-            let result=VideoReport(encoderP95:p95,merged:merged,peak:peak,targetKbps:rate/1000,estimateKbps:estimate.map{$0/1000})
+            let result=VideoReport(sourceWidth:sourceSize.0,sourceHeight:sourceSize.1,encoderP95:p95,merged:merged,peak:peak,targetKbps:rate/1000,estimateKbps:estimate.map{$0/1000})
             latencies.removeAll(keepingCapacity:true);merged=0;peak=inFlight
             done(result)
         }
@@ -143,22 +147,25 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         return (Int((Double(width)*scale/2).rounded())*2,Int((Double(height)*scale/2).rounded())*2)
     }
     private func configure(height limit:Int,fps:Int)throws {
-        guard [15,30,60].contains(fps),[720,1080,1440].contains(limit),sourceSize.0>0,sourceSize.1>0 else { throw MediaError.failed }
+        guard [15,30,60].contains(fps),[720,1080,1440,2160].contains(limit),sourceSize.0>0,sourceSize.1>0 else { throw MediaError.failed }
         let (width,height)=fit(sourceSize.0,sourceSize.1,limit:limit)
-        if size == (width,height) && fps==requestedFPS {requestedHeight=limit;return}
+        if size == (width,height) && (pool == nil) == (sourceSize == (width,height)) && fps==requestedFPS {requestedHeight=limit;return}
         let base:(Int,Int,Int)
         switch height {
         case ...720: base=(750_000,2_500_000,4_000_000)
         case ...1080: base=(1_500_000,6_000_000,9_000_000)
-        default: base=(3_000_000,12_000_000,16_000_000)
+        case ...1440: base=(3_000_000,12_000_000,16_000_000)
+        default:
+            let pixels=width*height
+            base=(min(5_000_000,pixels*3/4),min(21_000_000,pixels*3),min(26_000_000,pixels*4))
         }
         // Preserve detail during motion without doubling the rate for 60 fps.
         let percent = fps == 60 ? 150 : (fps == 15 ? 75 : 100)
-        let rates=(base.0*percent/100,base.1*percent/100,base.2*percent/100)
+        let rates=(base.0*percent/100,min(30_000_000,base.1*percent/100),min(32_000_000,base.2*percent/100))
         // A new session emits a large IDR. When shedding load, change cadence
         // in place instead. Rebuild only for a new resolution, higher codec
         // requirements or if VideoToolbox rejects runtime settings.
-        if size == (width,height), fps<=sessionMaxFPS, let vt=encoder {
+        if size == (width,height), (pool == nil) == (sourceSize == (width,height)), fps<=sessionMaxFPS, let vt=encoder {
             let congested=ProcessInfo.processInfo.systemUptime-lastPressure<3
             let next=congested ? max(rates.0,min(rate,rates.1)):rates.1
             let update:[CFString:Any]=[
@@ -227,7 +234,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     // Serialize ScreenCaptureKit updates even if the user switches rapidly.
     // A pending update is followed only by the latest requested cadence.
     private func syncCapture(){
-        guard active,!changingFPS,captureFPS != requestedFPS else{return}
+        guard active,!changingFPS,captureFPS != requestedFPS || (!synthetic && captureSize != sourceSize) else{return}
         let fps=requestedFPS
         if synthetic {
             testTimer?.schedule(deadline:.now(),repeating:cadence(fps))
@@ -236,13 +243,15 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         guard let stream=stream else{return}
         changingFPS=true
-        let next=configuration(sourceSize.0,sourceSize.1,fps)
+        let nextSize=sourceSize
+        let next=configuration(nextSize.0,nextSize.1,fps)
         stream.updateConfiguration(next){[weak self] error in
             guard let self=self else{return}
             self.queue.async{
                 self.changingFPS=false
                 guard self.active else{return}
                 if error != nil {DispatchQueue.main.async{self.onFailure?()};return}
+                self.captureSize=nextSize
                 self.captureFPS=fps
                 self.syncCapture()
             }
@@ -253,7 +262,21 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self=self,self.active else{return}
             let targetHeight=height ?? self.requestedHeight
             let targetFPS=fps ?? self.requestedFPS
-            guard targetHeight != self.requestedHeight || targetFPS != self.requestedFPS else{return}
+            // Recheck the pinned display on the existing lease, including when
+            // a user changes HiDPI mode while the session is already active.
+            if let id=self.displayID {
+                guard id==CGMainDisplayID(),let mode=CGDisplayCopyDisplayMode(id) else{
+                    DispatchQueue.main.async{self.onFailure?()};return
+                }
+                let next=self.fit(mode.pixelWidth,mode.pixelHeight,limit:2160)
+                if self.sourceSize != next {
+                    self.lastFrame=nil
+                    self.sourceSize=next
+                    self.force=true
+                }
+            }
+            guard targetHeight != self.requestedHeight || targetFPS != self.requestedFPS ||
+                    (!self.synthetic && self.captureSize != self.sourceSize) else{return}
             do {
                 try self.configure(height:targetHeight,fps:targetFPS)
                 self.syncCapture()
@@ -279,7 +302,8 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         synthetic=test
         captureFPS=fps
         if test {
-            try queue.sync { sourceSize=(2560,1440);try configure(height:height,fps:fps) }
+            let dims=CommandLine.arguments.contains("--large") ? (3072,1728):(2560,1440)
+            try queue.sync { sourceSize=dims;try configure(height:height,fps:fps) }
             let t=DispatchSource.makeTimerSource(queue:queue)
             testTimer=t
             stillSource=CommandLine.arguments.contains("--still")
@@ -293,7 +317,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
                 var pixel:CVPixelBuffer?
                 let options=[kCVPixelBufferIOSurfacePropertiesKey:[:] as [String:String]] as CFDictionary
-                guard CVPixelBufferCreate(nil,2560,1440,kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,options,&pixel)==0,let pixel=pixel else{return}
+                guard CVPixelBufferCreate(nil,dims.0,dims.1,kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,options,&pixel)==0,let pixel=pixel else{return}
                 CVPixelBufferLockBaseAddress(pixel,[])
                 for plane in 0..<2{
                     let length=CVPixelBufferGetBytesPerRowOfPlane(pixel,plane)*CVPixelBufferGetHeightOfPlane(pixel,plane)
@@ -321,9 +345,9 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         let available=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
         guard let display=available.displays.first(where:{$0.displayID==CGMainDisplayID()}),
               let mode=CGDisplayCopyDisplayMode(display.displayID),process.isRunning else {throw MediaError.failed}
-        let native=fit(mode.pixelWidth,mode.pixelHeight,limit:1440)
+        let native=fit(mode.pixelWidth,mode.pixelHeight,limit:2160)
         let config=configuration(native.0,native.1,fps)
-        try queue.sync { sourceSize=native;try configure(height:height,fps:fps) }
+        try queue.sync { displayID=display.displayID;captureSize=native;sourceSize=native;try configure(height:height,fps:fps) }
         let filter=SCContentFilter(display:display,excludingWindows:[])
         let capture=SCStream(filter:filter,configuration:config,delegate:self)
         stream=capture
@@ -348,7 +372,9 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard type == .screen, sampleBuffer.isValid,
               let attachments=CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,createIfNecessary:false) as? [[SCStreamFrameInfo:Any]],
               let status=attachments.first?[.status] as? Int,status==SCFrameStatus.complete.rawValue,
-              let image=sampleBuffer.imageBuffer else{return}
+              let image=sampleBuffer.imageBuffer,
+              CVPixelBufferGetWidth(image)==sourceSize.0,
+              CVPixelBufferGetHeight(image)==sourceSize.1 else{return}
         lastFrame=image
         encode(image)
     }

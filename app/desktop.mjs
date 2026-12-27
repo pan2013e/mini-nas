@@ -1677,8 +1677,26 @@ export class AdaptiveVideo {
     if (startupMs >= 115) this.height = 720;
     if (startupMs >= 150) this.fps = 15;
   }
+  // 2160 requests native pixels inside a UHD box. The helper never upscales.
+  // A little oversampling helps text. Small windows and phones can save work.
+  ceiling(stats) {
+    const extent = Math.max(stats.sourceHeight || 0, (stats.sourceWidth || 0) * 9/16);
+    const pixels = stats.viewportPixels || Infinity;
+    if (!extent) return 1440; // older helpers
+    if (extent <= 720 || pixels <= 540) return 720;
+    if (extent <= 1080 || pixels <= 800) return 1080;
+    if (extent <= 1440 || pixels <= 900) return 1440;
+    return 2160;
+  }
   sample(now, prev, stats, autoSize = true, autoRate = true) {
     if (!prev || now.ssrc !== prev.ssrc) return;
+    const ceiling = this.ceiling(stats);
+    if (autoSize && this.height > ceiling) {
+      this.height = ceiling;
+      this.good = this.poor = 0;
+      this.cooldown = 1;
+      return;
+    }
     const received = now.packetsReceived - prev.packetsReceived;
     if (!(received > 0)) return;
     const lost = Math.max(0, (now.packetsLost ?? 0) - (prev.packetsLost ?? 0));
@@ -1777,7 +1795,7 @@ export class AdaptiveVideo {
     const retrying =
       autoRate &&
       this.fps === 30 &&
-      (!autoSize || this.height === 1440) &&
+      (!autoSize || this.height >= 1440) &&
       stats.jitter >= 8 &&
       nacks > 0;
     const healthy =
@@ -1790,16 +1808,22 @@ export class AdaptiveVideo {
       (stats.buffered < 55 || (recovered && stats.buffered < 210)) &&
       stats.decoding != null &&
       stats.decoding <
-        (autoRate && (!autoSize || this.height === 1440) && this.fps === 30
+        (autoRate && (!autoSize || this.height >= 1440) && this.fps === 30
           ? 12
           : 20) &&
       drops <= 1;
-    this.poor = congested ? this.poor + 1 : 0;
-    this.good = healthy ? this.good + 1 : 0;
+    const large = this.height > 1440;
+    const pixels = stats.sourceWidth * stats.sourceHeight;
+    const budget = Math.min(21000, pixels * 0.003);
+    const saturated = large && ((stats.merged >= 5 && stats.encoderP95 > 1000 / this.fps) ||
+      (stats.estimateKbps > 0 && stats.estimateKbps < budget * 0.55 && nacks > 0));
+    this.poor = congested || saturated ? this.poor + 1 : 0;
+    this.good = healthy && !saturated ? this.good + 1 : 0;
     // Change only one dimension at a time. Keep text sharp when the
     // network slows down, and never change an explicitly fixed dimension.
     if (this.poor >= 2) {
       if (autoRate && this.fps === 60) this.fps = 30;
+      else if (autoSize && large) this.height = 1440;
       else if (autoSize && this.height > 720) this.height -= 360;
       else if (autoRate && this.fps === 30) this.fps = 15;
       else return;
@@ -1807,11 +1831,21 @@ export class AdaptiveVideo {
       this.good >= (normalPromotion || (autoRate && this.fps === 15) ? 3 : 8)
     ) {
       if (autoRate && this.fps === 15) this.fps = 30;
-      else if (autoSize && this.height < 1440) this.height += 360;
+      else if (autoSize && this.height < Math.min(1440, ceiling)) this.height += 360;
+      else if (autoSize && ceiling > 1440 && !large &&
+               stats.decoding < 12 && !nacks && !lost && stats.jitter < 14 &&
+               !(stats.merged >= 5) &&
+               (stats.estimateKbps >= budget * (this.fps === 60 ? 1.25 : 0.85) ||
+                (decoded < 5 && stats.buffered < 30 && stats.jitter < 6))) {
+        if (this.good < 5) return;
+        this.height = 2160;
+      }
       else if (
         autoRate &&
         this.fps === 30 &&
         decoded >= 8 &&
+        (!large || (stats.estimateKbps >= budget * 1.25 && stats.decoding < 10 &&
+          !(stats.merged >= 3) && !(stats.encoderP95 > 34))) &&
         (now.timestamp ?? 0) >= this.retryDisplayAt
       )
         this.fps = 60;
@@ -1949,7 +1983,8 @@ function videoControls(r, choice, menu, put) {
   );
   const videoKey = "mini-webrtc-quality";
   const options = [
-    ["auto", "自动 · 最高 1440p"],
+    ["auto", "自动 · 跟随屏幕与网络"],
+    ["2160", "原生 · 最高 4K"],
     ["1440", "1440p · 文字优先"],
     ["1080", "1080p · 均衡"],
     ["720", "720p · 省流量"],
@@ -2160,6 +2195,10 @@ function videoControls(r, choice, menu, put) {
         if (active !== s) return;
         failures = 0;
         r.encoderStats = response?.video;
+        const source = r.encoderStats;
+        if (source?.sourceWidth && source.sourceHeight)
+          videoQuality.querySelector('option[value="2160"]').textContent =
+            "原生 · " + source.sourceWidth + " × " + source.sourceHeight;
         s.limit = fps;
         s.showSize?.();
       } catch {
@@ -2209,6 +2248,12 @@ function videoControls(r, choice, menu, put) {
                 ? Math.max(0, discarded - previousDropped)
                 : 0,
             estimateKbps: r.encoderStats?.estimateKbps,
+            sourceWidth: r.encoderStats?.sourceWidth,
+            sourceHeight: r.encoderStats?.sourceHeight,
+            merged: r.encoderStats?.merged,
+            encoderP95: r.encoderStats?.encoderP95,
+            viewportPixels: Math.max(video.clientHeight, video.clientWidth * 9/16) *
+              (window.devicePixelRatio || 1),
             recovery: v.retransmittedPacketsReceived,
             presented: paintTime
               ? Math.round(

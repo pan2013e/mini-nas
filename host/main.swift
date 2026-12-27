@@ -106,7 +106,7 @@ func setImage(_ data:Data)->Bool{
         return
     }
     guard let session=request.session,session.count==64 else{return}
-    if let height=request.height,![720,1080,1440].contains(height){
+    if let height=request.height,![720,1080,1440,2160].contains(height){
         finish(id,Response(ok:false,error:"视频画质无效。"));return
     }
     if let fps=request.fps,![15,30,60].contains(fps){
