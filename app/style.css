@@ -2939,3 +2939,20 @@ textarea {
   #appSheet button{font-size:13px;padding:8px 11px}
   .flowPanel .typeTag{display:none}
 }
+
+.audioNudge {
+  position:absolute; top:max(68px,calc(env(safe-area-inset-top) + 54px));
+  left:50%; transform:translateX(-50%); z-index:65;
+  display:flex;align-items:center;gap:12px;padding:14px 16px;
+  color:#fafafa;background:#202630fa;border:1px solid #475165;border-radius:13px;
+  box-shadow:0 8px 28px #0005;width:max-content;max-width:calc(100vw - 26px);
+  font-size:14px;user-select:none;
+}
+.audioNudge div{max-width:360px}
+.audioNudge small{display:block;font-size:12px;color:#d0d6e2;margin-top:3px}
+.audioNudge button{font-size:13px;white-space:nowrap;padding:8px 11px}
+.audioNudge button:not(.primary){background:transparent;color:#ebedf4;border-color:#606a79}
+@media(max-width:700px){
+ .audioNudge{display:grid;grid-template-columns:1fr auto;gap:10px;width:380px}
+ .audioNudge div{grid-column:1/-1}
+}

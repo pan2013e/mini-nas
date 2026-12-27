@@ -27,7 +27,7 @@ let fm=FileManager.default
 let helper=URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("rtc")
 let board=testing ? NSPasteboard.withUniqueName():NSPasteboard.general
 struct Request:Decodable {let op:String,time:Double,session:String?,sdp:String?,image:Data?,prior:Bool?,height:Int?,fps:Int?,channel:String?,change:Int?,text:String?,viewWidth:Int?,viewHeight:Int?}
-struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var remember:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?;var change:Int?;var text:String?;var image:Data?;var unchanged:Bool?;var skipped:Bool?}
+struct Response:Encodable {var ok:Bool=true;var error:String?;var sdp:String?;var authorized:Bool?;var approved:Bool?;var remember:Bool?;var video:VideoReport?;var decoded:Int?;var signal:Bool?;var inputActive:Bool?;var outputActive:Bool?;var micInUse:Bool?;var speakerMuted:Bool?;var micDefault:Bool?;var change:Int?;var text:String?;var image:Data?;var unchanged:Bool?;var skipped:Bool?}
 let speakerGuard=MainActor.assumeIsolated { SpeakerGuard(simulate:testing) }
 var encoder:Encoder?
 var owner:String?
@@ -133,6 +133,11 @@ func setImage(_ data:Data)->Bool{
     case "speakerHold","speakerRelease":
         speakerGuard.update(session,hold:request.op=="speakerHold")
         finish(id,Response(speakerMuted:speakerGuard.confirmed))
+    case "activity":
+        if testing { finish(id,Response(inputActive:false,outputActive:false));return }
+        if #available(macOS 14.2,*), let state=LocalAudio.streamActivity() {
+            finish(id,Response(inputActive:state.input,outputActive:state.output))
+        } else { finish(id,Response(ok:false)) }
     case "status":finish(id,Response(authorized:testing || CGPreflightScreenCaptureAccess()))
     case "start":
         if #available(macOS 14.2,*), AudioLink.live.values.contains(where:{$0.requestID != nil}){

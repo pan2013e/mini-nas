@@ -120,3 +120,34 @@ enum LocalAudio {
     }
   }
 }
+
+// Snapshot the two Core Audio running flags only. No other PID, name, samples,
+// process tap, device routing or microphone authorization is involved.
+extension LocalAudio {
+  @available(macOS 14.2, *)
+  static func streamActivity() -> (input: Bool, output: Bool)? {
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var a = address(kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal)
+    var bytes: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(system, &a, 0, nil, &bytes) == noErr,
+      bytes <= 65536, bytes % 4 == 0 else { return nil }
+    if bytes == 0 { return (false, false) }
+    var objects = [AudioObjectID](repeating: 0, count: Int(bytes) / 4)
+    guard AudioObjectGetPropertyData(system, &a, 0, nil, &bytes, &objects) == noErr else {
+      return nil
+    }
+    // Suppress the helper's own audio tap and virtual microphone stream.
+    var own: AudioObjectID = kAudioObjectUnknown
+    var mine = getpid()
+    var len = UInt32(MemoryLayout<AudioObjectID>.size)
+    var selector = address(kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal)
+    _ = AudioObjectGetPropertyData(system, &selector, UInt32(MemoryLayout<pid_t>.size), &mine, &len, &own)
+    var input = false, output = false
+    for obj in objects.prefix(Int(bytes) / 4) where obj != own {
+      input = input || number(obj, kAudioProcessPropertyIsRunningInput) == 1
+      output = output || number(obj, kAudioProcessPropertyIsRunningOutput) == 1
+      if input && output { break }
+    }
+    return (input, output)
+  }
+}

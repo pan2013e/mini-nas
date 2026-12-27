@@ -1028,6 +1028,35 @@ async function handle(req, res) {
     const viewer = mediaViewer(id, req, session);
     if (!viewer?.desktopLogin.authenticated)
       return send(403, { error: "需要已登录的 Mac 桌面。" });
+    if (op === "activity") {
+      if (
+        !media ||
+        viewer.activityBusy ||
+        Date.now() < (viewer.nextActivity || 0)
+      )
+        return send(429, {});
+      viewer.activityBusy = true;
+      viewer.nextActivity = Date.now() + 1200;
+      try {
+        const state = await media({ op, session });
+        if (
+          !active(id, req) ||
+          mediaViewer(id, req, session) !== viewer ||
+          !viewer.desktopLogin.authenticated
+        )
+          return send(403, {});
+        if (
+          typeof state?.inputActive !== "boolean" ||
+          typeof state?.outputActive !== "boolean"
+        )
+          return send(200, { available: false });
+        return send(200, { mic: state.inputActive, sound: state.outputActive });
+      } catch {
+        return send(200, { available: false });
+      } finally {
+        viewer.activityBusy = false;
+      }
+    }
     if (
       op === "folder"
         ? !filesEnabled

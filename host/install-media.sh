@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
 if [[ -x bin/go1.26.12/bin/go ]];then export PATH="$PWD/bin/go1.26.12/bin:$PATH";fi
-command -v go >/dev/null || { echo "Go missing. Run ./scripts/get-go.sh or install Go in PATH." >&2;exit 1; }
+[[ ${MINI_REUSE_RTC:-0} == 1 ]] || command -v go >/dev/null || { echo "Go missing. Run ./scripts/get-go.sh or install Go in PATH." >&2;exit 1; }
 mkdir -p bin
 build=$(mktemp -d bin/media.XXXXXXXX)
 app='Mini NAS Media.app'
@@ -18,7 +18,16 @@ label=dev.local.mini-nas-media
 domain="gui/$(id -u)"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 mkdir -p "$bundle/Contents/MacOS"
-(cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "$bundle/Contents/MacOS/rtc" .)
+if [[ ${MINI_REUSE_RTC:-0} == 1 ]];then
+  # Only for a Swift-only upgrade with the same locally signed Go binary.
+  pin=$(cat "$HOME/Library/Application Support/Mini NAS/Signing/certificate")
+  [[ "$pin" =~ ^[A-F0-9]{40}$ ]]
+  codesign --verify --deep --strict -R="identifier \"dev.local.mininas.media\" and certificate leaf = H\"$pin\"" "$target"
+  codesign --verify --strict -R="certificate leaf = H\"$pin\"" "$target/Contents/MacOS/rtc"
+  cp "$target/Contents/MacOS/rtc" "$bundle/Contents/MacOS/rtc"
+else
+  (cd host/rtc && go mod verify && go build -mod=readonly -trimpath -o "$bundle/Contents/MacOS/rtc" .)
+fi
 optimization=-O
 # For the one-time update rehearsal, compile a second, distinct release build.
 if [[ ${1:-} == --compact ]];then optimization=-Osize;fi

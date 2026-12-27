@@ -54,6 +54,7 @@ if [[ ${CHECK_MEDIA:-0} == 1 ]];then
   npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
   bundle=$(host/install-media.sh --build-only | tail -1)
   node scripts/check-media.mjs "$bundle/Contents/MacOS/Mini NAS Media"
+  node scripts/check-audio-prompts.mjs
   node scripts/check-audio.mjs "$bundle/Contents/MacOS/Mini NAS Media"
   node scripts/check-desktop.mjs
 fi

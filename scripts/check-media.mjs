@@ -23,6 +23,7 @@ const media = mediaBridge({
 const session = "a".repeat(64);
 let browser;
 try {
+  assert.deepEqual(await media({op:"activity",session}),{ok:true,inputActive:false,outputActive:false});
   browser = await chromium.launch({
     channel: "chrome",
     headless: true,

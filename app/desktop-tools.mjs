@@ -303,9 +303,95 @@ export function desktopTools(r, hideMenu) {
     note(k, reason);
     if (!disposed) r.inputWarning?.(reason);
   }
+  // Informational only. This path never creates a media stream or a peer.
+  const prompted = new Set();
+  let hint = null,
+    probeTimer,
+    reading = false,
+    dismissed = false;
+  function dismiss() {
+    dismissed = true;
+    clearInterval(probeTimer);
+    hint?.remove();
+    hint = null;
+  }
+  function hideFor(k) {
+    prompted.add(k);
+    if (hint?.dataset.kind === k) {
+      hint.remove();
+      hint = null;
+    }
+    if (prompted.size === 2) dismiss();
+  }
+  const visible = () =>
+    !disposed &&
+    !dismissed &&
+    !document.hidden &&
+    document.hasFocus() &&
+    !viewer.hidden &&
+    !panel.open &&
+    !document.querySelector("dialog[open]") &&
+    r._rfbConnectionState === "connected";
+  async function checkStreams() {
+    if (reading || hint || !visible()) return;
+    reading = true;
+    try {
+      const status = await call("activity");
+      if (!visible() || hint) return;
+      if (status?.available === false) return dismiss();
+      const k = ["mic", "sound"].find(
+        (key) =>
+          status?.[key] === true && !voices.has(key) && !prompted.has(key),
+      );
+      if (!k) return;
+      const mic = k === "mic";
+      const notice = document.createElement("aside");
+      notice.className = "audioNudge";
+      notice.dataset.kind = k;
+      notice.setAttribute("role", "status");
+      notice.setAttribute("aria-live", "polite");
+      const text = document.createElement("div"),
+        heading = document.createElement("strong"),
+        sub = document.createElement("small");
+      heading.textContent = mic
+        ? "Mac 上有应用正在使用音频输入"
+        : "Mac 上有应用正在使用音频输出";
+      sub.textContent = mic
+        ? "开启后，本机麦克风会发送到 Mac，并暂时成为默认输入。"
+        : "开启后可在此浏览器收听系统声音，机身保持静音保护。";
+      text.append(heading, sub);
+      const start = document.createElement("button"),
+        no = document.createElement("button");
+      start.type = no.type = "button";
+      start.className = "primary";
+      start.textContent = mic ? "启用本机麦克风" : "收听 Mac";
+      no.textContent = "本次不再提醒";
+      no.onclick = dismiss;
+      start.onclick = (e) => {
+        if (!e.isTrusted || notice !== hint || !visible() || voices.has(k))
+          return;
+        hideMenu();
+        r.cancelInput();
+        void toggle(q('[data-voice="' + k + '"]'));
+      };
+      notice.append(text, start, no);
+      hint = notice;
+      viewer.append(notice);
+    } catch {
+      /* Old helpers or missing permissions must not disrupt the desktop. */
+    } finally {
+      reading = false;
+    }
+  }
+  if (audio) {
+    probeTimer = setInterval(checkStreams, 2000);
+    listen(window, "focus", checkStreams);
+    listen(document, "visibilitychange", checkStreams);
+  }
   async function toggle(btn) {
     const k = btn.dataset.voice,
       mic = k === "mic";
+    hideFor(k);
     if (voices.has(k)) return stop(k, voices.get(k), "已停止。");
     const s = { btn };
     const current = () => !disposed && voices.get(k) === s;
@@ -420,7 +506,7 @@ export function desktopTools(r, hideMenu) {
     } catch (e) {
       fail(
         e.name === "NotAllowedError"
-          ? "浏览器未允许使用麦克风。"
+          ? "麦克风未获授权，请在地址栏的网站设置中允许麦克风，再从「文件与声音」开启。"
           : e.message || "声音不可用。",
       );
     }
@@ -430,6 +516,7 @@ export function desktopTools(r, hideMenu) {
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    dismiss();
     r.refreshSpeaker = null;
     controller.abort();
     for (const [k, s] of voices) stop(k, s, "已断开。");
