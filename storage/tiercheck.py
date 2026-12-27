@@ -8,6 +8,11 @@ import stat
 import struct
 import unicodedata
 import zlib
+import sys
+
+
+class NamespaceConflict(ValueError):
+    pass
 
 
 @contextmanager
@@ -15,7 +20,7 @@ def directory(path, parent=None):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         if parent is not None and os.fstat(fd).st_dev != os.fstat(parent).st_dev:
-            raise ValueError("nested mount")
+            raise NamespaceConflict("nested mount")
         yield fd
     finally:
         os.close(fd)
@@ -23,7 +28,7 @@ def directory(path, parent=None):
 
 def inspect_tree(roots, depth=0):
     if depth > 64:
-        raise ValueError("depth limit")
+        raise NamespaceConflict("depth limit")
     names = {}
     for root in roots:
         with os.scandir(root) as entries:
@@ -32,15 +37,15 @@ def inspect_tree(roots, depth=0):
                 name.encode("utf-8", "strict")
                 key = unicodedata.normalize("NFC", name).casefold()
                 if key.startswith(".tierfs-"):
-                    raise ValueError("reserved path or orphan staging file")
+                    raise NamespaceConflict("reserved path or orphan staging file")
                 s = entry.stat(follow_symlinks=False)
                 folder = stat.S_ISDIR(s.st_mode)
                 if not folder and (not stat.S_ISREG(s.st_mode) or s.st_nlink != 1):
-                    raise ValueError("unsupported file or link")
+                    raise NamespaceConflict("unsupported file or link")
                 if key in names:
                     prior, parents = names[key]
                     if prior != name or parents is None or not folder:
-                        raise ValueError("ambiguous names across or within layers")
+                        raise NamespaceConflict("ambiguous names across or within layers")
                     parents.append(root)
                 else:
                     names[key] = (name, [root] if folder else None)
@@ -79,5 +84,8 @@ if __name__ == "__main__":
             raise ValueError(", ".join(sorted(set(issues))))
         with ExitStack() as stack:
             print(json.dumps(dict(entries=inspect_tree([stack.enter_context(directory(r)) for r in args.roots]))))
+    except (NamespaceConflict,UnicodeError) as error:
+        print(str(error),file=sys.stderr)
+        raise SystemExit(42)
     except (ValueError, OSError) as error:
         raise SystemExit(str(error))

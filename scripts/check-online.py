@@ -40,11 +40,11 @@ for i in range(128):
     os.utime(base/name,(1000,1000))
     files[name]=readhash(p)
 handles=[(view/name).open('rb') for name in list(files)[::4]]
-stats=transfer(row,config)
+stats=transfer(row,config,settle=0)
 assert stats['busy']==32 and stats['moved']==96,stats
 for f in handles:f.close()
 time.sleep(.1)
-stats=transfer(row,config)
+stats=transfer(row,config,settle=0)
 assert stats['moved']==32,stats
 for name,value in files.items():
     assert readhash(view/name)==readhash(cold/name)==value and not (base/name).exists()

@@ -142,7 +142,7 @@ def manifest(cfg, slots, use_view, replicas):
              mount(ROOT/'accounts/smb.conf','/etc/samba/smb.conf',True)],ports=ports,
              command=['flock','-n','/work/write.lock','node','/storage/storage.mjs'],
              environment={'STORAGE_PROFILE':'approved','UNIFIED_VIEW':'1' if use_view else '0'},
-             networks=['files_only'],healthcheck={'test':['CMD','smbcontrol','smbd','ping'],'interval':'15s','timeout':'5s','retries':3})
+             networks=['files_only'],healthcheck={'test':['CMD','smbcontrol','smbd','ping'],'interval':'15s','timeout':'5s','retries':3,'start_period':'240s'})
     if slots:
         smb.update(devices=['/dev/fuse'],cap_add=['SYS_ADMIN'])
     worker=dict(base,network_mode='none',read_only=True,
@@ -187,7 +187,9 @@ def approve(cfg, revision):
     require(driver in ('tierfs','unionfs'),'invalid stageDriver')
     telemetry=cfg.get('tierTelemetry',True)
     require(type(telemetry) is bool,'invalid tierTelemetry')
-    binding.update(stageDriver=driver,tierTelemetry=telemetry)
+    idle=cfg.get('settleSeconds',600)
+    require(type(idle) is int and 1<=idle<=86400,'invalid online idle time')
+    binding.update(stageDriver=driver,tierTelemetry=telemetry,settleSeconds=idle)
     replica=any(r.get('replica') for r in plan['shares'])
     if replica:
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
@@ -211,6 +213,8 @@ def cli():
     for k in ['status','start','stop','maintain','recover','tick']:sub.add_parser(k)
     sub.add_parser('approve').add_argument('revision',type=int)
     sub.add_parser('backup').add_argument('--name')
+    check=sub.add_parser('verify-write')
+    for field in ['name','slot','relative','sha256']:check.add_argument(field)
     sub.add_parser('move-online')
     for k in ['versions','restore']:
         cmd=sub.add_parser(k)
@@ -223,6 +227,11 @@ def cli():
         print(json.dumps(bound(cfg.get('bindings',{})),indent=2))
         return
     RUN.mkdir(exist_ok=True,mode=0o700)
+    # Only stop may interrupt the long online phase. Keep all other jobs,
+    # especially approval and offline maintenance, serialized throughout.
+    if action!='stop':
+        job_lock=(RUN/'job.lock').open('a')
+        fcntl.flock(job_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     lock=(RUN/'controller.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     if action=='bind':
@@ -248,6 +257,10 @@ def cli():
     current=bound(cfg['bindings'])
     for k,identity in binding['uuids'].items():
         require(cfg['bindings'][k]['uuid']==identity and current[k]['online'],'missing volume: '+k)
+    if action=='verify-write':
+        require(not run('ps','-q','files',capture=True),'stop SMB first')
+        worker(action,args.name,args.slot,args.relative,args.sha256)
+        return
     if action in ('versions','restore'):
         worker(action,args.slot,*([args.snapshot] if action=='restore' else []))
         return
@@ -257,7 +270,7 @@ def cli():
     def start():
         verify()
         try:
-            run('up','--no-build','--pull','never','-d','--wait','--wait-timeout','60','--no-deps','--force-recreate','files')
+            run('up','--no-build','--pull','never','-d','--wait','--wait-timeout','300','--no-deps','--force-recreate','files')
             verify()
         except Exception:
             run('stop','files')
@@ -310,12 +323,14 @@ def cli():
         from zoneinfo import ZoneInfo
         now=datetime.now(ZoneInfo(binding['timeZone']))
         eligible=[r for r in rows if r['mode']=='stage' and r['exportSMB']]
-        if not eligible or (action=='tick' and not any(r['hour']==now.hour for r in eligible)):
+        if not eligible or (action=='tick' and not any(r['hour']<=now.hour for r in eligible)):
             return
         require(running,'online move requires an active SMB worker')
+        fcntl.flock(lock,fcntl.LOCK_UN)
         raw=run('exec','-T','files','python3','-B','/storage/online.py',
                 'tick' if action=='tick' else 'now',capture=True)
         result=json.loads(raw)
+        if not result:return
         atomic(RUN/'last-move.json',dict(at=int(now.timestamp()),revision=binding["approvedRevision"],result=result))
         print(raw)
         return

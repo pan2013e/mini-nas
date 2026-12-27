@@ -1,5 +1,6 @@
 """Production-profile exercise using only a private project, disposable TDB and scratch data."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -45,11 +46,15 @@ def check(tmp,cache_lab=None):
     assert not legacy or driver=='unionfs'
     assert driver in ('tierfs','unionfs')
     runtime=os.getenv('TEST_RUNTIME','mini-nas-storage:runtime')
-    bindings=dict(stageDriver=driver,tierTelemetry=True,volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
+    bindings=dict(stageDriver=driver,settleSeconds=2,tierTelemetry=True,volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
     row=dict(name='Team',target='disk1',mode='stage',hour=0,size=4,minFreeGiB=4,exportSMB=True,ro='',rw='editor',replica=True,secondary='disk2')
     daily=dict(row,mode='direct',name='Daily',target='disk2',replica=False)
     daily.pop('secondary')
-    atomic(ctl.POLICY/'shares.json',dict(revision=1,shares=[row,daily]))
+    shares=[row,daily]
+    if driver=='tierfs':
+        shares.append(dict(row,name='BadTree',replica=False,secondary=None))
+        shares[-1].pop('secondary')
+    atomic(ctl.POLICY/'shares.json',dict(revision=1,shares=shares))
     atomic(ctl.POLICY/'bindings.json',bindings)
     def signal(ok):
         atomic(ctl.GUARD/'check.json',dict(at=int(time.time()),volumes=ids if ok else {},planHash=digest))
@@ -93,6 +98,8 @@ def check(tmp,cache_lab=None):
             smbpasswd -s -a editor
             """,input=(password+'\n'+password+'\n').encode())
         worker('prepare')
+        if driver=='tierfs':
+            (tmp/'disk1/MiniNAS/BadTree'/('/'.join(['d']*65))).mkdir(parents=True)
         start()
         smb('put /etc/hosts test')
         src=Path(cfg['bindings']['cache']['mount'])/'MiniNAS/Team/test'
@@ -101,11 +108,33 @@ def check(tmp,cache_lab=None):
         assert data and not dst.exists()
         smb('put /etc/hosts normal','Daily')
         smb('put /etc/hosts held')
-        smb('put /etc/hosts recent')
+
         container=cid()
         def python(code):
             return output('docker','exec','-w','/storage',container,'python3','-B','-c',code)
         python("import os;[os.utime('/volumes/cache/Team/'+p,(1000,1000)) for p in ['held','test']]")
+        if driver=='tierfs':
+            assert json.loads(python("print(open('/run/samba/quarantine.json').read())"))==['BadTree']
+            print('PASS bad share quarantined, healthy shares served',flush=True)
+            smb('put /etc/hosts partial')
+            checksum=hashlib.sha256((src.parent/'partial').read_bytes()).hexdigest()
+            python('''
+import os,hashlib
+folder='/work/tierfs-'+hashlib.sha256(b'Team').hexdigest()
+inode=os.stat('/volumes/cache/Team/partial').st_ino
+open(folder+'/incomplete-0-'+str(inode),'xb').write(b'/partial')
+''')
+        def wait_idle(*names):
+            python("""
+from pathlib import Path
+import time
+paths=[Path('/volumes/cache/Team')/n for n in %r]
+for _ in range(120):
+    if all(time.time()-max(p.stat().st_mtime,p.stat().st_ctime)>2.1 for p in paths):break
+    time.sleep(.1)
+else:raise TimeoutError('idle threshold')
+"""%(list(names),))
+        wait_idle('held','test',*(['partial'] if driver=='tierfs' else []))
         # Keep one real SMB client handle open across a move.
         command=['docker','run','--rm','-i','--network','container:'+container,'-e','PASSWD',
                  'mini-nas-storage:integration','smbclient','//127.0.0.1/Team','-U','editor','-p','445','-m','SMB3']
@@ -125,8 +154,33 @@ for _ in range(40):
 """)
             assert proof=='OPEN',proof
             signal(True)
+            if driver=='tierfs':
+                run('docker','run','--rm','--network','none','-v',accounts+':/fixture/samba:ro',
+                    '-v',str(root/'scripts/vault.mjs')+':/vault.mjs:ro',runtime,'node','--input-type=module','-e','''
+import {collect,seal,decode,unpack} from '/vault.mjs';
+import crypto from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
+for(const d of ['local','secrets','data'])fs.mkdirSync('/fixture/'+d);
+for(const f of ['.env','data/root.json','local/console.json'])fs.writeFileSync('/fixture/'+f,'{}');
+const a=collect('/fixture'),b=collect('/fixture');
+if(!a['samba/private/passdb.tdb']||JSON.stringify(a)!==JSON.stringify(b))throw Error('unstable TDB');
+if(Object.keys(a).some(k=>k.includes('msg.sock/')||k.includes('msg.lock/')))throw Error('unexpected IPC');
+const key=crypto.randomBytes(32);
+unpack(decode(seal(a,key),key),'/tmp/restored');
+fs.appendFileSync('/etc/passwd','editor:!:20000:100::/nonexistent:/sbin/nologin\\n');
+const db='/tmp/restored/samba';
+const users=execFileSync('pdbedit',['--option=private dir='+db+'/private',
+  '--option=state directory='+db,'-L'],{encoding:'utf8'});
+if(!users.includes('editor:20000:'))throw Error('restored account missing');
+console.log('PASS vault, encrypted restore and pdbedit during live disposable SMB session');
+''')
+            smb('put /etc/hosts recent')
+            python("import os;os.utime('/volumes/cache/Team/recent',(1000,1000))")
             result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
             print('Online move with real SMB handle:',result,flush=True)
+            if driver=='tierfs':
+                assert result['unsafe']==1 and (src.parent/'partial').exists(),result
             assert result['busy']==1 and result['recent']==1 and result['moved']==1,result
             assert (src.parent/'held').read_bytes() and dst.read_bytes()==data and not src.exists()
             assert cid()==container and client.poll() is None
@@ -134,13 +188,16 @@ for _ in range(40):
         finally:
             text=client.communicate(b'quit\n',timeout=10)[0]
             print('Handle closed',text[-200:])
+        smb('del recent')
         time.sleep(.25)
         result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
         assert result['moved']==1,result
         assert not (tmp/'disk2/MiniNAS/.versions').exists()
         assert (tmp/'disk2/MiniNAS/Daily/normal').is_file()
-        smb('mkdir Album;put /etc/hosts Album/a.jpg;put /etc/hosts Album/b.jpg')
+        smb('mkdir Album;put /etc/hosts Album/a.jpg')
         python("import os;os.utime('/volumes/cache/Team/Album/a.jpg',(1000,1000))")
+        wait_idle('Album/a.jpg')
+        smb('put /etc/hosts Album/b.jpg')
         result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
         assert result['moved']==1,result
         assert (src.parent/'Album/b.jpg').exists() and (dst.parent/'Album/a.jpg').exists()
@@ -168,6 +225,7 @@ for _ in range(40):
             run('docker','exec','-d','-w','/storage',container,'python3','-B','-c',"""
 import os,time,online
 os.utime('/volumes/cache/Team/interrupted',(1000,1000))
+time.sleep(2.2)
 link=os.link
 def pause(*args,**kwargs):
     link(*args,**kwargs)
@@ -195,6 +253,13 @@ online.run(True)
         signal(True)
         worker('backup','Team')
         assert (tmp/'disk2/MiniNAS/.versions/config').is_file()
+        if driver=='tierfs':
+            worker('reconcile')
+            try:worker('verify-write','Team','cache','partial','0'*64)
+            except sp.CalledProcessError:pass
+            else:raise AssertionError('accepted mismatched checksum')
+            worker('verify-write','Team','cache','partial',checksum)
+            print('PASS offline marker handling, independent checksum required',flush=True)
         start()
         smb('get test /tmp/read')
         smb('get normal /tmp/normal','Daily')

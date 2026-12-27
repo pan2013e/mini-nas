@@ -83,11 +83,19 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       else env.TIER_SINGLE = "1";
       const key = createHash("sha256").update(JSON.stringify([name,hot,cold,volumeKeys])).digest("hex");
       const args = [hot,second,state,path,key,String(minBytes/1048576),
-        "600","0",String(bindings.moveMiB ?? 64),"100"];
+        String(bindings.settleSeconds ?? 600),"0",String(bindings.moveMiB ?? 64),"100"];
+      const idle=bindings.settleSeconds ?? 600;
+      if (!Number.isInteger(idle) || idle<1 || idle>86400) throw Error("invalid idle time");
       if (create !== "mount") {
         if (["rename","publish"].some(f => fs.existsSync(state+"/"+f)))
           execFileSync("/usr/bin/tierfs", args, {env:{...env,TIER_RECOVER_ONLY:"1"},timeout:120000});
-        execFileSync("python3", ["-B","/storage/tiercheck.py",hot,second], {timeout:120000});
+        try {
+          execFileSync("python3", ["-B","/storage/tiercheck.py",hot,second], {timeout:120000});
+        } catch (e) {
+          // Only a recognized namespace conflict can be scoped to one share.
+          if (e.status === 42 && create === "preflight") return null;
+          throw e;
+        }
         if (create === "preflight") return hot;
       }
       if (process.env.STORAGE_PROFILE === "approved") {

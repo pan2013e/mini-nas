@@ -97,7 +97,7 @@ for share in ['Daily','Team']:
 assert digest(hot/'block')==expected
 def age(p):os.utime(p,(1000,1000))
 def move(**kwargs):
-    result=transfer(row,cfg,**kwargs)
+    result=transfer(row,cfg,settle=0,**kwargs)
     print('MOVE',result)
     return result
 age(hot/'block')

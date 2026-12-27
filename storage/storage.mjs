@@ -92,6 +92,7 @@ export function compile(
     seen = new Set(),
     fingerprints = new Map();
   for (const row of rows.filter((r) => r.exportSMB)) {
+    if (options.excluded?.has(row.name)) continue;
     const filter = (value) =>
       value
         .split(", ")
@@ -133,6 +134,11 @@ export function compile(
       fingerprints.set("direct:" + row.name, fs.statSync(path).ino);
       path = view(row.name, path, null, options.create, 0, [id], bindings);
     }
+    if (path === null && options.create === "preflight") {
+      options.excluded.add(row.name);
+      console.error("SMB namespace quarantined", JSON.stringify(row.name));
+      continue;
+    }
     const inode = fs.statSync(path);
     const key = inode.dev + ":" + inode.ino;
     check(
@@ -171,6 +177,7 @@ export function compile(
 }
 
 const live = process.env.STORAGE_PROFILE === "approved";
+const excluded = new Set();
 function load(create = false) {
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
   const b = read("/policy/bindings.json");
@@ -209,10 +216,12 @@ function load(create = false) {
     }
   }
   const plan = read("/policy/shares.json"), members = identities();
-  const options = {live, create, union: process.env.UNIFIED_VIEW === "1"};
+  const options = {live, create, excluded, union: process.env.UNIFIED_VIEW === "1"};
   if (create && b.stageDriver === "tierfs") {
     // Finish all slow tree scans before arming the first short daemon lease.
     compile(plan, b, members, "/volumes", {...options,create:"preflight"});
+    fs.writeFileSync("/run/samba/quarantine.json", JSON.stringify([...excluded]),
+      {mode:0o600,flag:"wx"});
     options.create = "mount";
   }
   return compile(plan, b, members, "/volumes", options);

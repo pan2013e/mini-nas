@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime
 import fcntl
 import hashlib
+from pathlib import Path
 import os
 import re
 import secrets
@@ -98,7 +99,7 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
     require(not original.st_mode & 0o7000, 'unsupported file mode')
     failed='/work/incomplete-'+str(original.st_ino)
     require(not os.path.lexists(failed), 'incomplete cache write')
-    if time.time() - original.st_mtime < settle:
+    if settle and time.time() - max(original.st_mtime,original.st_ctime) < settle:
         return 'recent'
     with opened(name, READ, src) as source:
         fcntl.flock(source, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -170,6 +171,7 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
     token = bindings['cache']
     target = bindings[row['target']]
     require(token != target, 'duplicate identity')
+    state = Path('/work')/('tierfs-'+hashlib.sha256(name.encode()).hexdigest())
     counts = dict(moved=0,recent=0)
     with opened(base) as root, opened('cache',DIRECTORY,root) as cache, opened(row['target'],DIRECTORY,root) as disk:
         def guard():
@@ -181,7 +183,7 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                 mounted(fd,key)
         guard()
         def walk(src, dst, depth):
-            require(depth < 64, 'depth limit')
+            require(depth <= 64, 'depth limit')
             require(os.fstat(src).st_dev==os.fstat(cache).st_dev and
                     os.fstat(dst).st_dev==os.fstat(disk).st_dev, 'nested mount')
             require(not os.path.samestat(os.fstat(src),os.fstat(dst)), 'same directory')
@@ -211,6 +213,12 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                                     (meta.st_uid,meta.st_gid,meta.st_mode),'directory permissions differ')
                             walk(child,dest,depth+1)
                 else:
+                    if any(os.path.lexists(p) for p in (
+                        state/('incomplete-0-'+str(info.st_ino)),
+                        state/('incomplete-'+str(info.st_ino)),
+                        state.parent/('incomplete-'+str(info.st_ino)))):
+                        counts['unsafe'] = counts.get('unsafe',0)+1
+                        continue
                     result = move_file(src,dst,item,guard,settle,reserve)
                     counts[result]+=1
         with opened(name,DIRECTORY,cache) as src, opened(name,DIRECTORY,disk) as dst:

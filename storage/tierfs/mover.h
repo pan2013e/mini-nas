@@ -119,13 +119,20 @@ static int recover_copy(void){
 static int ready_file(const char *p,struct stat *st){
     struct stat cur,other;
     if(!intact())return -ESTALE;
-    if(inspect(hot,p,&cur)||!unchanged(st,&cur))return -EAGAIN;
+    int status=inspect(hot,p,&cur);
+    if(status)return status==-ENOENT?-EAGAIN:status;
+    if(!unchanged(st,&cur))return -EAGAIN;
     if(busy(st))return -EBUSY;
     if(paired(hot,p)||paired(cold,p))return -EMLINK;
-    if(inspect(cold,p,&other)!=-ENOENT)return -EEXIST;
+    status=inspect(cold,p,&other);
+    if(status!=-ENOENT)return status?status:-EEXIST;
     char failed[80];
-    snprintf(failed,sizeof failed,"incomplete-%llu",(unsigned long long)st->st_ino);
-    if(!fstatat(statefd,failed,&other,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)return -EIO;
+    for(int legacy=0;legacy<=1;legacy++){
+        snprintf(failed,sizeof failed,legacy?"incomplete-%llu":"incomplete-0-%llu",
+                 (unsigned long long)st->st_ino);
+        if(!fstatat(statefd,failed,&other,AT_SYMLINK_NOFOLLOW))return -ENODATA;
+        if(errno!=ENOENT)return -EIO;
+    }
     return 0;
 }
 
@@ -137,7 +144,13 @@ static int transfer(const char *p){
     READ_LOCK();
     e=inspect(hot,p,&st);
     if(!e&&(!S_ISREG(st.st_mode)||st.st_mode&07000||st.st_nlink!=1))e=-EPERM;
-    if(!e&&time(NULL)-st.st_mtime<(time_t)settle)e=-EAGAIN;
+    if(!e&&settle){
+        struct timespec now;
+        if(clock_gettime(CLOCK_REALTIME,&now))e=-errno;
+        else if(now.tv_sec-st.st_mtime<(time_t)settle || now.tv_sec-st.st_ctime<(time_t)settle ||
+                (now.tv_sec-st.st_mtime==(time_t)settle&&now.tv_nsec<st.st_mtim.tv_nsec) ||
+                (now.tv_sec-st.st_ctime==(time_t)settle&&now.tv_nsec<st.st_ctim.tv_nsec))e=-EAGAIN;
+    }
     if(!e)e=ready_file(p,&st);
     if(!e){
         src=file_at(hot,p,O_RDONLY,0,0);
@@ -208,7 +221,7 @@ done:
         close(tmp);
     }
     if(!e){COUNT(t_moves,1);COUNT(t_move_bytes,st.st_size);}
-    else if(e==-EBUSY||e==-EAGAIN||e==-EMLINK)COUNT(t_skips,1);
+    else if(e==-EBUSY||e==-EAGAIN||e==-EMLINK||e==-ENODATA||e==-EOPNOTSUPP||e==-E2BIG||e==-ERANGE)COUNT(t_skips,1);
     else COUNT(t_errors,1);
     return e;
 }

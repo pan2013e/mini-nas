@@ -36,7 +36,9 @@ tiny=Path('/tmp/small')
 tiny.write_bytes(os.urandom(4096))
 smb('mkdir Album;put /tmp/small Album/a.jpg;put /tmp/small Album/b.jpg')
 os.utime(hot/'Album/a.jpg',(1000,1000))
-print('PARTIAL',transfer(row,cfg),flush=True)
+time.sleep(1.1)
+os.utime(hot/'Album/b.jpg',None)
+print('PARTIAL',transfer(row,cfg,settle=1),flush=True)
 print('SMB_VIEW',smb('ls Album/*; get Album/a.jpg /tmp/a; get Album/b.jpg /tmp/b'),flush=True)
 assert (cold/'Album/a.jpg').exists() and (hot/'Album/b.jpg').exists()
 assert not (hot/'Album/a.jpg').exists() and not (cold/'Album/b.jpg').exists()
@@ -95,7 +97,7 @@ for iteration in range(3):
         p=hot/f'move{iteration}-{j}'
         p.write_bytes(tiny.read_bytes())
         os.utime(p,(1000,1000))
-    result=bench('move-small',lambda:transfer(row,cfg),200,200*4096)
+    result=bench('move-small',lambda:transfer(row,cfg,settle=0),200,200*4096)
     assert result['moved']==200,result
     for j in range(200): assert checksum(cold/f'move{iteration}-{j}')==checksum(tiny)
 # Distinct payloads catch cross-client mix-ups and content substitution.

@@ -166,6 +166,9 @@ with (mount/'unfinished').open('xb',buffering=0) as f:
     assert (data/'bypassed').read_bytes()==b'new'
 (hot.parent/'full').unlink()
 assert move('unfinished').returncode!=0 and (hot/'unfinished').exists()
+marker=state/('incomplete-0-'+str((hot/'unfinished').stat().st_ino))
+assert marker.read_bytes()==b'/unfinished'
+assert marker.stat().st_mode&0o777==0o600
 assert not (data/'unfinished').exists()
 (mount/'limited').write_bytes(payload)
 with (data.parent/'quota').open('wb') as reserve:
@@ -177,4 +180,37 @@ assert move('limited').returncode==0 and (data/'limited').read_bytes()==payload
 stop(proc)
 print('NATIVE real ENOSPC, partial retained, bypass and target reserve PASS')
 
+proc=start()
+rewind=mount/'rewind'
+rewind.mkdir()
+(rewind/'one').touch()
+fd=os.open(rewind,os.O_RDONLY|os.O_DIRECTORY)
+assert os.listdir(fd)==['one']
+(rewind/'one').rename(rewind/'two')
+os.lseek(fd,0,os.SEEK_SET)
+assert os.listdir(fd)==['two']
+assert move('rewind/two').returncode==0
+os.lseek(fd,0,os.SEEK_SET)
+assert os.listdir(fd)==['two']
+os.close(fd)
+(rewind/'two').unlink()
+rewind.rmdir()
+deep=mount
+for i in range(64):
+    deep=deep/'a'
+    deep.mkdir()
+try:(deep/'refuse').mkdir()
+except OSError as e:assert e.errno==errno.ENAMETOOLONG,e
+else:raise AssertionError('created directory over depth limit')
+(mount/'wrap').mkdir()
+try:(mount/'a').rename(mount/'wrap/a')
+except OSError as e:assert e.errno==errno.ENAMETOOLONG,e
+else:raise AssertionError('over-depth rename')
+assert deep.is_dir()
+for i in range(64):
+    deep.rmdir()
+    deep=deep.parent
+(mount/'wrap').rmdir()
+stop(proc)
+print('NATIVE same-handle rewind, depth limit and nested rename PASS')
 exec(Path('/extra.py').read_text())

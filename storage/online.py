@@ -102,7 +102,9 @@ def tier_transfer(row, bindings, counts, settle):
     require(' '+mount+' fuse.tierfs ' in Path('/proc/mounts').read_text(), 'TierFS offline')
     endpoint = str(STATE / ('tierfs-' + key) / 'move.sock')
     skipped = {errno.EBUSY:'busy', errno.EAGAIN:'changed', errno.ENOENT:'changed',
-               errno.EEXIST:'conflict', errno.EMLINK:'unsafe', errno.EPERM:'unsafe'}
+               errno.EEXIST:'conflict', errno.EMLINK:'unsafe', errno.EPERM:'unsafe',
+               errno.ENODATA:'unsafe', errno.EOPNOTSUPP:'unsafe', errno.E2BIG:'unsafe',
+               errno.ERANGE:'unsafe', errno.EACCES:'unsafe'}
     last = time.monotonic()
 
     def walk(fd, prefix, depth):
@@ -135,7 +137,7 @@ def tier_transfer(row, bindings, counts, settle):
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or len(path) >= 4096:
                 counts['unsafe'] += 1
                 continue
-            if time.time() - info.st_mtime < settle:
+            if settle and time.time() - max(info.st_mtime,info.st_ctime) < settle:
                 counts['recent'] += 1
                 continue
             # Only the owning daemon can check handles and commit a move.
@@ -224,7 +226,7 @@ def transfer(row, bindings, *, settle=600, pace=None):
                                 walk(child,dest,parts+[item])
                     elif not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode & 0o7000:
                         counts['unsafe']+=1
-                    elif time.time()-info.st_mtime < settle:
+                    elif settle and time.time()-max(info.st_mtime,info.st_ctime) < settle:
                         counts['recent']+=1
                     else:
                         try:
@@ -267,14 +269,33 @@ def run(now=False):
     guard(config)
     pace=Pace(config.get('moveMiB',64))
     results={}
+    settle=config.get("settleSeconds",600)
+    require(type(settle) is int and 1<=settle<=86400,"invalid idle time")
+    quarantine=Path('/run/samba/quarantine.json')
+    excluded=set(json.loads(quarantine.read_text())) if quarantine.exists() else set()
     with (STATE/'online.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        local=datetime.now(ZoneInfo(config['timeZone']))
+        today=local.date().isoformat()
+        ledger=STATE/'online-day.json'
+        record=json.loads(ledger.read_text()) if ledger.exists() else {}
+        if record.get('day')!=today or record.get('plan')!=config['planHash']:
+            record=dict(day=today,plan=config['planHash'],completed=[])
         for row in plan['shares']:
             if row['mode']!='stage' or not row['exportSMB']:
                 continue
-            if not now and datetime.now(ZoneInfo(config['timeZone'])).hour != row['hour']:
+            if not now and (local.hour<row['hour'] or
+                (local.hour>row['hour'] and row['name'] in record['completed'])):
                 continue
-            results[row['name']]=transfer(row,config,pace=pace)
+            if row['name'] in excluded:
+                results[row['name']]=dict(unsafe=1,quarantined=True)
+                continue
+            results[row['name']]=transfer(row,config,settle=settle,pace=pace)
+            if not now and row['name'] not in record['completed']:
+                record['completed'].append(row['name'])
+                tmp=STATE/'online-day.tmp'
+                tmp.write_text(json.dumps(record))
+                os.replace(tmp,ledger)
     return results
 
 

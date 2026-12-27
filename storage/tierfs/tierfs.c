@@ -138,7 +138,7 @@ static int file_at(int root,const char *p,int flags,mode_t mode,int ensure){
 }
 
 // Per-open references survive rename, and are removed only on release.
-typedef struct handle {int fd,backing; dev_t dev; ino_t ino; struct handle *next;} Handle;
+typedef struct handle {int fd,backing,layer; dev_t dev; ino_t ino; struct handle *next;} Handle;
 static Handle *pins[257];
 static pthread_mutex_t pinlock=PTHREAD_MUTEX_INITIALIZER;
 #include "kernel-read.h"
@@ -150,13 +150,13 @@ static int busy(const struct stat *s){
     pthread_mutex_unlock(&pinlock);
     return result;
 }
-static int pin(int fd,struct fuse_file_info *fi){
+static int pin(int fd,struct fuse_file_info *fi,int layer){
     struct stat st;
     if(fstat(fd,&st)){int e=errno;close(fd);return -e;}
     if(!S_ISREG(st.st_mode)||st.st_nlink!=1){close(fd);return -EPERM;}
     Handle *h=calloc(1,sizeof *h);
     if(!h){close(fd);return -ENOMEM;}
-    h->fd=fd;h->ino=st.st_ino;h->dev=st.st_dev;
+    h->layer=layer;h->fd=fd;h->ino=st.st_ino;h->dev=st.st_dev;
     pthread_mutex_lock(&pinlock);
     Handle **head=&pins[h->ino%257];
     fi->direct_io=!pages;
@@ -198,10 +198,36 @@ static int statfs_cb(const char*p,struct statvfs*s){
 }
 
 #include "posix.h"
+static unsigned path_depth(const char *p){
+    unsigned n=0;
+    for(;*p;p++)if(*p=='/')n++;
+    return n;
+}
+// Only moves to a deeper parent need a subtree walk. Reject over-depth
+// directories before changing either branch of the namespace.
+static int depth_check(int parent,const char *name,unsigned depth){
+    if(depth>64)return -ENAMETOOLONG;
+    int fd=dirfd_at(parent,name);
+    if(fd<0)return -errno;
+    DIR *dir=fdopendir(fd);
+    if(!dir){int e=errno;close(fd);return -e;}
+    int rc=0;
+    for(;;){
+        errno=0;
+        struct dirent *e=readdir(dir);
+        if(!e){rc=-errno;break;}
+        if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+        struct stat st;
+        if(fstatat(fd,e->d_name,&st,AT_SYMLINK_NOFOLLOW)){rc=-errno;break;}
+        if(S_ISDIR(st.st_mode)&&(rc=depth_check(fd,e->d_name,depth+1)))break;
+    }
+    closedir(dir);return rc;
+}
 static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int create,int dir){
     struct stat s;
     int d=resolve(p,&s);
     int flags=fi?fi->flags:0;
+    if(dir&&path_depth(p)>64)return -ENAMETOOLONG;
     if(d>=0){
         if(create&&(dir||(flags&O_EXCL)))return -EEXIST;
         if(!S_ISREG(s.st_mode)||s.st_nlink!=1)return -EPERM;
@@ -227,7 +253,7 @@ static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int c
         flags|=O_CREAT|O_EXCL;
         if(multi){
             int f=create_as_caller(d,p,mode,flags,dir);
-            return (dir||f<0)?f:pin(f,fi);
+            return (dir||f<0)?f:pin(f,fi,d);
         }
     }
     if(dir){
@@ -238,14 +264,14 @@ static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int c
     }
     int fd=file_at(d,p,flags,mode&0777,create);
     if(fd<0)return fd;
-    return pin(fd,fi);
+    return pin(fd,fi,d);
 }
 static int open_known(const char*p,struct fuse_file_info *fi){
     // Kernel already looked up the path. Preserve validation before truncation.
     if(fi->flags&(O_TRUNC|O_CREAT|O_EXCL))return access_file(p,0,fi,0,0);
-    int fd=file_at(hot,p,fi->flags,0,0);
-    if(fd==-ENOENT)fd=file_at(cold,p,fi->flags,0,0);
-    return fd<0?fd:pin(fd,fi);
+    int layer=hot,fd=file_at(hot,p,fi->flags,0,0);
+    if(fd==-ENOENT){layer=cold;fd=file_at(cold,p,fi->flags,0,0);}
+    return fd<0?fd:pin(fd,fi,layer);
 }
 static int open_cb(const char*p,struct fuse_file_info *fi){RD(open_known(p,fi));}
 static int create_cb(const char*p,mode_t m,struct fuse_file_info *fi){WR(access_file(p,m,fi,1,0));}
@@ -261,9 +287,24 @@ static int checked(struct fuse_file_info *fi,ssize_t r,size_t n){
     COUNT(t_writes,1);if(r>0)COUNT(t_write_bytes,r);
     if(r<0||(size_t)r<n){
         COUNT(t_errors,1);
-        char item[80];snprintf(item,sizeof item,"incomplete-%llu",(unsigned long long)h->ino);
+        // The name is the durable blocking key. The relative path is a
+        // private diagnostic hint only. Never use it to clear a record.
+        int layer=h->layer==hot?0:1;
+        char item[80],proc[64],path[PATH_MAX];
+        snprintf(item,sizeof item,"incomplete-%d-%llu",layer,(unsigned long long)h->ino);
         int f=openat(statefd,item,O_WRONLY|O_NOFOLLOW|O_CREAT|O_EXCL,0600);
-        if(f>=0){if(fsync(f)||fsync(statefd))SEAL();close(f);}else if(errno!=EEXIST)SEAL();
+        if(f>=0){
+            snprintf(proc,sizeof proc,"/proc/self/fd/%d",h->fd);
+            ssize_t len=readlink(proc,path,sizeof path);
+            size_t prefix=strlen(base[layer]);
+            if(len>(ssize_t)prefix && len<(ssize_t)sizeof path &&
+               !memcmp(path,base[layer],prefix) && path[prefix]=='/'){
+                ssize_t n=len-(ssize_t)prefix;
+                if(write(f,path+prefix,n)!=n)SEAL();
+            }
+            if(fsync(f)||fsync(statefd))SEAL();
+            close(f);
+        }else if(errno!=EEXIST)SEAL();
     }
     return (int)r;
 }
@@ -280,7 +321,7 @@ static int flush_cb(const char*p,struct fuse_file_info*fi){
 static int fsync_cb(const char*p,int data,struct fuse_file_info*fi){
     (void)p;LIVE();return (data?fdatasync(raw(fi)):fsync(raw(fi)))?-errno:0;
 }
-// One immutable snapshot per directory handle. Stable offsets work across
+// One immutable snapshot per enumeration. Stable offsets work across
 // repeated short readdir calls and concurrent creates or deletes.
 typedef struct arena {struct arena *next;size_t used;char text[4080];} Arena;
 typedef struct {char *name;unsigned char type,priority;} Entry;
@@ -329,7 +370,7 @@ static int read_names(int source,unsigned int layer,Listing*l){
     return rc;
 }
 // Opening a directory pins its identities, never reads its children.
-// The first actual readdir freezes a sorted snapshot for the handle.
+// Only offset zero can start a fresh enumeration on the same handle.
 typedef struct {
     int fd; // first field also supports FD-based getattr
     int branch[2];
@@ -413,10 +454,27 @@ static int readdir_cb(const char*p,void*b,fuse_fill_dir_t fill,off_t o,struct fu
     Dir *d=(Dir*)(uintptr_t)fi->fh;
     pthread_mutex_lock(&d->lock);
     READ_LOCK();
-    int rc=atomic_load(&blocked)?-EIO:snapshot(d,d->name);
+    // Rewinding starts a new enumeration. Keep the old snapshot for
+    // nonzero cookies, and serialize replacement with concurrent fillers.
+    int rc=atomic_load(&blocked)?-EIO:0;
+    if(!rc&&!o&&d->rev!=atomic_load(&epoch)){
+        drop_list(d->view);d->view=NULL;d->reused=0;
+        // An initially single-layer directory may now span both branches.
+        // Do not follow a replacement under a reused name after rename.
+        if(d->branch[0]<0||d->branch[1]<0){
+            int missing=d->branch[0]<0?0:1;
+            struct stat old,current;
+            if(!fstat(d->fd,&old)&&!inspect(missing?hot:cold,d->name,&current)&&
+               current.st_dev==old.st_dev&&current.st_ino==old.st_ino){
+                int extra=file_at(missing?cold:hot,d->name,O_DIRECTORY|O_RDONLY,0,0);
+                if(extra>=0)d->branch[missing]=extra;
+                else if(extra!=-ENOENT)rc=extra;
+            }
+        }
+    }
+    if(!rc)rc=snapshot(d,d->name);
     UNLOCK();
-    pthread_mutex_unlock(&d->lock);
-    if(rc)return rc;
+    if(rc){pthread_mutex_unlock(&d->lock);return rc;}
     COUNT(lists,1);
     Listing *l=d->view;
     for(size_t j=(size_t)o;j<l->count;j++){
@@ -436,6 +494,7 @@ static int readdir_cb(const char*p,void*b,fuse_fill_dir_t fill,off_t o,struct fu
         }
         if(fill(b,e->name,(extra||e->type)?&st:NULL,(off_t)j+1,extra))break;
     }
+    pthread_mutex_unlock(&d->lock);
     return 0;
 }
 static int releasedir_cb(const char*p,struct fuse_file_info*fi){
@@ -447,7 +506,10 @@ static int releasedir_cb(const char*p,struct fuse_file_info*fi){
 static int fsyncdir_cb(const char*p,int data,struct fuse_file_info*fi){
     (void)p;(void)data;LIVE();
     Dir *d=(Dir*)(uintptr_t)fi->fh;
-    for(int i=0;i<2;i++)if(d->branch[i]>=0&&fsync(d->branch[i]))return -errno;
+    pthread_mutex_lock(&d->lock);
+    int branches[2]={d->branch[0],d->branch[1]};
+    pthread_mutex_unlock(&d->lock);
+    for(int i=0;i<2;i++)if(branches[i]>=0&&fsync(branches[i]))return -errno;
     return 0;
 }
 
@@ -457,6 +519,11 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     if(!intact())return -ESTALE;
     struct stat s,t;
     int ha=inspect(hot,a,&s),ca=inspect(cold,a,&t);
+    if(path_depth(b)>path_depth(a)){
+        int rc;
+        if(!ha&&S_ISDIR(s.st_mode)&&(rc=depth_check(hot,a+1,path_depth(b))))return rc;
+        if(!ca&&S_ISDIR(t.st_mode)&&(rc=depth_check(cold,a+1,path_depth(b))))return rc;
+    }
     if(!ha&&!ca){
         if(!S_ISDIR(s.st_mode)||!S_ISDIR(t.st_mode))return -EEXIST;
         return split_rename(a,b,flags);

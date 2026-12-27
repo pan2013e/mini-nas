@@ -114,7 +114,8 @@ class Checks(unittest.TestCase):
         os.utime(file,(100,100))
         self.assertFalse(tick(17))
         self.assertTrue(file.exists())
-        self.assertEqual(tick(18)['照片']['moved'],1)
+        with patch('mover.time.time',return_value=file.stat().st_ctime+601):
+            self.assertEqual(tick(18)['照片']['moved'],1)
         self.assertEqual((self.b/'pending').read_text(),'ready')
         self.assertFalse(tick(19))
         row['exportSMB']=True
@@ -137,6 +138,8 @@ class Checks(unittest.TestCase):
         src.write_bytes(payload)
         os.utime(src,(100,100))
         result=mover.move_offline(base,self.row,self.tokens,quiesced=True,reserve=1024)
+        self.assertEqual(result['recent'],1)
+        result=mover.move_offline(base,self.row,self.tokens,quiesced=True,reserve=1024,settle=0)
         self.assertEqual(result['moved'],1)
         self.assertEqual(dst.read_bytes(),payload)
         self.assertFalse(src.exists())
