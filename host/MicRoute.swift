@@ -38,11 +38,9 @@ enum MicHardware {
     var a = LocalAudio.address(
       kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal)
     guard AudioObjectSetPropertyData(system, &a, 0, nil, 4, &id) == noErr else { return false }
-    for _ in 0..<20 {
-      if current == device { return true }
-      Thread.sleep(forTimeInterval: 0.01)
-    }
-    return current == device
+    // The hardware changes asynchronously. audioAlive reports actual selection.
+    // Never block the main run loop polling for the property notification.
+    return true
   }
 }
 
@@ -92,14 +90,22 @@ final class MicRoute {
   private var feed: AudioDeviceID = 0
   private(set) var input: AudioDeviceID = 0
   private var previous: String?
+  private static var recovery:URL { base.appendingPathComponent("bin/mic-restore") }
+  static func recover(){
+    guard let prior=try? String(contentsOf:recovery,encoding:.utf8),
+      let active=MicHardware.current,active != 0 else{return}
+    if active==MicHardware.lookup(MicHardware.micUID) {
+      guard let old=MicHardware.lookup(prior), MicHardware.choose(old) else{return}
+    }
+    try? FileManager.default.removeItem(at:recovery)
+  }
   var selected: Bool { input != 0 && MicHardware.current == input }
   func start() throws {
     guard let incoming = MicHardware.lookup(MicHardware.micUID),
       let outgoing = MicHardware.lookup(MicHardware.feedUID),
       MicHardware.uid(incoming) == MicHardware.micUID,
       MicHardware.uid(outgoing) == MicHardware.feedUID,
-      LocalAudio.number(outgoing, kAudioDevicePropertyIsHidden) == 1,
-      let old = MicHardware.current, let uid = MicHardware.uid(old)
+      LocalAudio.number(outgoing, kAudioDevicePropertyIsHidden) == 1
     else { throw MediaError.failed }
     input = incoming
     feed = outgoing
@@ -111,7 +117,10 @@ final class MicRoute {
       stop()
       throw MediaError.failed
     }
-    if old != incoming {
+    if let old=MicHardware.current, old != 0, old != incoming {
+      guard let uid=MicHardware.uid(old) else{stop();throw MediaError.failed}
+      do {try Data(uid.utf8).write(to:Self.recovery,options:.atomic)}
+      catch {stop();throw MediaError.failed}
       previous = uid
       guard MicHardware.choose(incoming) else {
         stop()
@@ -129,7 +138,7 @@ final class MicRoute {
     if selected, let previous = previous, let restore = MicHardware.lookup(previous),
       MicHardware.uid(restore) == previous
     {
-      _ = MicHardware.choose(restore)
+      if MicHardware.choose(restore){try? FileManager.default.removeItem(at:Self.recovery)}
     }
     previous = nil
     input = 0

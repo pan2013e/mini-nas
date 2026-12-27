@@ -34,18 +34,23 @@ const userFile = "/data/root.json",
   settingsFile = "/data/settings.json";
 const readJson = (f) => JSON.parse(fs.readFileSync(f, "utf8"));
 let root = readJson(userFile);
-let ui = fs.existsSync(settingsFile)
-  ? options(settings, {
-      ...readJson(settingsFile),
-      desktop: settings.desktop && readJson(settingsFile).desktop,
-    })
-  : defaults(settings);
+const configured = fs.existsSync(settingsFile) ? readJson(settingsFile) : null;
+const approvedProbe = x => settings.shortcuts.some(s => x.port===s.port &&
+  (x.healthPath||"")===(s.healthPath||""));
+let ui = configured ? options(settings,{
+  ...configured,
+  desktop:settings.desktop && configured.desktop,
+  cacheGiB:Math.min(settings.cacheGiB,configured.cacheGiB),
+  shortcuts:configured.shortcuts.filter(approvedProbe),
+}) : defaults(settings);
 const monitorFile = "/settings/monitoring.json";
-const monitorBase = fs.existsSync(monitorFile) ? readJson(monitorFile) : {};
-ui.monitoring = rules(
-  (fs.existsSync(settingsFile) && readJson(settingsFile).monitoring) ||
-    monitorBase,
-);
+try {
+  ui.monitoring=rules(configured?.monitoring ??
+    (fs.existsSync(monitorFile) ? readJson(monitorFile) : {}));
+} catch {
+  console.error("Monitoring settings invalid. Using defaults.");
+  ui.monitoring=rules({});
+}
 const ops = new Operations("/data", ui.monitoring);
 const publicSettings = () => ({
   ...ui,
@@ -183,7 +188,7 @@ function active(id, req) {
   return (
     s &&
     s.user === "root" &&
-    s.host === req.headers.host &&
+    s.host === req.headers.host?.toLowerCase() &&
     s.until > Date.now()
   );
 }
@@ -199,24 +204,16 @@ const samples = [];
 let cpu = null,
   last = [],
   sampler;
-// Preserve a live two-minute chart only while dashboards are being viewed.
-let lastViewer = 0;
+// Sixty pairs only. A fresh browser can see the preceding two minutes.
 function watch() {
-  lastViewer = Date.now();
   if (!sampler) {
     last = os.cpus();
     sampler = setInterval(sample, 2000);
+    sampler.unref();
   }
 }
+watch();
 function sample() {
-  if (Date.now() - lastViewer > Math.max(ui.refreshSeconds * 1500, 12000)) {
-    clearInterval(sampler);
-    sampler = null;
-    samples.length = 0;
-    last = [];
-    cpu = null;
-    return;
-  }
   const cpus = os.cpus();
   if (!last.length) {
     last = cpus;
@@ -268,7 +265,7 @@ function broker(path, body = undefined, vault = false) {
     path.startsWith("/inspect/") ||
     (path === "/apps" && ["inventory", "preview"].includes(body?.op));
   const deadline =
-    path === "/list" ? 2400 : query ? 6500 : path === "/apps" ? 57000 : 36000;
+    path === "/list" ? (body || vault ? 9500 : 2400) : vault ? 36000 : query ? 6500 : path === "/apps" ? 57000 : 36000;
   return ipc(socket, path, body, deadline);
 }
 let checkUntil = 0,
@@ -359,6 +356,7 @@ function preferences() {
     cachePath: process.env.CACHE_STATS_ENABLED,
     health: health(),
     ui: publicSettings(),
+    approvedProbes:settings.shortcuts,
     cap: settings.cacheGiB,
     desktopAllowed: settings.desktop,
     network,
@@ -418,7 +416,8 @@ async function snapshotJob(action) {
   if (!vaultEnabled) throw Error("未启用备份组件。");
   if (action === "daily" && ui.autoConsoleBackup !== true)
     return { skipped: true };
-  if (editing || busy || checking) throw Error("配置正在更新，请稍后重试。");
+  if(action==="list"||action.startsWith("verify/")) return broker("/"+action,undefined,true);
+  if (editing) throw Error("配置正在更新，请稍后重试。");
   if (action === "create" && Date.now() - lastSnapshot < 60000)
     throw Error("上次备份不足一分钟。");
   editing = true;
@@ -460,10 +459,11 @@ setInterval(sampleOps, 60000).unref();
 let editing = false;
 let recheck = { attempts: 0, until: 0 };
 async function verifyRoot(req, id, password) {
-  if (checking || editing || busy || typeof password !== "string") return false;
+  if (checking) throw Object.assign(Error("正在验证管理员身份，请稍后重试。"),{status:409});
+  if(typeof password!=="string")return false;
   if (Date.now() >= recheck.until)
     recheck = { attempts: 0, until: Date.now() + 60000 };
-  if (recheck.attempts >= 5) return false;
+  if (recheck.attempts >= 5) throw Object.assign(Error("验证次数过多，请稍后重试。"),{status:429});
   recheck.attempts++;
   checking = true;
   try {
@@ -495,10 +495,13 @@ function serveDownload(req, res, id, name, send) {
         "Content-Disposition": 'attachment; filename="' + name + '"',
         "X-Content-Type-Options": "nosniff",
       });
+      source.on("aborted",()=>res.destroy());
       source.on("error", () => res.destroy());
+      res.once("close",()=>source.destroy());
       source.pipe(res);
     },
   );
+  res.once("close",()=>task.destroy());
   task.on("timeout", () => task.destroy());
   task.on("error", () => {
     if (!res.headersSent) send(502, { error: "备份组件未响应。" });
@@ -507,6 +510,7 @@ function serveDownload(req, res, id, name, send) {
 }
 async function handle(req, res) {
   const send = (code, data) => {
+    if(res.destroyed||res.writableEnded)return;
     res.writeHead(code, { "Content-Type": "application/json" });
     res.end(JSON.stringify(data));
   };
@@ -612,10 +616,12 @@ async function handle(req, res) {
     if (valid === null) return send(429, {});
     if (!valid || verified !== root) return send(401, {});
     const id = token();
+    expire();
+    if(sessions.size>=128)return send(429,{});
     sessions.set(id, {
       user: "root",
       until: Date.now() + ui.sessionHours * 3600000,
-      host: req.headers.host,
+      host: req.headers.host.toLowerCase(),
     });
     if (data.browser === true) {
       const old = cookieSession(req);
@@ -630,6 +636,18 @@ async function handle(req, res) {
   }
   const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
+  const elevated = url==="/manage" || url==="/users/save" ||
+    (url==="/save" && (data.exportSMB || data.remove || load().shares[data.index]?.exportSMB)) ||
+    (url==="/settings/save" && ((!ui.desktop && data.desktop) ||
+      (ui.autoConsoleBackup && !data.autoConsoleBackup) ||
+      ui.locked.some(n=>!data.locked?.includes(n)) ||
+      JSON.stringify(ui.shortcuts.map(s=>[s.port,s.healthPath||""]))!==JSON.stringify(data.shortcuts?.map?.(s=>[s.port,s.healthPath||""]))));
+  if(elevated){
+    if(root.initial)return send(403,{error:"请先修改初始管理密码。"});
+    if(!data.confirmation)return send(428,{error:"请再次确认此管理操作。"});
+    if(!(await verifyRoot(req,id,data.confirmation)))return send(403,{error:"管理员密码不正确或会话已失效。"});
+    delete data.confirmation;
+  }
   if (url === "/docker/apps") {
     const { current, ...payload } = data;
     const mutate = !["inventory", "preview"].includes(data.op);
@@ -733,11 +751,15 @@ async function handle(req, res) {
     return send(200, {});
   }
   if (url === "/password") {
-    if (checking || editing || busy) return send(429, {});
+    if (checking || editing) return send(409,{error:"配置更新中，请稍后重试。"});
+    if (!(await verifyRoot(req,id,data.current))) {
+      ops.record("login",false);
+      return send(400, { error: "当前密码不正确或尝试过于频繁。" });
+    }
+    if(checking||editing)return send(409,{error:"配置更新中，请稍后重试。"});
     checking = true;
+    editing = true;
     try {
-      if (!(await match(data.current, root)))
-        return send(400, { error: "当前密码不正确。" });
       if (data.password === data.current)
         return send(400, { error: "请使用不同的新密码。" });
       passwordCheck(data.password);
@@ -755,6 +777,7 @@ async function handle(req, res) {
       return send(400, { error: e.message });
     } finally {
       checking = false;
+      editing = false;
     }
   }
   if (url === "/backup/download" && vaultEnabled) {
@@ -819,10 +842,13 @@ async function handle(req, res) {
       if (login.once)
         for (const k of Object.keys(login.once))
           if (login.once[k] === key) delete login.once[k];
+    for(const [token,t] of tickets)if(t.browser===key)tickets.delete(token);
     for (const ws of viewers())
       if (ws.browser === key) {
         ws.revoked = true;
         ws.close(4003, "revoked");
+        ws.cleanup?.();
+        setTimeout(()=>ws.terminate(),150).unref();
       }
     return send(200, { browsers: trust.view(browserKey(req)) });
   }
@@ -908,8 +934,10 @@ async function handle(req, res) {
         return send(403, {
           error: "root 仅用于管理中心，不允许作为 SMB 账号。",
         });
-      if (url === "/users/save")
-        return send(200, await broker("/change", data));
+      if (url === "/users/save"){
+        const result=await broker("/change",data);
+        return active(id,req)?send(200,result):send(401,{});
+      }
       if (url === "/preview")
         return send(
           200,
@@ -945,7 +973,7 @@ async function handle(req, res) {
   }
   if (url === "/status") {
     watch();
-    if (!pending || lastViewer >= snapshotUntil) {
+    if (!pending || Date.now() >= snapshotUntil) {
       snapshotUntil = Infinity;
       const request = status().finally(() => {
         if (pending === request) snapshotUntil = Date.now() + 1500;
@@ -1102,13 +1130,16 @@ async function handle(req, res) {
           : null;
       const prior = trust.allowed(key, "screen", login);
       const result = await media({ op, session, sdp, prior, height, fps });
-      if (mediaViewer(id, req, session) !== viewer) return send(403, {});
+      if (mediaViewer(id, req, session) !== viewer || (op==="start" && !viewer.video)) {
+        if(op==="start") media({op:"stop",session}).catch(()=>{});
+        return send(403,{});
+      }
       if (result.error) viewer.video = false;
       if (op === "start" && viewer.video)
         trust.grant(key, "screen", login, result, req, epoch);
       return send(result.error ? 400 : 200, result);
     } catch (e) {
-      if (op === "start") viewer.video = false;
+      if (op === "start") {viewer.video=false;media({op:"stop",session}).catch(()=>{});}
       return send(400, { error: e.message });
     }
   }
@@ -1137,6 +1168,8 @@ async function handle(req, res) {
     const t = token();
     const mediaID = media ? token() : null;
     const browser = media ? browserKey(req, res) : null;
+    expire();
+    if(tickets.size>=128)return send(429,{});
     tickets.set(t, {
       mediaID,
       browser,
@@ -1215,9 +1248,12 @@ function protectSpeaker(ws, req) {
 }
 function attach(s) {
   s.on("request", (req, res) =>
-    handle(req, res).catch(() => {
-      res.writeHead(500);
-      res.end();
+    handle(req, res).catch(e => {
+      if (res.destroyed||res.writableEnded)return;
+      if (res.headersSent) return res.destroy();
+      const known=e.status===429||e.status===409;
+      res.writeHead(known?e.status:500,{"Content-Type":"application/json"});
+      res.end(JSON.stringify({error:known?e.message:"服务未完成请求，请刷新状态。"}));
     }),
   );
   s.on("upgrade", (req, socket, head) => {
@@ -1249,7 +1285,11 @@ function attach(s) {
         else ws.ping();
       }, 10000);
       ws.once("close", () => clearInterval(heartbeat));
-      ws.once("close", () => {
+      let cleaned=false;
+      ws.cleanup = () => {
+        if(cleaned)return;
+        cleaned=true;
+        rfb.destroy();
         if (ws.fit)
           media({ op: "displayRestore", session: ws.mediaID }).catch(() => {});
         for (const channel of ws.voices)
@@ -1258,7 +1298,8 @@ function attach(s) {
           );
         if (ws.video && media)
           media({ op: "stop", session: ws.mediaID }).catch(() => {});
-      });
+      };
+      ws.once("close",ws.cleanup);
       const rfb = net.connect(5900, "host.docker.internal"),
         pipe = createWebSocketStream(ws, {
           readableObjectMode: true,
@@ -1278,6 +1319,7 @@ function attach(s) {
       const output = new Writable({
         highWaterMark: 128 * 1024,
         write(chunk, enc, done) {
+          if(ws.revoked || !ui.desktop || !active(ws.session,req))return done(Error("expired"));
           const loggedIn = ws.desktopLogin.authenticated;
           ws.desktopLogin.server(chunk);
           if (!loggedIn && ws.desktopLogin.authenticated) ops.record("mac");

@@ -53,6 +53,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var synthetic=false
     var count:Int64=0
     var size=(0,0)
+    private let writer=NSLock()
     var line=Data()
     var answer:((String?) -> Void)?
     var onFailure:(()->Void)?
@@ -140,6 +141,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         var n=UInt32(data.count).bigEndian
         var block=Data(bytes:&n,count:4)
         block.append(data)
+        writer.lock();defer{writer.unlock()}
         try input.fileHandleForWriting.write(contentsOf:block)
     }
     private func fit(_ width:Int,_ height:Int,limit:Int)->(Int,Int){
@@ -203,7 +205,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
           kVTCompressionPropertyKey_MaxKeyFrameInterval:fps*4,
           kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration:4.0]
         guard VTSessionSetProperties(vt,propertyDictionary:properties as CFDictionary)==noErr,
-            VTCompressionSessionPrepareToEncodeFrames(vt)==noErr else{throw MediaError.failed}
+            VTCompressionSessionPrepareToEncodeFrames(vt)==noErr else{VTCompressionSessionInvalidate(vt);throw MediaError.failed}
         if let old=encoder{
             VTCompressionSessionCompleteFrames(old,untilPresentationTimeStamp:.invalid)
             VTCompressionSessionInvalidate(old)
@@ -400,7 +402,7 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
             let ms=Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000
             let packet=(status==noErr ? sample.flatMap(self.framedAnnexB):nil)
             if let packet=packet {
-                do{try self.input.fileHandleForWriting.write(contentsOf:packet)}
+                do{self.writer.lock();defer{self.writer.unlock()};try self.input.fileHandleForWriting.write(contentsOf:packet)}
                 catch{DispatchQueue.main.async{self.onFailure?()}}
             }
             self.queue.async {
@@ -463,6 +465,10 @@ final class Encoder: NSObject, SCStreamOutput, SCStreamDelegate {
         if let stream=stream {stream.stopCapture(completionHandler:nil)}
         queue.async { [self] in
             active=false
+            writer.lock()
+            try? input.fileHandleForWriting.close()
+            writer.unlock()
+            try? output.fileHandleForReading.close()
             if let vt=encoder {VTCompressionSessionInvalidate(vt);encoder=nil}
             lastFrame=nil;pool=nil
             if let transfer=transfer {VTPixelTransferSessionInvalidate(transfer);self.transfer=nil}

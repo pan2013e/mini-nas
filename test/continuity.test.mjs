@@ -72,7 +72,10 @@ test("Recovery rejects tampering, wrong keys, unsafe paths and overwrites", (t) 
     mkdirSync(join(root,"samba/private",sub));
     writeFileSync(join(root,"samba/private",sub,"123"),"transient");
   }
+  for(const key of ["clip.key","replica.key","access.txt","cloudflare","lan.crt"])
+    writeFileSync(join(root,"secrets",key),"fixture");
   const files = collect(root);
+  assert.deepEqual(Object.keys(files).filter(k=>k.startsWith("secrets/")),["secrets/lan.crt"]);
   assert.ok(!Object.keys(files).some(k => k.includes("/msg.")));
   assert.ok(files["samba/private/passdb.tdb"]);
   assert.ok(!("data/trusted-browsers.json" in files));

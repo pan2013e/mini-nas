@@ -31,7 +31,7 @@ export class History {
   constructor(dir) {
     this.db = new DatabaseSync(join(dir, "metrics.sqlite"));
     this.db.exec(
-      "PRAGMA busy_timeout=2500; CREATE TABLE IF NOT EXISTS stats(step INTEGER NOT NULL, bucket INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(step,bucket)) WITHOUT ROWID",
+      "PRAGMA busy_timeout=200; CREATE TABLE IF NOT EXISTS stats(step INTEGER NOT NULL, bucket INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(step,bucket)) WITHOUT ROWID",
     );
     this.upsert = this.db.prepare("INSERT OR REPLACE INTO stats VALUES(?,?,?)");
     this.get = this.db.prepare(

@@ -41,8 +41,10 @@ def probe(config, cache):
     if cache.is_file() and 0 <= time.time()-cache.stat().st_mtime < 115:
         return json.loads(cache.read_text())
     cli = shutil.which("surge-cli") or "/Applications/Surge.app/Contents/Applications/surge-cli"
+    deadline=time.monotonic()+25
     def call(*args):
-        return subprocess.check_output([cli, *args], timeout=10, text=True, stderr=subprocess.DEVNULL)
+        if time.monotonic()>=deadline:raise TimeoutError()
+        return subprocess.check_output([cli, *args], timeout=max(.1,min(10,deadline-time.monotonic())), text=True, stderr=subprocess.DEVNULL)
     groups = json.loads(call("--raw","policy-group","list"))["groups"]
     nodes = leaves({g["name"]:g for g in groups})
     def verify(name):
@@ -55,6 +57,9 @@ def probe(config, cache):
     with ThreadPoolExecutor(4) as pool:
         result=summarize(dict(zip(nodes,pool.map(verify,nodes))),config["minimumFailures"],config["fraction"])
     temp = cache.with_suffix(".tmp")
-    temp.write_text(json.dumps(result))
-    os.replace(temp, cache)
+    try:
+        temp.write_text(json.dumps(result))
+        os.replace(temp, cache)
+    finally:
+        temp.unlink(missing_ok=True)
     return result

@@ -37,6 +37,7 @@ export function config(c) {
       ![item.name, item.service, item.project].every(safeName) ||
       typeof item.image !== "string" ||
       !item.image ||
+      (item.imageId!==undefined && !/^sha256:[0-9a-f]{64}$/.test(item.imageId)) ||
       item.image.includes("*")
     )
       throw Error(
@@ -74,6 +75,7 @@ export function canManage(c, container) {
     !project ||
     !service ||
     project === "mini-console" ||
+    project === process.env.CONSOLE_PROJECT ||
     c.protectedProjects.includes(project) ||
     labels["mini-nas.protected"] === "true"
   )
@@ -83,6 +85,6 @@ export function canManage(c, container) {
       r.name === name &&
       r.project === project &&
       r.service === service &&
-      r.image === container.Image,
+      r.image === container.Image && !!r.imageId && r.imageId === container.ImageID,
   );
 }

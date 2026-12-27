@@ -56,8 +56,16 @@ export function exchangeFiles(root = "/clip-ipc/files") {
       count = 0;
     for await (const entry of await opendir(incoming)) {
       if (++count > 1024) fail(409, "收件夹文件过多，请在 Mac 上整理。");
-      if (entry.isFile())
-        used += (await lstat(join(incoming, entry.name))).size;
+      if (!entry.isFile())continue;
+      const file=join(incoming,entry.name);
+      try {
+        const item=await lstat(file);
+        if(/^\.mini-part-[0-9a-f-]{36}$/.test(entry.name)&&item.isFile()&&item.nlink===1&&Date.now()-item.mtimeMs>86400000) {
+          await unlink(file);
+          continue;
+        }
+        used+=item.size;
+      }catch(e){if(e.code!=="ENOENT")throw e;}
     }
     if (used + size > quota || info.bavail * info.bsize < size + 1024 ** 3)
       fail(507, "收件夹限 2 GiB，请移走已接收的文件或释放空间。");
@@ -105,7 +113,7 @@ export function exchangeFiles(root = "/clip-ipc/files") {
     const f = await open(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
     try {
       const info = await f.stat();
-      if (!info.isFile() || info.nlink !== 1 || info.ino !== st.ino)
+      if (!info.isFile() || info.nlink !== 1 || info.dev !== st.dev || info.ino !== st.ino)
         fail(409, "文件已变化。");
       if (info.size > maxFile) fail(413, "单个文件不能超过 256 MiB。");
       check();

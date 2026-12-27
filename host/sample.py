@@ -52,7 +52,10 @@ def counters():
 def main():
     folder = ROOT / 'stats'
     folder.mkdir(mode=0o700, exist_ok=True)
-    info = sample()
+    try:
+        info=sample()
+    except Exception:
+        info=dict(at=int(time.time()),unavailable=True,chip="Mac",cores=0)
     info.update(counters())
     try:
         from storage_snapshot import snapshot
@@ -67,7 +70,10 @@ def main():
         info['native'] = None
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as tmp:
         json.dump(info, tmp, allow_nan=False)
-    os.replace(tmp.name, folder / 'host.json')
+    try:
+        os.replace(tmp.name, folder / 'host.json')
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

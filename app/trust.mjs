@@ -33,9 +33,17 @@ export function browserKey(req, res) {
 export class Trust {
   constructor(file = "/data/trusted-browsers.json") {
     this.file = file;
-    this.list = fs.existsSync(file)
-      ? JSON.parse(fs.readFileSync(file, "utf8"))
-      : [];
+    this.list=[];
+    if(fs.existsSync(file)){
+      try {
+        const rows=JSON.parse(fs.readFileSync(file,"utf8"));
+        if(!Array.isArray(rows)||!rows.every(r=>r?.until && typeof r.key==="string" && typeof r.id==="string"))throw Error();
+        this.list=rows;
+      } catch {
+        console.error("Browser trust store invalid. All grants disabled.");
+        fs.renameSync(file,file+".invalid-"+Date.now());
+      }
+    }
     this.epoch = 0;
   }
   valid(row, scope) {

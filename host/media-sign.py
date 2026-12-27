@@ -48,11 +48,13 @@ def sign(app):
     fingerprint=pin.read_text().strip()
     if not re.fullmatch(r'[A-F0-9]{40}',fingerprint):raise ValueError("Invalid certificate fingerprint")
     secure("unlock-keychain","-p",password.read_text(),chain)
-    for target in (app/"Contents/MacOS/rtc",app):
+    isInput=app.name=="Mini NAS Input.app"
+    ident="dev.local.mininas.input" if isInput else "dev.local.mininas.media"
+    for target in ((app,) if isInput else (app/"Contents/MacOS/rtc",app)):
         run("/usr/bin/codesign","--force","--sign",fingerprint,"--keychain",chain,
             "--timestamp=none",target,timeout=30)
     dr=sp.check_output(["codesign","-d","-r-",app],stderr=sp.STDOUT,text=True)
-    if fingerprint.lower() not in dr.lower() or 'identifier "dev.local.mininas.media"' not in dr:
+    if fingerprint.lower() not in dr.lower() or ('identifier "'+ident+'"') not in dr:
         raise RuntimeError("Unexpected code identity")
     run("codesign","--verify","--deep","--strict",app)
     print("Verified stable local identity")

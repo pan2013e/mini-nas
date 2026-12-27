@@ -17,6 +17,8 @@
 
 [代码审查指南](docs/review.md) 说明设计意图、权限边界和故障预期。[验证清单](docs/validation.md) 列出可在隔离环境中重现的检查。
 
+[管理端复核与升级](docs/console-review.md) 说明近期权限、助手和备份范围的变化。
+
 ## 配置化安装
 
 从 [站点模板](deploy/site.example.json) 开始，按 [复现指南](docs/reproduce.md#站点配置与验收) 构建。已有部署可以导出私有站点清单。运行 `./scripts/check-repro.sh` 用三个临时导出目录验证当前提交的配置生成、独立网络、监控、告警和恢复。不会覆盖当前安装。测试需要本机 Docker、Chrome 和文档列出的工具。
@@ -96,7 +98,8 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
       "name": "jobs-worker-1",
       "project": "jobs",
       "service": "worker",
-      "image": "example/worker:1.0"
+      "image": "example/worker:1.0",
+      "imageId": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
   "icons": { "jobs-worker-1": ["Worker", "cpu", "#3671ab"] },
@@ -112,6 +115,7 @@ broker 挂载 Docker socket，具有高权限。只读挂载本身无法限制 D
 
 ### 服务和主机
 
+- `allow[].imageId` 必须与 Docker 实际镜像 ID 一致。示例中的全零值仅作占位。可用 `docker inspect --type container --format "{{.Image}}" 容器名` 核对。未固定 ID 的传统白名单项仅可查看。
 - `shortcuts` 只探测宿主机上的指定端口。填写 `healthPath` 会做一次 HTTP GET，按 2xx 判断健康，禁止跳转。未填写时仅检查 TCP。请只配置无副作用的检查路径。
 - `desktop` 打开后，网关只连接宿主机 5900 端口。使用已有的 macOS 屏幕共享账号认证。网关使用临时、一次性的 WebSocket 票据。网关设置不会修改系统屏幕共享。
 - 主机采样可选。安装 [macmon](https://github.com/vladkens/macmon) 和 Python 3，在 macOS 上运行 `python3 host/sample.py`。可接入已有的调度器，每 30 秒运行一次。支持 PATH、`MACMON` 环境变量或本地 `bin/macmon`。脚本只输出选定的硬件指标，不监听端口。虚拟机统计来自容器所在的 Linux 内核。

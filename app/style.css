@@ -2956,3 +2956,267 @@ textarea {
  .audioNudge{display:grid;grid-template-columns:1fr auto;gap:10px;width:380px}
  .audioNudge div{grid-column:1/-1}
 }
+
+/* Shared console surfaces and status colors. Keep the remote canvas untouched. */
+body{
+  --surface:#fff;--surface2:#f6f8fa;--canvas:#eef1f4;--ink:#202833;
+  --muted:#657183;--rule:#dfe5eb;--ok:#117665;--warn:#a6530e;--danger:#b6372a;
+  --meter:#188b83;--accent:#e85d23;color:var(--ink);background:var(--canvas)
+}
+[data-theme=dark] body{
+  color-scheme:dark;--surface:#1b232d;--surface2:#222e3b;--canvas:#11171f;--ink:#e8edf4;
+  --muted:#acb9c9;--rule:#354251;--ok:#64d8b1;--warn:#ffc172;--danger:#ff8f84;--meter:#51cbb8;--accent:#ff914f
+}
+.wordmark{margin:0}
+header .bar:first-child{height:58px}
+header .meta{align-items:center;gap:20px}
+#themeToggle{padding:5px 10px;border:1px solid #ffffff38;border-radius:7px;font-size:12px}
+header .navrow.bar{display:flex;flex-wrap:nowrap;align-items:center;height:44px;gap:16px;min-width:0}
+header .navrow nav{height:100%;min-width:0;display:flex;align-items:stretch;justify-content:flex-start;flex:1;gap:24px;overflow-x:auto;overflow-y:hidden;flex-wrap:nowrap;scrollbar-width:none;position:relative}
+header .navrow nav::-webkit-scrollbar{display:none}
+header .navrow nav button,header .navrow .right button{flex:none;height:100%;white-space:nowrap}
+header .navrow .right{display:flex;align-items:center;flex:none;gap:14px;height:100%}
+header .navrow nav button.active::after{bottom:0}
+main.wrap{padding:16px 0 24px}
+#overview{align-items:start;gap:16px}
+#overview .stack{align-self:start}
+#overview .stack>article{flex:0 0 auto}
+#overview .stack.left{min-width:0}
+#policies:empty{display:none}
+#menu button:hover:not(.selected){background:var(--surface2);color:var(--ink)}
+#menu .selected{box-shadow:inset 3px 0 var(--accent)}
+input[data-manual][readonly]:not([data-fixed=true]){background:var(--surface);color:var(--ink);cursor:text}
+.sensor{position:relative;padding-bottom:8px}
+.sensor[style]::after{content:"";position:absolute;bottom:0;left:0;border-radius:9px;width:var(--fill);height:3px;background:var(--meter)}
+.sensor[data-level=warm] strong{color:var(--warn)}
+.sensor[data-level=hot] strong{color:var(--danger)}
+.disk progress{--level:var(--meter);accent-color:var(--level)}
+.disk progress[data-level=warm]{--level:#e39631}
+.disk progress[data-level=hot]{--level:#dc5244}
+#disks .disk progress::-webkit-progress-value{background:var(--level)}
+#disks .disk progress::-moz-progress-bar{background:var(--level)}
+#disks .disk .ico{color:var(--muted)}
+#listSurface .serviceHead,#listSurface #list .tile{display:grid;grid-template-columns:36px minmax(0,1.2fr) minmax(0,1.25fr) minmax(0,.95fr) minmax(0,1.55fr) 18px;gap:12px;align-items:center;padding:10px 16px}
+#listSurface .serviceHead{color:var(--muted);font-weight:600;font-size:12px;letter-spacing:.03em}
+#list .tile>*:not(.ico),#list .tile b{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#list .tile b{display:block}
+.legendToggle{margin:16px 0}
+.legendToggle summary{cursor:pointer;color:var(--muted);font-weight:600}
+#topology .flowLane+.flowLane::before{display:none}
+#topology .flowNode.related{border-color:var(--accent);box-shadow:0 0 0 2px #ed602625}
+#topology .appFlow>svg{overflow:hidden}
+#apply:not(.primary){border:1px solid var(--rule);color:var(--muted);background:var(--surface)}
+.toast{position:fixed;z-index:10000;left:50%;bottom:24px;transform:translateX(-50%);padding:12px 18px;max-width:min(540px,90vw);border-radius:10px;color:white;background:#242f3e;box-shadow:0 10px 40px #0003}
+.miniConfirm{width:min(420px,90vw);padding:24px}
+.miniConfirm .row{justify-content:flex-end;margin-top:22px}
+:focus-visible{outline:2px solid #ee792f;outline-offset:2px}
+[data-theme=dark] :is(article,.box,dialog,#menu,.project,.opGraph,.flowPanel,.flowNode,.nativeService,.shareRow,.tile,.sensor,.disk,.settingsContent,.dockerEdit,.line,.opRow,.storageSummary,.driveHealth,.opGraphs,.groupBody,.appRecord,.formGrid,.sheetBody,#policies,#sensors,#stats,#listSurface,#prefForm,.loginCard){
+  color:var(--ink);background-color:var(--surface);border-color:var(--rule)
+}
+[data-theme=dark] :is(input,select,textarea,button:not(.primary),summary,.fields,.chart,.appFlow,.nodeCaption,.opLevel,pre,.typeTag,.badge,.linkForm,.opActions,.launchNote){
+  color:var(--ink);background-color:var(--surface2);border-color:var(--rule)
+}
+[data-theme=dark] header button:not(.primary){background:none;color:#dce4ec}
+[data-theme=dark] #panel :is(small,dt,.muted,.row small,.nodeCaption small){color:var(--muted)}
+[data-theme=dark] #panel :is(.good,.online){color:var(--ok)}
+[data-theme=dark] #panel :is(.failed,.stopped,.error){color:var(--danger)}
+[data-theme=dark] #panel :is(button:hover:not(.primary),.selected,[aria-pressed=true]){color:#ffad73;background:#402f28}
+[data-theme=dark] #panel .appFlow{background:radial-gradient(#445466 0.8px,transparent 1px) 0 0/14px 14px,var(--canvas)}
+[data-theme=dark] :is(#panel,.miniConfirm,dialog) :is(h2,h3,h4,dd,summary b,.tile b,.sensor strong,.opGraph strong,.nodeHeading b){color:var(--ink)}
+[data-theme=dark] #panel .sensor[data-level=warm] strong{color:var(--warn)}
+[data-theme=dark] #panel .sensor[data-level=hot] strong{color:var(--danger)}
+[data-theme=dark] #panel :is(.flowPanel summary,.project summary,.dockerEdit summary,#menu,.nativeService,.storageLegend article,.opGraph canvas,.chart canvas){background-color:var(--surface2);border-color:var(--rule)}
+@media(max-width:1000px){
+  header .meta .headState{display:none}
+  header .navrow nav{gap:18px}
+  header .navrow nav button{padding:0 2px;font-size:13px}
+}
+@media(max-width:760px){
+  header .bar:first-child{height:50px}
+  header .meta{gap:8px;flex-wrap:nowrap}
+  header .meta span:not(:has(#channel)){display:none}
+  header .meta span:has(#channel){border:0;padding-left:0;display:flex;align-items:center}
+  header .meta small{display:none}
+  header .navrow.bar{gap:8px;height:42px;padding:0}
+  header .navrow nav{gap:15px}
+  header .navrow .right{gap:10px;position:static}
+  header .navrow .right button{font-size:0;gap:0;padding:0 3px}
+  header .navrow .right button .ico{display:block;width:18px;height:18px}
+  #listSurface .serviceHead{display:none}
+  #listSurface #list .tile{grid-template-columns:34px minmax(0,1fr) 18px;padding:10px 12px}
+  #listSurface #list .tile>:is(:nth-child(3),:nth-child(4),:nth-child(5)){display:none}
+}
+
+/* A compact console frame. Group with alignment and rules, keep color for status. */
+body{
+  --canvas:#f7f7f6;--surface:#fff;--surface2:#f2f3f2;--ink:#202220;--rule:#dedfdd;
+  --muted:#686c6a;--meter:#437b71;--accent:#ce4b0a;--orange:#d74e0c;
+  --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased
+}
+[data-theme=dark] body{
+  --canvas:#151616;--surface:#1c1d1e;--surface2:#242526;--ink:#ededeb;--rule:#363739;
+  --muted:#a9aaa7;--ok:#7dd6a8;--meter:#6bb7a3;--accent:#ff8642;--orange:#ff8136;
+}
+#panel .wrap{width:min(94%,1420px)}
+#panel header{background:#191a1b;box-shadow:none;position:relative}
+#panel header .bar:first-child{height:54px}
+#panel header .wordmark{font-size:19px;letter-spacing:.5px;font-weight:700;gap:0;white-space:nowrap}
+#panel .wordmark i{width:28px;height:19px;margin-right:9px}
+#panel .wordmark span{color:#fff}
+#panel header .navrow{border:0}
+#panel header .navrow nav{gap:24px}
+#panel header .navrow nav button{font-weight:450;letter-spacing:.02em;font-size:14px;color:#b9bbb9;box-shadow:none;background:transparent;border:0}
+#panel header .navrow nav .ico{display:none}
+#panel header .navrow nav button.active,#panel header .navrow nav button:hover{color:white}
+#panel header .navrow nav button.active::after{background:#fa732f;height:2px}
+#panel header .right{gap:20px}
+#panel header .right button{color:#c8c9c7;background:transparent}
+#panel header .meta{gap:16px;font-size:12px;align-items:center}
+#panel header .meta>span{display:flex;align-items:baseline;gap:7px}
+#panel header .meta>span small{color:#969a98;letter-spacing:0;font-size:12px}
+#panel header .meta>span+span{padding-left:15px}
+#panel header #themeToggle{font-size:12px;color:#dadbd9;border:none;background:transparent}
+#panel header .headState{display:inline-flex;flex-direction:row-reverse}
+#panel header #system{color:#dcdfde;font-size:12px}
+#panel #channel{height:auto;font-family:var(--mono);font-size:12px}
+#panel header .machineName{font-weight:500}
+@media(min-width:1050px){
+  #panel header .bar:first-child{height:88px;align-items:flex-start;padding-top:18px}
+  #panel header .navrow{position:absolute;top:0;left:max(3%,(100% - 1420px)/2);height:54px;padding-left:176px}
+  #panel header .meta{position:absolute;bottom:0;left:max(3%,(100% - 1420px)/2);width:min(94%,1420px);height:34px;justify-content:flex-start;border-top:1px solid #323334}
+  #panel header .meta .headState{margin-left:auto;order:8;gap:24px}
+  #panel #themeToggle{position:absolute;right:105px;bottom:42px;z-index:2;height:38px}
+  #panel header .meta span:nth-of-type(2){padding-left:0}
+  #panel header .navrow nav{padding-right:68px}
+}
+#panel main.wrap{padding-top:24px}
+#panel h1:not(.wordmark){font-weight:600;font-size:23px;letter-spacing:-.025em}
+#panel h2{font-size:16px;font-weight:600;line-height:1.5}
+#panel h3{font-size:14px;font-weight:550}
+#panel :is(article,.box,.tile,.project,.shareRow,.opRow,.opGraph,.flowPanel,.flowNode,.flowRoot,.driveHealth,.sensor,.line,.badge,.typeTag,button,select,input,.viewSwitch){border-radius:4px;box-shadow:none}
+#panel :is(button,input,select){font-size:13px}
+#panel .primary{background:#cf4f12;color:white;border-color:#c94b10}
+#panel .primary:hover{background:#b9420e}
+#panel button.plain{color:var(--muted);background:transparent;border:0}
+#panel button.plain:hover{color:var(--accent)}
+#panel #overview{grid-template-columns:minmax(330px, 37fr) minmax(0,63fr);gap:34px}
+#panel #overview>.stack{gap:28px}
+#panel #overview article{border:0;border-radius:0;background:transparent;padding:0}
+#panel #overview article>.row:first-child{border-bottom:1px solid var(--rule);padding:0 0 11px}
+#panel #overview .split{padding-top:16px}
+#panel #overview .row h3 .ico,#panel .chart b .ico,#panel #overview .disk .ico{display:none}
+#panel #overview .host{padding:17px 0 20px}
+#panel #overview .host dd{font-variant-numeric:tabular-nums;font-size:13px;font-weight:500}
+#panel #overview .host dl{gap:6px 12px}
+#panel .host dt{color:var(--muted)}
+#panel #overview .machine{transform:scale(.88);margin:0}
+#panel #overview #node,#panel #overview #count{color:var(--muted);padding:0;background:transparent;font-weight:400;letter-spacing:0;font-size:12px}
+#panel #overview #node.stopped{color:var(--danger)}
+#panel #overview .sensor,#panel #overview .chart,#panel #overview .chart canvas,#panel #overview .disk,#panel #overview #sensors,#panel #overview #stats,#panel #overview #disks{background:transparent;border-color:var(--rule)}
+#panel #overview .sensor strong{font-size:16px;font-weight:550;letter-spacing:-.02em}
+#panel #overview .sensor small{font-size:12px;color:var(--muted)}
+#panel #overview .sensor{padding:0 0 6px}
+#panel #overview .sensor[style]::after{height:2px}
+#panel #overview .chart b,#panel #overview .footnote,#panel .flowLegend,#panel .flowLegend .appTag,#panel #nativeTime{color:var(--muted);font-weight:400}
+#panel #overview .chart canvas{height:47px;margin-top:8px}
+#panel #overview progress{height:5px;border-radius:1px;background:var(--rule)}
+#panel progress::-webkit-progress-bar{background:var(--rule)}
+#panel progress::-webkit-progress-value{border-radius:1px}
+#panel #grid{display:block;margin:0}
+#panel #grid details.project{background:none;border:0;border-radius:0;border-bottom:1px solid var(--rule)}
+#panel #grid .project summary{padding:13px 0;font-size:13px;background:none;border:none;letter-spacing:0}
+#panel #grid summary b{font-family:var(--mono);font-weight:550}
+#panel #grid .project summary .ico:first-child,#panel #grid summary small:before{display:none}
+#panel #grid .project summary small{color:var(--muted);font-size:12px}
+#panel #grid .project summary small.stopped{color:var(--danger)}
+#panel #grid .groupBody{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px 16px;padding:0 0 12px}
+#panel #grid .tile{display:flex;background:transparent;padding:7px 3px;min-height:0;gap:8px;border:0;min-width:0}
+#panel #grid .tile:hover,#panel #list .tile:hover,#panel #overview .shareRow:hover{background:var(--surface2)}
+#panel #grid .tile .badge{display:none}
+#panel #grid .tile span:not(.badge){display:flex;flex-direction:row-reverse;align-items:center;justify-content:flex-end;gap:9px;min-width:0}
+#panel #grid .tile b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:450;color:var(--ink)}
+#panel #grid .tile small{font-size:0;gap:0;flex:none}
+#panel #grid .tile small .ico{display:none}
+#panel #grid .tile small::before{width:7px;height:7px;margin:0}
+#panel #grid .tile:has(.stopped) small{font-size:11px;gap:4px;color:var(--danger)}
+#panel #grid .tile:only-child{grid-column:auto}
+#panel #overview .shareRow{padding:14px 0;background:transparent;color:var(--ink);border-radius:0}
+#panel #overview .shareRow b,#panel #policies .shareRow b{color:var(--ink);font-weight:500}
+#panel #overview .shareRow .ico{color:var(--muted)}
+#panel #overview #simpleShares{margin:0}
+#panel .viewSwitch,#panel .serviceScope,#panel .opActions,#panel .nodeCaption{background:transparent;border:0;box-shadow:none}
+#panel .serviceControls{margin-bottom:12px}
+#panel :is(.viewSwitch,.serviceScope,#opsTabs) button{color:var(--muted);border:0;border-radius:0;background:transparent;box-shadow:none;padding:7px 9px;font-size:13px;white-space:nowrap}
+#panel :is(.viewSwitch,.serviceScope,#opsTabs) button[aria-pressed=true]{color:var(--ink);box-shadow:inset 0 -2px var(--accent);font-weight:550;background:transparent}
+#panel #listSurface{border:1px solid var(--rule);padding:0;overflow:hidden}
+#panel #listSurface #list .project{border:0;border-radius:0;margin:0}
+#panel #listSurface .groupBody{padding:0}
+#panel #list .project summary{border-radius:0;background:var(--surface2);border-block:1px solid var(--rule);padding:8px 16px;gap:10px}
+#panel #list .project summary .ico:first-child{display:none}
+#panel #listSurface #list .tile{min-height:46px;padding-block:8px;border-radius:0;background:var(--surface);font-size:13px}
+#panel #listSurface #list .tile:hover{background:var(--surface2)}
+#panel #listSurface .tile .badge{background:none;border:0;width:26px;height:26px;justify-self:center}
+#panel #listSurface .tile .badge .ico{height:18px;width:18px}
+#panel #listSurface #list .tile>span:nth-child(2){display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px}
+#panel #listSurface .tile b{font-weight:500}
+#panel #listSurface .tile small{font-size:12px;color:var(--muted)}
+#panel #listSurface .tile small.stopped{color:var(--danger)}
+#panel .driveHealth{padding:10px 0;border:none;border-radius:0;background:transparent}
+#panel .driveHealth .good,#panel .driveHealth .safe{color:var(--ok)}
+#panel .opGraphs{gap:0;background:var(--surface);border-top:1px solid var(--rule);border-left:1px solid var(--rule)}
+#panel .opGraph{border:0;border-bottom:1px solid var(--rule);border-right:1px solid var(--rule);border-radius:0}
+#panel .opGraph canvas{background:transparent}
+#panel .flowNode{background:var(--surface);box-shadow:none}
+#panel .flowNode .nodeCaption{background:none}
+#panel .flowNode .parentLabels{color:var(--muted)}
+#panel :is(.storageSummary,.drivePanel,.flowPanel,.opRow,.serviceScope,.legendToggle){border-color:var(--rule)}
+#panel #menu button{border-radius:0}
+#panel #menu .selected{background:var(--surface2);color:var(--ink)}
+#panel button:focus-visible{outline-offset:-2px}
+@media(max-width:1049px){
+  #panel header .meta .headState{display:none}
+  #panel header .bar:first-child{height:48px}
+  #panel header .navrow{height:40px}
+  #panel #overview{gap:22px}
+  #panel #grid .groupBody{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:900px){
+  #panel #overview{grid-template-columns:minmax(0,1fr)}
+  #panel #overview>.stack{gap:20px}
+  #panel header .meta span:nth-of-type(2){display:none}
+}
+@media(max-width:760px){
+  #panel .wrap{width:92%}
+  #panel main.wrap{padding-top:16px}
+  #panel header .meta{gap:4px}
+  #panel header .meta>span:not(:has(#channel)){display:none}
+  #panel header .meta>span:has(#channel){border:none;padding:0}
+  #panel header .navrow nav{gap:17px}
+  #panel header .navrow nav button{font-size:13px;padding-inline:0}
+  #panel header .right{gap:10px}
+  #panel #overview .sensor strong{font-size:14px}
+  #panel #overview .host{padding-block:10px}
+  #panel #overview .stack{gap:24px}
+  #panel #listSurface #list .tile{padding:8px 10px;grid-template-columns:25px minmax(0,1fr) 16px}
+  #panel .serviceScope{overflow:auto;flex-wrap:nowrap;gap:0}
+  #panel .serviceScope button{font-size:12px;padding-inline:7px}
+  #panel .serviceScope #nativeTime{display:none}
+}
+#panel header .navrow nav button.active{background:none;color:#fff;border-radius:0}
+#panel header .navrow nav button:not(.active):hover{background:none;color:#fff}
+#panel #overview .machine{width:132px;transform-origin:center}
+#panel #overview #grid .groupBody{background:transparent}
+#panel #overview #grid .project summary{color:var(--muted);padding-bottom:7px}
+#panel #overview #grid .project summary b{font-family:inherit;font-size:13px;font-weight:550}
+#panel #overview #grid .tile b{font-weight:500}
+#panel #overview .diskSummary p{color:var(--muted);font-size:12px;margin:10px 0 0}
+#panel .diskSummary progress{margin-top:16px;width:100%}
+#panel #overview .diskSummary .percent{font:500 16px var(--mono)}
+#panel #overview .diskSummary progress::-webkit-progress-value{background:var(--meter)}
+#panel .opGraph canvas{height:auto;aspect-ratio:30/7}
+#panel .host dl{min-width:0}
+#panel .host dd{min-width:0}
+@media(max-width:760px){#panel #overview .machine{transform:scale(.72);margin-right:-10px}}
+@media(max-width:350px){#panel #overview .machine{display:none}}

@@ -17,7 +17,7 @@ import (
 // GCC consumes the receiver's packet-arrival feedback. The screen encoder
 // uses it only under pressure: a static desktop is application-limited.
 type link struct {
-	estimator   cc.BandwidthEstimator
+	estimator   atomic.Pointer[cc.BandwidthEstimator]
 	bytes       atomic.Uint64
 	spreadUntil atomic.Int64
 	origin      time.Time
@@ -48,7 +48,7 @@ func (l *link) api(se webrtc.SettingEngine) (*webrtc.API, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.OnNewPeerConnection(func(_ string, b cc.BandwidthEstimator) { l.estimator = b })
+	c.OnNewPeerConnection(func(_ string, b cc.BandwidthEstimator) { l.estimator.Store(&b) })
 	reg.Add(c)
 	if err = webrtc.ConfigureTWCCHeaderExtensionSender(m, reg); err != nil {
 		return nil, err
@@ -74,7 +74,8 @@ func (l *link) lossReport(n uint8) {
 
 func (l *link) feedback() {
 	now := time.Since(l.origin)
-	if l.estimator == nil || now-l.last < 400*time.Millisecond {
+	estimator := l.estimator.Load()
+	if estimator == nil || now-l.last < 400*time.Millisecond {
 		return
 	}
 	total := l.bytes.Load()
@@ -84,11 +85,11 @@ func (l *link) feedback() {
 	if now-l.lastLoss > 2300*time.Millisecond {
 		l.loss = 0
 	}
-	stats := l.estimator.GetStats()
+	stats := (*estimator).GetStats()
 	if stats["delayTargetBitrate"] == 0 {
 		return
 	}
-	estimate := l.estimator.GetTargetBitrate()
+	estimate := (*estimator).GetTargetBitrate()
 	over := stats["usage"] == "overuse"
 	if over && l.loss >= 3 {
 		l.spreadUntil.Store(int64(now + time.Second))

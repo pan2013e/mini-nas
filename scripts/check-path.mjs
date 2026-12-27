@@ -474,6 +474,8 @@ try {
     { timeout: 3000 },
   );
   console.log("ordered WS", ordered, await p.locator("#state").innerText());
+  // The mobile transfer test above leaves a 765px video viewport. Give automatic promotion room.
+  await p.setViewportSize({width:1680,height:1050});
   await p.click("#deskOptions");
   await p.getByLabel("画面传输").selectOption("rtc");
   await p.waitForTimeout(2200);
@@ -840,6 +842,7 @@ try {
   p.removeAllListeners("dialog");
   p.on("dialog", (d) => d.accept());
   await p.click("#trustedRows button");
+  await p.click(".miniConfirm .primary");
   await p.waitForFunction(() =>
     document.getElementById("trustedRows").textContent.includes("暂无"),
   );
@@ -876,6 +879,7 @@ try {
       r.request().postDataJSON().op === "displayFit",
   );
   await p.getByLabel("虚拟屏幕").selectOption("fit");
+  await p.click(".miniConfirm .primary");
   assert.equal((await sized).status(), 200);
   await p.click("#deskOptions");
   await p.getByLabel("虚拟屏幕").selectOption("off");
@@ -887,6 +891,7 @@ try {
   await p.waitForSelector("#trustedRows button");
   assert.match(await p.locator("#trustedRows").textContent(), /自动登录 Mac/);
   await p.click("#trustedRows button");
+  await p.click(".miniConfirm .primary");
   await p.waitForFunction(() =>
     document.getElementById("trustedRows").textContent.includes("暂无"),
   );

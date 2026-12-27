@@ -205,12 +205,24 @@ async function exchange(dir, key, prefix, payload, timeout, interval) {
       cipher.final(),
       cipher.getAuthTag(),
     ]);
-    fs.writeFileSync(temp, packet, { mode: 0o600, flag: "wx" });
-    fs.renameSync(temp, request);
+    await fs.promises.writeFile(temp, packet, { mode: 0o600, flag: "wx" });
+    await fs.promises.rename(temp, request);
     const until = Date.now() + timeout;
-    while (!fs.existsSync(reply) && Date.now() < until) await sleep(interval);
-    if (!fs.existsSync(reply)) throw Error("timeout");
-    const body = fs.readFileSync(reply);
+    let body;
+    while(Date.now()<until){
+      let handle;
+      try{
+        handle=await fs.promises.open(reply,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+        const st=await handle.stat();
+        if(!st.isFile()||st.nlink!==1||st.size>12*1024*1024||st.size<28)throw Error("invalid reply");
+        body=await handle.readFile();
+        if(body.length!==st.size)throw Error("changed reply");
+        break;
+      }catch(e){if(e.code!=="ENOENT")throw e;}
+      finally{await handle?.close();}
+      await sleep(interval);
+    }
+    if(!body)throw Error("timeout");
     const decipher = crypto.createDecipheriv(
       "aes-256-gcm",
       key,

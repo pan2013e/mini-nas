@@ -131,17 +131,15 @@ export function desktopTools(r, hideMenu) {
           if (e.lengthComputable && e.total)
             onProgress((e.loaded * 100) / e.total);
         };
-      xhr.onload = () =>
-        xhr.status === 200
-          ? resolve(xhr.response)
-          : reject(
-              Error(
-                xhr.response?.error ||
-                  (xhr.status === 403
-                    ? "Mac 桌面授权已失效。"
-                    : "传输失败，请刷新后再试。"),
-              ),
-            );
+      xhr.onload = async () => {
+        if(xhr.status===200)return resolve(xhr.response);
+        let data=xhr.response;
+        if(data instanceof Blob && data.size<65536){
+          try{data=JSON.parse(await data.text())}catch{}
+        }
+        if(xhr.status===401){reject(Error("管理登录已过期"));location.reload();return;}
+        reject(Error(data?.error||(xhr.status===403?"Mac 桌面授权已失效。":"传输失败，请刷新后再试。")));
+      };
       xhr.onerror = () => reject(Error("连接中断，传输未完成。"));
       xhr.onabort = () => reject(Error("传输已取消。"));
       if (job) job.xhr = xhr;
@@ -265,7 +263,7 @@ export function desktopTools(r, hideMenu) {
           e.dataTransfer.dropEffect = "copy";
         }
       });
-      listen(el, "drop", (e) => {
+      listen(el, "drop", async (e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
         e.stopPropagation();
@@ -273,7 +271,7 @@ export function desktopTools(r, hideMenu) {
         const files = [...e.dataTransfer.files];
         if (!files.length) return;
         show("files");
-        if (confirm("发送 " + files.length + " 个文件到 Mac 收件夹？"))
+        if (await (window.miniConfirm||window.confirm)("发送 " + files.length + " 个文件到 Mac 收件夹？"))
           transfer(files);
       });
     }
@@ -492,7 +490,7 @@ export function desktopTools(r, hideMenu) {
         };
       }
       const opus =
-        RTCRtpReceiver.getCapabilities("audio")?.codecs.filter(
+        (mic?RTCRtpSender:RTCRtpReceiver).getCapabilities?.("audio")?.codecs.filter(
           (c) => c.mimeType.toLowerCase() === "audio/opus",
         ) || [];
       const transceiver = pc.getTransceivers()[0];

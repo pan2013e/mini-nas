@@ -9,6 +9,7 @@
  tls {
   dns cloudflare {env.CF_API_TOKEN}
  }
+ header Strict-Transport-Security "max-age=86400"
  reverse_proxy https://web:10443 {
   header_up Host {host}
   transport http {

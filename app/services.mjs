@@ -44,7 +44,7 @@ export function serviceTools({
   }
   const ns = "http://www.w3.org/2000/svg";
   const resize = new ResizeObserver((entries) => {
-    for (const { target } of entries) target.paint?.();
+    for (const { target } of entries) requestAnimationFrame(()=>target.paint?.());
   });
   function diagram(project, rows, query) {
     const native = rows[0].native === true;
@@ -119,7 +119,12 @@ export function serviceTools({
         const caption = el("div", "", "nodeCaption");
         caption.append(state, el("small", hint));
         card.append(line, caption);
-        const links = from.map((a) => a.service).join("、");
+        const links = from.map(a=>native?a.name:item(a)[0]).join("、");
+        card.onmouseenter=card.onfocus=()=>{
+          for(const [other,node] of nodes)node.classList.toggle("related",
+            other===r||from.includes(other)||edges.some(([up,down])=>up===r&&down===other));
+        };
+        card.onmouseleave=card.onblur=()=>{for(const node of nodes.values())node.classList.remove("related")};
         if (links) card.append(el("small", "依赖 " + links, "parentLabels"));
         card.title =
           (native ? r.description : r.name) +
@@ -141,10 +146,11 @@ export function serviceTools({
       if (!flow.isConnected || !panel.open) return;
       const rect = flow.getBoundingClientRect();
       svg.replaceChildren();
+      svg.setAttribute("width","0");svg.setAttribute("height","0");
       svg.setAttribute("width", flow.scrollWidth);
       svg.setAttribute("height", flow.scrollHeight);
       const vertical = getComputedStyle(flow).flexDirection === "column";
-      if (vertical) return;
+      if (vertical || !ranksDeep) return;
       for (const [src, dest] of edges) {
         const a = (src ? nodes.get(src) : root).getBoundingClientRect(),
           b = nodes.get(dest).getBoundingClientRect();
@@ -152,6 +158,7 @@ export function serviceTools({
           y = a.top + a.height / 2 - rect.top,
           x2 = b.left - rect.left + flow.scrollLeft,
           y2 = b.top + b.height / 2 - rect.top;
+        if(x2-x>120)continue;
         const p = document.createElementNS(ns, "path"),
           mid = x + Math.min(24, (x2 - x) / 2);
         p.setAttribute(
@@ -403,13 +410,16 @@ export function serviceTools({
     processing = true;
     notice.className = "";
     notice.textContent = "正在" + moods[op] + "…";
-    sheet.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    const original=[...sheet.querySelectorAll("button:not(:disabled)")];
+    original.forEach(b=>b.disabled=true);
+    const version=serial;
     try {
       const answer = await request(op, {
         ...(r ? entry(r) : {}),
         ...extra,
         current,
       });
+      if(!sheet.open||version!==serial)return;
       title("操作完成");
       body.append(
         tag(moods[op] + "成功", "circle-check", "#078363"),
@@ -429,8 +439,12 @@ export function serviceTools({
       await refresh();
     } catch (e) {
       error(e);
-      actions.append(button("重新读取状态", () => load(() => hub())));
+      if(sheet.open&&version===serial&&!actions.querySelector("[data-retry]")){
+        const retry=button("重新读取状态",()=>load(()=>hub()));
+        retry.dataset.retry="";actions.append(retry);
+      }
     } finally {
+      original.forEach(b=>b.disabled=false);
       processing = false;
       $("sheetClose").disabled = false;
     }
@@ -470,7 +484,7 @@ export function serviceTools({
       ),
     );
     actions.append(button("返回", () => hub()));
-    if (r.pending || !t || !data.enabled) {
+    if (r.pending || !data.enabled || (!t && r.removed)) {
       body.append(
         el("p", "该配置需要本机管理员核对，不会自动重试。", "launchNote"),
       );
@@ -498,7 +512,7 @@ export function serviceTools({
       );
       return;
     }
-    if (t.web && active.state === "running" && r.spec.scope === "local") {
+    if (t?.web && active.state === "running" && r.spec.scope === "local") {
       const address = "http://127.0.0.1:" + r.spec.port + "/";
       chips.append(
         button("复制 Mac 本机地址", async () => {
@@ -511,7 +525,7 @@ export function serviceTools({
         }),
       );
     }
-    if (t.web && active.state === "running" && r.spec.scope !== "local") {
+    if (t?.web && active.state === "running" && r.spec.scope !== "local") {
       const link = el("a", "打开服务 ↗");
       link.href =
         "http://" + data.addresses[r.spec.scope] + ":" + r.spec.port + "/";
@@ -525,6 +539,11 @@ export function serviceTools({
     }
     if (!active.manage) {
       notice.textContent = "设置中已限制操作。";
+      return;
+    }
+    if(!t){
+      if(active.state==="running")actions.append(button("停止",()=>change("stop",r)));
+      actions.append(button("移除容器",()=>change("remove",r),"danger"),button("开启保护",()=>change("lock",r)));
       return;
     }
     for (const op of active.state === "running"

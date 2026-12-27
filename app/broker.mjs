@@ -144,7 +144,7 @@ async function inspect(c, logs) {
   };
 }
 function mData(c, m) {
-  return { Names: [m.Name], Labels: m.Config.Labels, Image: m.Config.Image };
+  return { Names: [m.Name], Labels: m.Config.Labels, Image: m.Config.Image, ImageID:m.Image };
 }
 fs.rmSync(path, { force: true });
 http

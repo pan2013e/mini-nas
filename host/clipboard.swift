@@ -172,13 +172,27 @@ func perform(_ req:Request) -> Response {
     default: return Response(error:"不支持此操作。")
     }
 }
+private var seenRequests=[String:TimeInterval]()
+private func ipcData(_ url:URL,_ id:String,_ limit:Int)throws->Data{
+    let now=ProcessInfo.processInfo.systemUptime
+    seenRequests=seenRequests.filter{now-$0.value<16}
+    guard seenRequests[id]==nil,seenRequests.count<4096 else{throw CocoaError(.fileReadCorruptFile)}
+    let raw=open(url.path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC)
+    guard raw>=0 else{throw CocoaError(.fileReadUnknown)}
+    let handle=FileHandle(fileDescriptor:raw,closeOnDealloc:true)
+    defer{try? handle.close()}
+    var st=stat()
+    guard fstat(raw,&st)==0, (st.st_mode & S_IFMT)==S_IFREG,st.st_nlink==1,
+        st.st_size>0,st.st_size<limit,let data=try handle.read(upToCount:limit),
+        data.count==st.st_size else{throw CocoaError(.fileReadCorruptFile)}
+    seenRequests[id]=now
+    return data
+}
 func process(_ url:URL) throws {
     let id=url.lastPathComponent
     guard id.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else {return}
-    let meta=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
-    guard meta.isRegularFile == true, meta.isSymbolicLink != true, let size=meta.fileSize, size<140000 else {return}
-    let packet=try Data(contentsOf:url)
-    try fm.removeItem(at:url)
+    defer{try? fm.removeItem(at:url)}
+    let packet=try ipcData(url,id,140000)
     let data=try AES.GCM.open(AES.GCM.SealedBox(combined:packet),using:key,authenticating:Data(("in:"+id).utf8))
     let request=try JSONDecoder().decode(Request.self,from:data)
     let response=try JSONEncoder().encode(perform(request))

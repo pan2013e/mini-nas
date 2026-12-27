@@ -50,8 +50,26 @@ var alert:NSAlert?
     alert=nil
     lastActivity=Date()
 }
-func setImage(_ data:Data)->Bool{
-    guard let png=DesktopPasteboard.png(data,upload:true) else{return false}
+private let imageQueue=DispatchQueue(label:"mini.media.images",qos:.userInitiated)
+@MainActor private var convertingImage=false
+@MainActor func convertImage(_ data:Data,_ id:String,upload:Bool){
+    guard !convertingImage else{finish(id,Response(ok:false,error:"上一张图片仍在处理中。"));return}
+    convertingImage=true
+    let version=board.changeCount
+    imageQueue.async{
+        let result=autoreleasepool { DesktopPasteboard.png(data,upload:upload) }
+        DispatchQueue.main.async{
+            convertingImage=false
+            guard version==board.changeCount,let png=result else{
+                finish(id,Response(ok:false,error:"剪贴板已改变或图片无法转换。"));return
+            }
+            if upload {
+                finish(id,setImage(png) ? Response():Response(ok:false,error:"无法写入图片。"))
+            } else {finish(id,Response(change:version,image:png))}
+        }
+    }
+}
+func setImage(_ png:Data)->Bool{
     board.clearContents()
     guard board.setData(png,forType:.png) else{return false}
     if testing { return board.data(forType:.png)==png }
@@ -101,8 +119,7 @@ func setImage(_ data:Data)->Bool{
     lastActivity=Date()
     guard abs(Date().timeIntervalSince1970-request.time)<8 else{return}
     if request.op=="image",let data=request.image{
-        if setImage(data){finish(id,Response())}
-        else{finish(id,Response(ok:false,error:"无法写入图片，请检查 PNG 格式或尺寸。"))}
+        convertImage(data,id,upload:true)
         return
     }
     guard let session=request.session,session.count==64 else{return}
@@ -125,11 +142,18 @@ func setImage(_ data:Data)->Bool{
     }
     switch request.op{
     case "clipRead","clipStamp","clipPoll","clipPush":
-        finish(id,DesktopPasteboard.handle(request,on:board))
+        if request.op=="clipRead",request.change != board.changeCount,
+           let types=board.types,!types.contains(.fileURL),!types.contains(where:{$0.rawValue=="NSFilenamesPboardType"}),
+           let type=DesktopPasteboard.imageTypes.first(where:{types.contains($0)}),
+           let data=board.data(forType:type) {
+            convertImage(data,id,upload:false)
+        } else { finish(id,DesktopPasteboard.handle(request,on:board)) }
     case "displayFit":
-        finish(id,DisplayLease.shared.adapt(session,request.viewWidth ?? 0,request.viewHeight ?? 0))
+        let result=DisplayLease.shared.adapt(session,request.viewWidth ?? 0,request.viewHeight ?? 0)
+        encoder?.changeVideo(height:nil,fps:nil)
+        finish(id,result)
     case "displayRestore":
-        DisplayLease.shared.release(session);finish(id,Response())
+        DisplayLease.shared.release(session);encoder?.changeVideo(height:nil,fps:nil);finish(id,Response())
     case "speakerHold","speakerRelease":
         speakerGuard.update(session,hold:request.op=="speakerHold")
         finish(id,Response(speakerMuted:speakerGuard.confirmed))
@@ -162,13 +186,27 @@ func setImage(_ data:Data)->Bool{
     default:finish(id,Response(ok:false,error:"视频会话已结束。"))
     }
 }
+private var seenRequests=[String:TimeInterval]()
+private func ipcData(_ url:URL,_ id:String,_ limit:Int)throws->Data{
+    let now=ProcessInfo.processInfo.systemUptime
+    seenRequests=seenRequests.filter{now-$0.value<16}
+    guard seenRequests[id]==nil,seenRequests.count<4096 else{throw CocoaError(.fileReadCorruptFile)}
+    let raw=open(url.path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC)
+    guard raw>=0 else{throw CocoaError(.fileReadUnknown)}
+    let handle=FileHandle(fileDescriptor:raw,closeOnDealloc:true)
+    defer{try? handle.close()}
+    var st=stat()
+    guard fstat(raw,&st)==0, (st.st_mode & S_IFMT)==S_IFREG,st.st_nlink==1,
+        st.st_size>0,st.st_size<limit,let data=try handle.read(upToCount:limit),
+        data.count==st.st_size else{throw CocoaError(.fileReadCorruptFile)}
+    seenRequests[id]=now
+    return data
+}
 @MainActor func process(_ url:URL)throws{
     let id=url.lastPathComponent
     guard id.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil else{return}
     defer{try? fm.removeItem(at:url)}
-    let attrs=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
-    guard attrs.isRegularFile==true,attrs.isSymbolicLink != true,(attrs.fileSize ?? 0)<12*1024*1024 else{return}
-    let packet=try Data(contentsOf:url)
+    let packet=try ipcData(url,id,12*1024*1024)
     let data=try AES.GCM.open(AES.GCM.SealedBox(combined:packet),using:key,authenticating:Data(("media-in:"+id).utf8))
     let req=try JSONDecoder().decode(Request.self,from:data)
     handle(req,id:id)
@@ -177,6 +215,10 @@ func setImage(_ data:Data)->Bool{
     autoreleasepool {
         for file in (try? fm.contentsOfDirectory(at:inbox,includingPropertiesForKeys:nil)) ?? [] {try? process(file)}
     }
+}
+if !testing {
+    MainActor.assumeIsolated{DisplayLease.shared.recover()}
+    if #available(macOS 14.2,*),useMicDriver { MicRoute.recover() }
 }
 let fd=open(inbox.path,O_EVTONLY)
 guard fd>=0 else{exit(1)}

@@ -75,7 +75,16 @@ enum LocalAudio {
   private let simulate: Bool
   var active: Bool { !leases.isEmpty }
   private(set) var confirmed = false
-  init(simulate: Bool) { self.simulate = simulate }
+  init(simulate: Bool) {
+    self.simulate = simulate
+    guard !simulate else{return}
+    for selector in [kAudioHardwarePropertyDevices,kAudioHardwarePropertyDefaultOutputDevice] {
+      var a=LocalAudio.address(selector,kAudioObjectPropertyScopeGlobal)
+      AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),&a,.main){[weak self] _,_ in
+        DispatchQueue.main.async{ self?.tick(scan:true) }
+      }
+    }
+  }
   func update(_ key: String, hold: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
     if hold { leases[key] = now + 16 } else { leases.removeValue(forKey: key) }
     tick(now: now, scan: true)
@@ -95,7 +104,7 @@ enum LocalAudio {
       confirmed = false
       return
     }
-    if scan || now - lastScan >= 5 || listeners.isEmpty {
+    if scan || now - lastScan >= 1 || listeners.isEmpty {
       lastScan = now
       let ids = Set(LocalAudio.builtIns())
       for (id, listener) in listeners where !ids.contains(id) {
@@ -113,10 +122,10 @@ enum LocalAudio {
         }
       }
       let states = ids.map(LocalAudio.mute)
-      confirmed = !states.isEmpty && states.allSatisfy { $0 }
+      confirmed = !states.isEmpty && states.allSatisfy { $0 } && ids==Set(listeners.keys)
     } else {
       let states = listeners.keys.map(LocalAudio.mute)
-      confirmed = !states.isEmpty && states.allSatisfy { $0 }
+      confirmed = confirmed && !states.isEmpty && states.allSatisfy { $0 }
     }
   }
 }

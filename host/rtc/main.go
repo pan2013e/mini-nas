@@ -91,7 +91,14 @@ func run() error {
 	defer pc.Close()
 	// A still desktop may not produce another frame. Wake the capture side
 	// from the peer state callback, independent of the frame reader.
+	failed := make(chan struct{}, 1)
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+			select {
+			case failed <- struct{}{}:
+			default:
+			}
+		}
 		if state == webrtc.PeerConnectionStateConnected {
 			fmt.Println("C")
 		}
@@ -142,8 +149,14 @@ func run() error {
 		return err
 	}
 	if mic {
-		_, err = input.ReadByte()
-		return err
+		done := make(chan error, 1)
+		go func() { _, e := input.ReadByte(); done <- e }()
+		select {
+		case <-failed:
+			return errors.New("microphone disconnected")
+		case e := <-done:
+			return e
+		}
 	}
 	if audio {
 		return sendSound(pc, sound, input)

@@ -19,6 +19,20 @@ import Foundation
     else { return nil }
     return CFUUIDCreateString(nil, uuid) as String
   }
+  private var recovery:URL { base.appendingPathComponent("bin/display-restore.json") }
+  func recover(){
+    guard !testing,let data=try? Data(contentsOf:recovery),
+      let ids=try? JSONDecoder().decode([String:String].self,from:data),
+      let uid=ids["display"],uid==pin else{return}
+    let d=CGMainDisplayID()
+    guard Self.identity(d)==uid,let mode=CGDisplayCopyDisplayMode(d) else{return}
+    if String(mode.ioDisplayModeID)==ids["applied"] {
+      guard let modes=CGDisplayCopyAllDisplayModes(d,[kCGDisplayShowDuplicateLowResolutionModes:true] as CFDictionary) as? [CGDisplayMode],
+        let old=modes.first(where:{String($0.ioDisplayModeID)==ids["original"]}),
+        CGDisplaySetDisplayMode(d,old,nil) == .success else{return}
+    }
+    try? FileManager.default.removeItem(at:recovery)
+  }
   func release(_ session: String? = nil) {
     guard token != nil, session == nil || session == token else { return }
     defer {
@@ -30,7 +44,7 @@ import Foundation
       current.ioDisplayModeID == last, mode.ioDisplayModeID != last,
       Self.identity(display) == pin
     else { return }
-    _ = CGDisplaySetDisplayMode(display, mode, nil)
+    if CGDisplaySetDisplayMode(display, mode, nil) == .success {try? FileManager.default.removeItem(at:recovery)}
   }
   private var pin: String? {
     try? String(contentsOf: base.appendingPathComponent("local/adaptive-display"), encoding: .utf8)
@@ -74,6 +88,9 @@ import Foundation
     token = session
     until = ProcessInfo.processInfo.systemUptime + 20
     if !testing && current.ioDisplayModeID != best.ioDisplayModeID {
+      let ids=["display":uid,"applied":String(best.ioDisplayModeID),"original":String(baseline.ioDisplayModeID)]
+      do {try JSONEncoder().encode(ids).write(to:recovery,options:.atomic)}
+      catch {release();return Response(ok:false,error:"无法保存原显示模式。")}
       guard CGDisplaySetDisplayMode(d, best, nil) == .success else {
         release()
         return Response(ok: false, error: "系统无法应用显示模式。")

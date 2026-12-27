@@ -170,6 +170,8 @@ export function options(base, source, used = 0) {
       typeof source.autoConsoleBackup === "boolean",
     "配置备份设置无效",
   );
+  check(shortcuts.every(x=>base.shortcuts.some(s=>s.port===x.port &&
+    (s.healthPath||"")===(x.healthPath||""))),"仅可使用宿主机批准的服务端口和检查路径。");
   const result = {
     autoConsoleBackup: source.autoConsoleBackup === true,
     name: name.trim(),

@@ -66,15 +66,18 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     const max = Math.max(unit === "%" ? 100 : 0.01, ...values.map(peak));
     const minTime = Date.now() - span;
     const c = document.createElement("canvas");
-    c.width = 600;
-    c.height = 140;
+    const scale=Math.max(1,Math.min(3,devicePixelRatio||1));
+    c.width=600*scale;c.height=140*scale;
     c.ariaLabel = label + " 趋势";
     const ctx = c.getContext("2d");
-    ctx.strokeStyle = "#e4e7eb";
+    ctx.scale(scale,scale);
+    ctx.strokeStyle = "#8795a259";
+    ctx.fillStyle="#8291a5";ctx.font="15px system-ui";
     ctx.lineWidth = 1;
     for (const y of [10, 70, 130]) {
       ctx.beginPath();
-      ctx.moveTo(0, y);
+      ctx.fillText(String(Number((max*(130-y)/120).toFixed(1))),1,Math.max(14,y+2));
+      ctx.moveTo(46, y);
       ctx.lineTo(600, y);
       ctx.stroke();
     }
@@ -84,7 +87,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     ctx.beginPath();
     let prev;
     for (const p of values) {
-      const x = Math.min(595, Math.max(4, (595 * (p.at - minTime)) / span)),
+      const x = Math.min(595, Math.max(46, 46+(549 * (p.at - minTime)) / span)),
         y = 130 - (118 * p[key]) / max;
       if (peak(p) > p[key]) {
         ctx.fillStyle = "#c9803890";
@@ -94,7 +97,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       }
       if (!prev || p.at - prev.at > data.step * 120000) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
-      ctx.fillRect(x - 2, y - 2, 5, 5);
+      if(values.length===1)ctx.fillRect(x-2,y-2,4,4);
       prev = p;
     }
     ctx.stroke();
@@ -109,7 +112,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     reset();
     c.onpointermove = (e) => {
       const box = c.getBoundingClientRect();
-      const at = minTime + ((e.clientX - box.left) / box.width) * span;
+      const at = minTime + Math.max(0,((e.clientX-box.left)*600/box.width-46)/549)*span;
       const x = values.reduce((a, b) =>
         Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a,
       );
@@ -148,8 +151,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
         ? "warning"
         : "info";
   }
-  function draw() {
-    if (!data) return;
+  function controls(){
     for (const t of $("opsTabs").children)
       t.setAttribute("aria-pressed", String(t.dataset.view === kind));
     const monitor = kind === "monitor";
@@ -157,6 +159,11 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     $("opsLevel").hidden = kind !== "notifications";
     $("markRead").hidden = kind !== "notifications";
     $("opsQuery").hidden = monitor;
+  }
+  function draw() {
+    if (!data) return;
+    controls();
+    const monitor=kind==="monitor";
     pane.replaceChildren();
     pane.className = monitor ? "opGraphs" : "opRows";
     if (monitor) {
@@ -258,6 +265,8 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       pane.replaceChildren();
     }
     kind = view;
+    controls();
+    if(!data)put("opsSummary","正在读取…");
     try {
       const hours = Number($("opsHours").value);
       const result = await api("operations", {
@@ -271,15 +280,19 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       badge(result.summary);
       draw();
     } catch (e) {
-      put("opsSummary", e.message);
+      if(gen===version)put("opsSummary", e.message);
     }
   }
   $("opsQuery").oninput = draw;
   $("opsHours").onchange = () => show(kind);
   $("opsLevel").onchange = draw;
   $("markRead").onclick = async () => {
-    await api("notifications/read");
-    show(kind);
+    const button=$("markRead");
+    if(button.disabled)return;
+    button.disabled=true;
+    try{await api("notifications/read");await show(kind)}
+    catch(e){put("opsSummary",e.message)}
+    finally{button.disabled=false}
   };
   for (const t of $("opsTabs").children)
     t.onclick = () =>

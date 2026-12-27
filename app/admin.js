@@ -1,6 +1,11 @@
 // The browser edits application settings only. Host bindings and the broker's
 // maximum permissions remain deployment decisions.
 export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
+  const sessionStorage={
+    getItem(k){try{return window.sessionStorage.getItem(k)}catch{return null}},
+    setItem(k,v){try{window.sessionStorage.setItem(k,v)}catch{}},
+    removeItem(k){try{window.sessionStorage.removeItem(k)}catch{}}
+  };
   let users = [],
     account,
     model,
@@ -198,6 +203,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
   }
   function mark() {
     dirty = true;
+    $("apply").classList.add("primary");
+    $("apply").hidden=false;
     message("prefResult", "有未保存的更改");
   }
   $("prefForm").oninput = (e) => {
@@ -217,6 +224,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       ["图标", s.icon || "box", "icon"],
     ];
     for (const a of defs) x.append(field(...a)[0]);
+    x.dataset.endpoint=JSON.stringify([Number(s.port),s.healthPath||""]);
+    for(const field of [...x.querySelectorAll("input,select")].slice(1,3))field.disabled=true;
     x.append(
       button("移除", () => {
         x.remove();
@@ -226,7 +235,9 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     $("linkRows").append(x);
   }
   $("addLink").onclick = () => {
-    linkRow({ name: "", port: 8080 });
+    const next=(model.approvedProbes||[]).find(s=>![...$("linkRows").children].some(x=>x.dataset.endpoint===JSON.stringify([s.port,s.healthPath||""])));
+    if(!next)return message("prefResult","没有其他已批准的目标，请先在宿主配置中添加。",true);
+    linkRow(next);
     mark();
   };
   function dockerRows() {
@@ -255,8 +266,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       d.append(title, fields, line);
       $("dockerPrefs").append(d);
       d.read = (ui) => {
-        if (n.value.trim())
-          ui.icons[c.name] = [n.value.trim(), i.value, color.value];
+        if (n.value.trim() || i.value!=="box" || color.value.toLowerCase()!=="#42779e")
+          ui.icons[c.name] = [n.value.trim()||c.name, i.value, color.value];
         else delete ui.icons[c.name];
         if (c.manage) {
           ui.locked = ui.locked.filter((x) => x !== c.name);
@@ -270,6 +281,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     if (vaultPending) return;
     vaultPending = true;
     $("makeBackup").disabled = true;
+    $("exportKey").disabled = true;
+    $("vaultRows").replaceChildren();
     put(
       "vaultNote",
       op === "verify" ? "正在校验…" : op === "create" ? "正在生成并校验…" : "",
@@ -322,10 +335,11 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
           ),
         );
       }
+      $("exportKey").disabled = false;
       $("makeBackup").disabled = data.count >= 366;
     } catch (e) {
       put("vaultNote", e.message);
-      $("makeBackup").disabled = false;
+      $("makeBackup").disabled = true;
     } finally {
       vaultPending = false;
     }
@@ -361,7 +375,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
   $("exportKey").onclick = () => download("console.key");
   $("makeBackup").onclick = () => vault("create");
   function select(id) {
-    $("apply").hidden = id === "net";
+    $("apply").hidden = id === "net" && !dirty;
     if (id === "backup") vault();
     for (const b of $("menu").children) {
       const yes = b.dataset.section === id;
@@ -535,12 +549,13 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
         : "未接入可选健康检查。",
     );
     dirty = false;
+    $("apply").classList.remove("primary");
   }
-  function leave() {
+  async function leave() {
     if (
       !$("preferences").hidden &&
       dirty &&
-      !confirm("离开将放弃未保存的更改，继续吗？")
+      !await window.miniConfirm("离开将放弃未保存的更改，继续吗？")
     )
       return false;
     dirty = false;
@@ -573,7 +588,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
         );
       }
       const revoke = button("撤销", async () => {
-        if (!confirm("撤销这个浏览器的授权，并断开其网页桌面？")) return;
+        if (!await window.miniConfirm("撤销这个浏览器的授权，并断开其网页桌面？")) return;
         try {
           showBrowsers(await api("trust/revoke", { id: record.id }));
           if (record.current) await eraseMac();
@@ -604,7 +619,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       .catch(() => put("dbStatus", "暂时不可用"));
   }
   $("apply").onclick = async () => {
-    if (!$("net").hidden) return;
+    if (!$("net").hidden && !dirty) return;
     $("apply").disabled = true;
     try {
       const ui = structuredClone(model.ui);

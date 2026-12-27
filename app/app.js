@@ -1,3 +1,7 @@
+const localStorage = {
+  getItem(key){try{return window.localStorage.getItem(key)}catch{return null}},
+  setItem(key,value){try{window.localStorage.setItem(key,value)}catch{}}
+};
 import { serviceTools } from "/services.mjs";
 import { operations } from "/ops.js";
 import { admin } from "/admin.js";
@@ -52,6 +56,18 @@ const el = (tag, text, cls) => {
   if (cls) e.className = cls;
   return e;
 };
+const themeButton=$("themeToggle");
+function setTheme(theme){
+  document.documentElement.dataset.theme=theme;
+  themeButton.textContent=theme==="dark"?"浅色":"深色";
+}
+if(themeButton){
+  setTheme(localStorage.getItem("mini.theme") || (matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"));
+  themeButton.onclick=()=>{
+    const theme=document.documentElement.dataset.theme==="dark"?"light":"dark";
+    setTheme(theme);localStorage.setItem("mini.theme",theme);
+  };
+}
 // Keep credential fields non-editable through initial rendering and dialog
 // autofocus. Unlock only the field the user actually interacts with.
 function guardForm(form) {
@@ -85,6 +101,29 @@ for (const dialog of document.querySelectorAll("dialog"))
 $("auth").addEventListener("close", () => {
   $("credentials").reset();
 });
+function recordPage(...args){try{history.replaceState(...args)}catch{}}
+function notify(message){
+  let toast=$("toast");
+  if(!toast){
+    toast=el("div","","toast");
+    toast.id="toast";toast.setAttribute("role","status");
+  }
+  (document.querySelector("dialog[open]")||document.body).append(toast);
+  toast.textContent=message;
+  clearTimeout(toast.timer);
+  toast.timer=setTimeout(()=>toast.remove(),5000);
+}
+window.miniConfirm = (message) => new Promise(resolve=>{
+  const modal=el("dialog","","miniConfirm"), actions=el("div","","row");
+  const cancel=el("button","取消"),go=el("button","继续","primary");
+  actions.append(cancel,go);
+  modal.append(el("h2","请确认"),el("p",message),actions);
+  cancel.onclick=()=>modal.close();
+  go.onclick=()=>modal.close("ok");
+  modal.onclose=()=>{modal.remove();resolve(modal.returnValue==="ok")};
+  document.body.append(modal);
+  modal.showModal();
+});
 let session = "",
   timer,
   busy = false,
@@ -104,6 +143,17 @@ async function api(path, data = {}, imageSession) {
     body: imageSession ? data : JSON.stringify(data),
   });
 
+  if(r.status===428 && !data.confirmation && session){
+    const version=routing;
+    const password=await stepUp("确认管理操作",({
+      "users/save":"保存 Samba 账号和权限变更",
+      save:"修改共享导出、访问权限或删除目录策略",
+      manage:"确认容器操作 · "+data.name+" · "+data.action,
+      "settings/save":"更改访问权限或服务检测目标",
+    })[path]||"请再次输入管理员密码");
+    if(!password||version!==routing)throw Error("操作已取消");
+    return api(path,{...data,confirmation:password});
+  }
   if (r.status === 401 && session) {
     forget();
     if (!$("panel").hidden || !$("viewer").hidden) location.reload();
@@ -157,7 +207,7 @@ if (loginChannel)
 function signOut() {
   loginChannel?.postMessage("logout");
   forget();
-  history.replaceState({}, "", location.pathname);
+  recordPage({}, "", location.pathname);
   location.reload();
 }
 async function start(id) {
@@ -497,7 +547,7 @@ $("channel").onclick = () =>
       "浏览器每 10 秒请求一次管理中心，显示最近 3 次 HTTP 往返时间的中位数。后台暂停。",
     ],
     ["颜色", "绿色 ≤ 50 ms，橙色 ≤ 150 ms，红色 > 150 ms 或请求失败。"],
-    ...addresses.map((h) => ["可用地址", "https://" + h]),
+    ...addresses.map((h) => [/^100\./.test(h)?"Tailnet 地址":/^\d+\./.test(h)?"本地地址":"域名", "https://" + h]),
   ]);
 function detail(c) {
   info(item(c)[0], [
@@ -532,7 +582,7 @@ function detail(c) {
       icon(a === "restart" ? "rotate-cw" : a === "stop" ? "square" : "play"),
     );
     btn.onclick = async () => {
-      if (busy || !confirm("确定" + btn.textContent + " " + c.name + "？"))
+      if (busy)
         return;
       busy = true;
       btn.disabled = true;
@@ -540,7 +590,7 @@ function detail(c) {
       try {
         await api("manage", { name: c.name, action: a });
       } catch (e) {
-        alert(e.message);
+        notify(e.message);
       } finally {
         busy = false;
         $("detail").close();
@@ -583,7 +633,7 @@ const nativeStates = {
 function nativeDetail(r) {
   info(r.name, [
     ["来源", "macOS · " + r.domain],
-    ["状态", state],
+    ["状态", nativeStatesProxy(r)],
     ["类型", r.mode],
     ["用途", r.description],
     ["标识", r.source],
@@ -624,7 +674,7 @@ function nativeGroup(project, rows, key) {
   group.ontoggle = () => {
     if (group.isConnected && !key) {
       projectState.set(id, group.open);
-      history.replaceState({ ...history.state, folds: [...projectState] }, "");
+      recordPage({ ...history.state, folds: [...projectState] }, "");
     }
   };
   for (const r of rows) {
@@ -648,6 +698,7 @@ function nativeGroup(project, rows, key) {
       badge,
       title,
       el("span", r.description),
+      el("small", r.mode||"本机"),
       el("small", r.source),
       icon("chevron-right"),
     );
@@ -754,6 +805,7 @@ function services() {
       );
       continue;
     }
+    const focusKey=area.contains(document.activeElement)?document.activeElement.dataset.service:null;
     area.replaceChildren(
       ...groups.map(([project, rows]) => {
         if (!compact && rows[0]?.native === true)
@@ -785,7 +837,7 @@ function services() {
             projectState.get(id) !== group.open
           ) {
             projectState.set(id, group.open);
-            history.replaceState(
+            recordPage(
               { ...history.state, folds: [...projectState] },
               "",
             );
@@ -803,7 +855,7 @@ function services() {
             el("b", title),
             el("small", label(c), okay(c) ? "good" : "stopped"),
           );
-          if (!c.manage) {
+          if (!c.manage && !rows.every(v=>!v.manage)) {
             const lock = icon("lock");
             lock.classList.add("lock");
             desc.lastChild.append(lock);
@@ -814,22 +866,25 @@ function services() {
           if (!compact)
             card.append(
               el("span", c.name),
-              el("small", c.image),
+              el("small", (c.endpoints||[]).map(p=>p[1]+"/"+p[3]).join(" · ")||c.networks?.join(", ")||"—"),
+              Object.assign(el("small", c.image),{title:c.image}),
               icon("chevron-right"),
             );
           card.onclick = () => detail(c);
+          card.dataset.service=c.name;
           body.append(card);
         }
         group.append(body);
         return group;
       }),
     );
+    if(focusKey)Array.from(area.querySelectorAll("[data-service]")).find(x=>x.dataset.service===focusKey)?.focus({preventScroll:true});
   }
 }
 function machine(v) {
   put("lan", v.network.lan || "—");
   put("tail", v.network.tail || "—");
-  const h = v.host;
+  const h = v.host?.unavailable ? null : v.host;
   put("chip", h ? h.chip + (h.cores ? " · " + h.cores + " 核" : "") : "—");
   put("physical", h ? gi(h.ram) + " GiB" : "—");
   put(
@@ -861,7 +916,9 @@ function machine(v) {
       const cell = el("div", "", "sensor");
       cell.append(el("small", k), el("strong", value));
       if ((i === 4 || i === 5) && value !== "—")
-        cell.classList.add("temperature");
+        cell.dataset.level=parseFloat(value)>=80?"hot":parseFloat(value)>=65?"warm":"normal";
+      const ratio=[h.cpu,h.gpu,h.used/h.ram][i];
+      if(Number.isFinite(ratio))cell.style.setProperty("--fill",Math.min(100,Math.max(0,ratio*100))+"%");
       return cell;
     }),
   );
@@ -882,7 +939,9 @@ $("stateFilter").onchange = () => {
 $("opsTab").onclick = () => navigate("/operations");
 $("search").oninput = () => {
   services();
-  remember();
+  if(!searchTimer)remember();
+  clearTimeout(searchTimer);
+  searchTimer=setTimeout(()=>{searchTimer=null;remember()},250);
 };
 function charts(v) {
   $("stats").replaceChildren(
@@ -903,12 +962,13 @@ function charts(v) {
         ),
       );
       const canvas = el("canvas", "");
-      canvas.width = 600;
-      canvas.height = 100;
+      const scale=Math.max(1,Math.min(3,devicePixelRatio||1));
+      canvas.width=600*scale;canvas.height=100*scale;
       const ctx = canvas.getContext("2d"),
-        x = (n) => 600 - (600 * (v.samples.length - 1 - n)) / 59,
+        x = (n) => 600 - (600 * (v.samples.length - 1 - n)) / Math.max(5,v.samples.length-1),
         y = (n) => 96 - n * 0.92;
-      ctx.strokeStyle = "#e8e9eb";
+      ctx.scale(scale,scale);
+      ctx.strokeStyle = "#8795a238";
       ctx.lineWidth = 1;
       for (let k = 1; k < 4; k++) {
         ctx.beginPath();
@@ -944,9 +1004,12 @@ function storage(v) {
         meta = el("div", "", "row"),
         title = el("b", d.name);
       title.prepend(icon(d.name === settings.cacheName ? "zap" : "hard-drive"));
-      bar.max = d.total;
-      bar.value = d.total - d.free;
-      row.append(title, el("b", Math.round((bar.value / bar.max) * 100) + "%"));
+      const known=d.total>0&&Number.isFinite(d.free);
+      bar.max=known?d.total:1;
+      bar.value=known?d.total-d.free:0;
+      const used=bar.value/bar.max;
+      bar.dataset.level=used>=.9?"hot":used>=.75?"warm":"normal";
+      row.append(title,el("b",known?Math.round(used*100)+"%":"—"));
       meta.append(
         el(
           "small",
@@ -1030,11 +1093,14 @@ function shareRows(p, compact) {
       row.append(icon("chevron-right"));
       row.onclick = async () => {
         if (compact && !(await navigate("/storage", { snapshot: p }))) return;
-        edit(i);
+        const j=compact?plan.shares.findIndex(x=>x.name===r.name):i;
+        if(j<0)return notify("目录已变更，请刷新后重新选择");
+        edit(j);
       };
       return row;
     }),
   );
+  if(p.unavailable){area.replaceChildren(el("small","目录策略暂不可用"));return;}
   if (!p.shares.length) {
     const empty = el("div", "", "empty"),
       btn = el("button", "新建目录");
@@ -1111,6 +1177,17 @@ async function refresh(snapshot = null) {
         : "缓存预算　" + budget(v.plan) + " / " + settings.cacheGiB + " GiB",
     );
     if (!$("overview").hidden) {
+      const job=v.host?.storage?.check, summary=$("diskSummary");
+      summary.hidden=job?.state!=="running" || !Number.isFinite(job?.percent);
+      if(!summary.hidden){
+        summary.querySelector("progress").value=job.percent;
+        summary.querySelector(".percent").textContent=job.percent.toFixed(2)+"%";
+        summary.querySelector("p").textContent=[
+          job.phase==="WRITE"?"全盘写入":job.phase==="READ_VERIFY"?"回读比对":"准备中",
+          Number.isFinite(job.speed)?job.speed.toFixed(1)+" MB/s":null,
+          Number.isFinite(job.temperature)?job.temperature+" °C":null
+        ].filter(Boolean).join("   ·   ");
+      }
       charts(v);
       storage(v);
       shareRows(v.plan, true);
@@ -1174,7 +1251,7 @@ function canonical() {
 }
 function remember() {
   if (!session || currentPath !== location.pathname || !currentPath) return;
-  history.replaceState(
+  recordPage(
     {
       ...history.state,
       scroll: scrollY,
@@ -1202,7 +1279,9 @@ window.addEventListener("pagehide", remember);
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
+let routeIndex=history.state?.routeIndex??0;
 window.addEventListener("popstate", () => {
+  if(canonical()===currentPath)return;
   if (session) navigate(canonical(), { restore: true });
 });
 async function navigate(
@@ -1213,23 +1292,28 @@ async function navigate(
   const section = sections[path];
   const sameForm =
     section && sections[currentPath] && !reload && !!tools.ready();
-  if (!sameForm && !tools.leave()) {
-    if (restore) history.pushState({}, "", currentPath);
+  if (!sameForm && !(await tools.leave())) {
+    if(restore){
+      const delta=routeIndex-(history.state?.routeIndex??0);
+      if(delta)history.go(delta);else recordPage(history.state,"",currentPath);
+    }
     return;
   }
   const version = ++routing;
   if (!restore) remember();
   const oldPath = currentPath;
   if (!restore && path !== currentPath) {
-    history.pushState({ fromPage: !!currentPath }, "", path);
+    history.pushState({ fromPage: !!currentPath, routeIndex:++routeIndex }, "", path);
   } else if (location.pathname !== path) {
-    history.replaceState(history.state, "", path);
+    recordPage(history.state, "", path);
   }
   const view = history.state || {};
+  routeIndex=view.routeIndex??0;
   currentPath = path;
   if (oldPath === "/desktop" && path !== "/desktop" && !$("viewer").hidden)
     teardownViewer();
-  for (const id of ["detail", "editor", "identity"]) $(id).close();
+  for(const id of ["detail","editor","identity","appSheet","stepUp"]) $(id)?.close("cancel");
+  document.querySelectorAll("dialog.miniConfirm").forEach(d=>d.close("cancel"));
   const area = section ? "preferences" : pages[path];
   if (area === "viewer") {
     if (!settings.desktop) {
@@ -1239,11 +1323,17 @@ async function navigate(
     return;
   }
   tab(area);
+  const nav=document.querySelector(".navrow nav .active");
+  if(nav){
+    const row=nav.parentElement;
+    if(nav.offsetLeft<row.scrollLeft||nav.offsetLeft+nav.offsetWidth>row.scrollLeft+row.clientWidth)
+      row.scrollLeft=Math.max(0,nav.offsetLeft+nav.offsetWidth/2-row.clientWidth/2);
+  }
   try {
     if (area === "opsPage") {
       await ops.show(path === "/operations" ? "monitor" : path.slice(1));
     } else if (area === "shares") {
-      const data = snapshot || (await api("shares"));
+      const data = await api("shares");
       if (version !== routing) return;
       plan = data;
       draw();
@@ -1273,7 +1363,7 @@ async function navigate(
     return true;
   } catch (e) {
     if (version === routing && session) {
-      alert(e.message);
+      notify(e.message);
       if (section) navigate("/dashboard", { restore: true });
     }
     return false;
@@ -1281,7 +1371,7 @@ async function navigate(
 }
 $("home").onclick = () => navigate("/dashboard");
 $("dockerTab").onclick = $("all").onclick = () => navigate("/services");
-$("search").addEventListener("input", remember);
+let searchTimer;
 $("shareTab").onclick = $("goShare").onclick = () => navigate("/storage");
 $("userTab").onclick = () => navigate("/users");
 $("settingsTab").onclick = () => navigate("/settings/general");
@@ -1496,6 +1586,10 @@ function drawDrives(host) {
     "verifyTitle",
     active ? (job.phase === "WRITE" ? "1 / 2　" : "2 / 2　") + phase : state,
   );
+  if(![job.percent,job.speed,job.seconds,job.done,job.total].every(Number.isFinite)){
+    put("verifyPercent","准备中"); $("verifyBar").removeAttribute("value");
+    $("verifyStats").replaceChildren();put("verifyTip","等待校验进程更新");return;
+  }
   put("verifyPercent", job.percent.toFixed(2) + "%");
   $("verifyBar").value = job.percent;
   $("verifyPanel").dataset.state = job.state;
@@ -1527,28 +1621,30 @@ function drawDrives(host) {
           : "未确认通过，请先检查任务日志。",
   );
 }
-let driveLoading = false;
+let driveLoading = false, savingShare=false, driveGeneration=0;
 async function updateDrives() {
   if (
     !$("drivePanel") ||
-    driveLoading ||
+    driveLoading || savingShare ||
     $("shares").hidden ||
     document.hidden ||
     !session
   )
     return;
   driveLoading = true;
+  const generation=driveGeneration;
   try {
     const v = await api("status");
+    if(generation!==driveGeneration)return;
     if ($("smbActual"))
       put("smbActual", v.smb ? "已检测到 SMB 端口" : "SMB 端口未监听");
     drawDrives(v.host);
     drawFileTasks(v.host?.storage?.tasks);
   } catch {
-    drawDrives(null);
-    drawFileTasks(null);
+    if(generation===driveGeneration)put("driveStamp","刷新失败 · 保留上次数据");
   } finally {
     driveLoading = false;
+    if(generation!==driveGeneration&&!savingShare)void updateDrives();
   }
 }
 setInterval(updateDrives, 30000);
@@ -1696,13 +1792,18 @@ function edit(i) {
 }
 $("cancel").onclick = () => $("editor").close();
 $("del").onclick = () => {
-  if (confirm("删除这条未启用的策略？")) save(true);
+  save(true);
 };
 $("edit").onsubmit = (e) => {
   e.preventDefault();
   save(false);
 };
 async function save(remove) {
+  if(savingShare)return;
+  const generation=routing;
+  savingShare=true;driveGeneration++;
+  const buttons=Array.from($("edit").querySelectorAll("button:not(:disabled)"));
+  buttons.forEach(b=>b.disabled=true);
   const data = {
     revision: plan.revision,
     index,
@@ -1721,13 +1822,14 @@ async function save(remove) {
           ? $("minFreeGiB").valueAsNumber
           : 0;
     if (!data.exportSMB) data.rw = data.ro = "";
-    plan = await api("save", data);
-    void updateDrives();
+    const next=await api("save", data);
+    if(generation!==routing)return;
+    plan=next;
     $("editor").close();
     draw();
   } catch (e) {
     put("alert", e.message);
-  }
+  } finally {savingShare=false;buttons.forEach(b=>b.disabled=false);void updateDrives();}
 }
 $("preview").onclick = async () => {
   try {
@@ -1847,7 +1949,7 @@ async function openViewer(version, retry = false) {
   clearInterval(latencyTimer);
   put("state", "连接中…");
   try {
-    const saved = localStorage.getItem("mini-desktop-quality");
+    const saved = window.miniCompatUntil>Date.now()?"compat":localStorage.getItem("mini-desktop-quality");
     if (["auto", "9", "6", "3", "compat"].includes(saved))
       $("quality").value = saved;
     let ticketRTT;
@@ -1996,7 +2098,7 @@ async function openViewer(version, retry = false) {
         const credentials = r.pendingConsent;
         r.pendingConsent = null;
         rememberMac(credentials, mediaID, current).catch((e) => {
-          if (current()) alert(e.message || "无法保存自动登录。");
+          if (current()) notify(e.message || "无法保存自动登录。");
         });
       }
       r.focus();
@@ -2005,7 +2107,7 @@ async function openViewer(version, retry = false) {
       if (!current() || rfb !== r) return;
       if (terminal) {
         closeViewer();
-        alert("Mac 登录失败或授权已撤销，请重新连接。");
+        notify("Mac 登录失败或授权已撤销，请重新连接。");
         return;
       }
       if (usedSaved && !r.wasLive) volatileMac = null;
@@ -2018,7 +2120,7 @@ async function openViewer(version, retry = false) {
     if (!current()) return;
     if (e.denied) {
       closeViewer();
-      alert(e.message);
+      notify(e.message);
       return;
     }
     retryDesktop("暂时无法连接");

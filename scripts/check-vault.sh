@@ -71,9 +71,13 @@ const post=(path,data={})=>new Promise((resolve,reject)=>{
  req.on("error",reject).end(JSON.stringify(data))
 })
 assert.equal((await post("/backup",{op:"list"})).code,401)
-token=(await post("/login",{username:"root",password:fs.readFileSync("secrets/access.txt","utf8").trim()})).id
+const original=fs.readFileSync("secrets/access.txt","utf8").trim()
+const confirmation=original.slice(0,32)
+token=(await post("/login",{username:"root",password:original})).id
+assert.equal((await post("/password",{current:original,password:confirmation})).code,200)
+token=(await post("/login",{username:"root",password:confirmation})).id
 assert.ok(token)
-assert.equal((await post("/users/save",{login:"fixture",label:"Test",create:true,enabled:true,password:"fixture-only-7926"})).code,200)
+assert.equal((await post("/users/save",{confirmation,login:"fixture",label:"Test",create:true,enabled:true,password:"fixture-only-7926"})).code,200)
 const settings=await post("/settings")
 assert.equal((await post("/settings/save",{...settings.ui,name:"Restore fixture",monitoring:{...settings.ui.monitoring,expectedHost:true}})).code,200)
 fs.copyFileSync("data/settings.json","bin/saved-settings.json")
@@ -89,7 +93,7 @@ try{
  page.setDefaultTimeout(7000)
  await page.goto("https://"+host+"/settings/backup")
  await page.click("#secret")
- await page.fill("#secret",fs.readFileSync("secrets/access.txt","utf8").trim())
+ await page.fill("#secret",confirmation)
  await page.click("#gate button")
  await page.getByRole("button",{name:"校验",exact:true}).first().click()
  await page.waitForFunction(()=>document.querySelector("#vaultNote").textContent.includes("完整性校验通过"))
@@ -98,13 +102,18 @@ try{
  for(const value of [true,false]){
     await page.setChecked("#autoConsoleBackup",value)
     await page.click("#apply")
+    if(!value){
+      await page.click("#stepPassword")
+      await page.fill("#stepPassword",confirmation)
+      await page.click("#stepUp .primary")
+    }
     await page.waitForFunction(()=>document.getElementById("prefResult").textContent.includes("已保存"))
     await page.reload()
     await page.waitForSelector("#vaultRows button")
     assert.equal(await page.isChecked("#autoConsoleBackup"),value)
  }
  assert.equal((await post("/files/backup",{current:"incorrect"})).code,403)
- assert.equal((await post("/files/backup",{current:fs.readFileSync("secrets/access.txt","utf8").trim()})).code,409)
+ assert.equal((await post("/files/backup",{current:confirmation})).code,409)
  console.log("Opt-in schedule persistence and file request guards passed")
  if(process.env.PREVIEW_DIR)await page.screenshot({path:process.env.PREVIEW_DIR+"/backup.png"})
  const other=await page.context().newPage()
@@ -114,7 +123,7 @@ try{
  await other.close()
  for(const [button,original] of [["#exportKey",process.env.MINI_VAULT_HOME+"/Recovery/console.key"],["#vaultRows button",process.env.MINI_VAULT_HOME+"/Archives/"+snapshot.checked]]){
   await page.locator(button).first().click()
-  await page.click("#stepPassword");await page.fill("#stepPassword",fs.readFileSync("secrets/access.txt","utf8").trim())
+  await page.click("#stepPassword");await page.fill("#stepPassword",confirmation)
   const download=page.waitForEvent("download")
   await page.click("#stepUp .primary")
   assert.deepEqual(fs.readFileSync(await (await download).path()),fs.readFileSync(original))

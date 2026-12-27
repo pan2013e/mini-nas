@@ -51,6 +51,9 @@ function keyAt(p) {
 export function collect(base) {
   const files = {},
     walk = (name) => {
+      // Existing archives stay readable. Never add independent IPC keys,
+      // replica passwords, bootstrap credentials or provider tokens to new ones.
+      if (name.startsWith("secrets/") && !["secrets/lan.crt","secrets/lan.key"].includes(name)) return;
       const file = path.join(base, name);
       const info = fs.lstatSync(file);
       if (info.isDirectory()) {
@@ -162,6 +165,10 @@ export function unpack(snapshot, target) {
 }
 // Production cannot silently fall back to an unlocked copy. No archive may
 // be published until the peer confirms the same live locks covered both reads.
+function sameFiles(a,b) {
+  const names=Object.keys(a);
+  return names.length===Object.keys(b).length && names.every(k=>a[k]===b[k]);
+}
 export async function lockedCollect(base, endpoint="/tdb-ipc/read.sock") {
   const socket = net.createConnection(endpoint);
   const timeout = setTimeout(() => socket.destroy(Error("TDB lock timeout")), 5000);
@@ -180,7 +187,7 @@ export async function lockedCollect(base, endpoint="/tdb-ipc/read.sock") {
         .map(n => n.slice(6)).sort();
       check(dbs.includes("private/passdb.tdb") && JSON.stringify(dbs)+"\n" === message,
         "Incomplete TDB manifest");
-      check(JSON.stringify(files) === JSON.stringify(collect(base)), "Configuration changed");
+      check(sameFiles(files,collect(base)), "Configuration changed");
       message = "";
       socket.write("Y");
     }
@@ -221,7 +228,7 @@ function start() {
     try {
       fs.writeFileSync(tmp, body, { mode: 0o600, flag: "wx", flush: true });
       const verified = decode(read(tmp, cap * 2), key);
-      check(JSON.stringify(files) === JSON.stringify(verified.files));
+      check(sameFiles(files,verified.files));
       fs.chownSync(tmp, uid, 0);
       fs.renameSync(tmp, file);
     } finally {

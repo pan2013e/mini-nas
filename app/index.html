@@ -854,7 +854,7 @@ SOFTWARE.
     <main id="login">
       <form autocomplete="off" id="gate">
         <div class="loginTop">
-          <div class="wordmark"><i></i>MINI<span>NAS</span></div>
+          <h1 class="wordmark"><i></i>MINI<span>NAS</span></h1>
           <div class="machine">
             <div class="lid">
               <svg class="ico" aria-hidden="true"><use href="#i-apple" /></svg>
@@ -892,8 +892,10 @@ SOFTWARE.
     <div id="panel" hidden>
       <header>
         <div class="wrap bar">
-          <div class="wordmark"><i></i>MINI<span>NAS</span></div>
+          <h1 class="wordmark"><i></i>MINI<span>NAS</span></h1>
           <div class="meta">
+            <span class="headState"><small id="stamp" role="status"></small><b id="system"></b></span>
+            <button id="themeToggle" type="button" aria-label="切换明暗主题">主题</button>
             <span
               ><small>服务器</small><span class="machineName">Mac</span></span
             ><span
@@ -1033,6 +1035,10 @@ SOFTWARE.
                 <span id="budgetMini"></span><span id="smb"></span>
               </div>
             </article>
+            <article id="diskSummary" class="diskSummary" hidden>
+              <div class="row"><h2>硬盘校验</h2><span class="percent"></span></div>
+              <progress max="100"></progress><p></p>
+            </article>
           </div>
         </div>
         <div id="opsPage" hidden>
@@ -1071,7 +1077,7 @@ SOFTWARE.
             <button data-scope="docker" aria-pressed="false">Docker <span id="containerCount"></span></button>
             <small id="nativeTime"></small>
           </div>
-          <article id="listSurface"><div id="list"></div></article>
+          <article id="listSurface"><div class="serviceHead"><span></span><span>服务 / 状态</span><span>名称 / 用途</span><span>端口 / 网络</span><span>镜像 / 来源</span><span></span></div><div id="list"></div></article>
           <div id="topology" hidden></div>
           <p>本机服务仅供查看。托管应用默认受保护，修改前需验证 root 身份。</p>
         </div>
@@ -1132,7 +1138,7 @@ SOFTWARE.
             <p id="fileTaskStatus" role="status"></p>
             <p id="fileMoveStatus"></p>
           </div>
-          <div class="storageLegend">
+          <details class="legendToggle"><summary>存储策略说明</summary><div class="storageLegend">
             <article>
               <h3>只写入硬盘 / 阵列</h3>
               <p>直接落盘，不占 SSD 缓存。适合媒体、归档和备份。</p>
@@ -1151,7 +1157,7 @@ SOFTWARE.
               </p>
             </article>
           </div>
-          <button id="preview">
+          </details><button id="preview">
             <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg>
             用 Samba 校验并预览策略
           </button>
@@ -1434,11 +1440,7 @@ SOFTWARE.
             </div>
           </form>
         </dialog>
-        <footer>
-          <div class="wrap row">
-            <span id="system"></span><span id="stamp" role="status"></span>
-          </div>
-        </footer>
+
       </main>
     </div>
     <dialog id="editor">

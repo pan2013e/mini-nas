@@ -27,7 +27,11 @@ args=[str(Path(app,'Contents','MacOS',info['CFBundleExecutable'])),str(Path.cwd(
 Path(temp).write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=args,KeepAlive=True,RunAtLoad=True,ThrottleInterval=15)))
 PY
 swiftc -O host/clipboard.swift -o "$bundle/Contents/MacOS/Mini NAS Input"
-codesign --force --sign - "$bundle"
+if test -f local/stable-signing; then
+  python3 host/media-sign.py sign "$bundle"
+else
+  codesign --force --sign - "$bundle"
+fi
 codesign --verify --strict "$bundle"
 plutil -lint "$plist.new"
 if [ -e "$app" ]; then
@@ -35,7 +39,7 @@ if [ -e "$app" ]; then
 fi
 cp -p "$plist" "$build/agent-backup.plist"
 if launchctl print "$domain/$label" >/dev/null 2>&1; then launchctl bootout "$domain/$label"; fi
-if [ -d "$app" ];then mv "$app" "$build/previous.app";fi
+if [ -d "$app" ];then mv "$app" "$build/previous.backup";fi
 mv "$bundle" "$app"
 mv "$plist.new" "$plist"
 touch bin/request-input-access

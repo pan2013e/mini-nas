@@ -1,3 +1,7 @@
+const localStorage = {
+  getItem(key){try{return window.localStorage.getItem(key)}catch{return null}},
+  setItem(key,value){try{window.localStorage.setItem(key,value)}catch{}}
+};
 import { desktopTools, textSync } from "./desktop-tools.mjs";
 // Adapter for the pinned noVNC 1.7 client. The handshake, authentication,
 // and desktop resolution remain unchanged. Input settings are local to this browser.
@@ -51,7 +55,7 @@ function workerZRLE(client, base) {
   const fail = () => {
     close();
     if (started && client._rfbConnectionState === "connected") {
-      localStorage.setItem("mini-desktop-quality", "compat");
+      window.miniCompatUntil=Date.now()+60000;
       client._fail("ZRLE worker failed");
     }
   };
@@ -949,10 +953,10 @@ function textTools(r, button, choice) {
   if (call) modes.push(["paste", "标点粘贴"]);
   let mode = localStorage.getItem("mini-punctuation");
   if (!modes.some(([k]) => k === mode) || mode === "paste") mode = "native";
-  const dropdown = choice("标点与全角输入", modes, mode, (v) => {
+  const dropdown = choice("标点与全角输入", modes, mode, async (v) => {
     if (
       v === "paste" &&
-      !confirm("将标点键作为粘贴快捷键，替换 Mac 剪贴板，仅本次连接生效。")
+      !(await (window.miniConfirm||window.confirm)("将标点键作为粘贴快捷键，替换 Mac 剪贴板，仅本次连接生效。"))
     ) {
       dropdown.value = mode;
       return;
@@ -1145,7 +1149,7 @@ function textTools(r, button, choice) {
       !r.commandLatched &&
       !r.winHeld.size &&
       isDigit(e.key);
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode===229) return;
     if (
       call &&
       e.code === "KeyV" &&
@@ -1916,15 +1920,15 @@ function fitDisplay(r, choice, menu, put) {
       ["fit", "跟随窗口 · 本次"],
     ],
     "off",
-    (v) => {
+    async (v) => {
       if (v === "off") {
         cancel();
         return;
       }
       if (
-        !confirm(
+        !(await (window.miniConfirm||window.confirm)(
           "临时调整 Mac 虚拟主屏幕分辨率，窗口可能移动。关闭选项或断开后恢复。",
-        )
+        ))
       ) {
         mode.value = "off";
         return;
@@ -2383,11 +2387,17 @@ function videoControls(r, choice, menu, put) {
         }
         displayed++;
         r.visualUpdate();
-        video.requestVideoFrameCallback(painted);
+        video.requestVideoFrameCallback?.(painted);
       };
-      video.requestVideoFrameCallback(painted);
+      if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(painted);
+      else {
+        const first=()=>{if(video.videoWidth&&video.videoHeight&&!r.videoActive)painted()};
+        video.addEventListener("loadeddata",first,{once:true});
+        video.addEventListener("playing",first,{once:true});
+        video.ontimeupdate=()=>{if(active===s)r.visualUpdate()};
+      }
       const receiver = pc.addTransceiver("video", { direction: "recvonly" });
-      const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs || [];
+      const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs || [];
       const h264 = codecs.filter(
         (c) =>
           c.mimeType.toLowerCase() === "video/h264" &&
@@ -2771,7 +2781,7 @@ function touchControls(r) {
         field.value === empty
       )
         return;
-      sendText(field.value.replace(empty, ""));
+      sendText(field.value.replaceAll(empty, ""));
       clear();
     });
   });
@@ -2812,7 +2822,7 @@ function touchControls(r) {
   on(field, "input", (e) => {
     if (ime || e.isComposing || typing.hidden || !e.isTrusted) return;
     if (e.inputType === "deleteContentBackward") sendKey(commands.erase);
-    else sendText(field.value.replace(empty, ""));
+    else sendText(field.value.replaceAll(empty, ""));
     clear();
   });
   on(field, "blur", () => {

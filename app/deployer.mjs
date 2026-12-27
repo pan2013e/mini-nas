@@ -225,8 +225,10 @@ export function deployer(
       op === "rollback" ? existing?.previous?.spec : (spec ?? existing?.spec);
     const ticket = previews.get(proof);
     const uid = existing?.uid || ticket?.uid || randomBytes(12).toString("hex");
-    const doc = compile(cat, draft, uid),
-      p = doc.name,
+    const retiring = editing && ["lock","unlock","stop","remove"].includes(op);
+    if(retiring)check(!spec,"不可在清理操作中修改模板");
+    const doc = retiring ? null : compile(cat,draft,uid),
+      p = retiring ? existing.project : doc.name,
       t = cat.templates.find((x) => x.id === draft.template);
     check(
       !protectedName(p) && !policy.protectedProjects.includes(draft.name),
@@ -429,6 +431,7 @@ export function deployer(
   return {
     owned,
     async handle(body) {
+      if(body?.op==="inventory")return perform(body);
       check(!busy, "已有部署任务，请稍候");
       busy = true;
       try {

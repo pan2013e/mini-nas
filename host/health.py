@@ -76,8 +76,11 @@ def main():
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=target, delete=False) as output:
         json.dump(data, output)
-    os.chmod(output.name, 0o644)
-    os.replace(output.name, target / "health.json")
+    try:
+        os.chmod(output.name, 0o644)
+        os.replace(output.name, target / "health.json")
+    finally:
+        Path(output.name).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

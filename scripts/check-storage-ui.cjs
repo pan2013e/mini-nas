@@ -8,7 +8,7 @@ const path = require("node:path");
     args: ["--disable-background-networking"],
   });
   try {
-    for (const width of [1280, 390]) {
+    for (const width of [1280, 820, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       page.setDefaultTimeout(5000);
       const errors = [];
@@ -210,6 +210,8 @@ const path = require("node:path");
         .click();
       assert.equal(await page.locator("#actions button").count(), 0);
       assert.match(await page.textContent("#actions"), /受保护/);
+      assert.doesNotMatch(await page.textContent("#info"),/object HTML/);
+      assert.ok(await page.evaluate(()=>{const nav=document.querySelector(".navrow nav");return nav.scrollHeight<=nav.clientHeight+1}));
       await page.click("#hide");
       assert.equal(
         await page.evaluate(

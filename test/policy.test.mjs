@@ -13,12 +13,14 @@ const rule = {
   project: "demo",
   service: "worker",
   image: "example/worker:1",
+  imageId:"sha256:"+"1".repeat(64),
 };
 const policy = config({ ...defaults, allow: [rule] });
 function sample(r) {
   return {
     Names: ["/" + r.name],
     Image: r.image,
+    ImageID:r.imageId,
     Labels: {
       "com.docker.compose.project": r.project,
       "com.docker.compose.service": r.service,
@@ -32,6 +34,8 @@ test("default deployment is read only", () => {
 });
 test("exact metadata required for lifecycle changes", () => {
   assert.equal(canManage(policy, sample(rule)), true);
+  assert.equal(canManage(policy, sample({...rule,imageId:"sha256:"+"2".repeat(64)})),false);
+  assert.equal(canManage({...policy,allow:[{...rule,imageId:undefined}]},sample(rule)),false);
   for (const field of Object.keys(rule))
     assert.equal(
       canManage(policy, sample({ ...rule, [field]: "different" })),
