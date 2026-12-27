@@ -63,7 +63,7 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 | `data/settings.json` | 网页保存的个性化设置，首次保存后创建 |
 | `data/root.json` | root 密码的随机盐和 scrypt 校验值，修改密码后撤销现有会话 |
 | Compose 的 `samba` 具名卷 | TDB、机器身份和稳定 UID 映射，包含敏感凭据 |
-| `data/shares.json` | 首次保存时创建的 SMB 策略草案，含只读与读写名单、模式、预算和小时 |
+| `data/shares.json` | 首次保存时创建的 SMB 策略草案，含数据盘编号、只读与读写名单、模式、预算和小时 |
 | `stats/host.json` | 可选的 macOS 资源快照。超过 95 秒后界面显示暂无近期采样 |
 | `secrets/` | 登录口令和 TLS 文件，限本地用户读取 |
 
@@ -226,7 +226,9 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，密码不放在策略 JSON 中。账号名与 UID 保持稳定，禁用不会删除文件。管理账号 root 不写入 Samba。账号组件启动时会禁用外部恢复的 root 或 UID 0 记录，配置和预览均明确设置 `invalid users = root`。预览时排除禁用用户，跳过没有可用账号的共享，并通过 `testparm` 做配置语法检查。
 
-共享和缓存策略仍是草案。本项目未启动 smbd，未监听 445，也不会创建文件夹、应用磁盘 ACL 或自动搬移文件。接入文件服务时必须沿用相同的 Samba 身份和 Unix UID 映射，验证实际挂载点和访问权限，不应将控制台作为文件传输中转站。
+默认部署只保存策略草稿，不发布 TCP 445、不创建共享目录、不搬移文件。存储页显示只读外置盘清单和可选验盘进度。硬盘直写、定时转存目录可以选择数据盘 1 或 2，缓存常驻目录只使用缓存卷。盘号是逻辑标识，不能据此推断物理盘位。
+
+[存储和 Samba 隔离测试](docs/storage.md)介绍如何用独立容器验证实际 SMB3 授权、模拟掉盘、测试离线转存及检查 OrbStack 跨 APFS 卷行为。实验服务不随管理 API 启动。
 
 ### 数据维护
 

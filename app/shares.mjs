@@ -9,11 +9,13 @@ export function load() {
   const obj = fs.existsSync(file)
     ? JSON.parse(fs.readFileSync(file, "utf8"))
     : { revision: 0, shares: [] };
+  obj.diskTargets = true;
   obj.shares = obj.shares.map((r) => {
     const exportSMB = exported(r);
     return {
       name: r.name,
       mode: r.mode,
+      target: r.mode === "ssd" ? "cache" : (r.target ?? "disk1"),
       size: r.size,
       hour: r.hour,
       exportSMB,
@@ -79,6 +81,8 @@ export function validate(rows, limit = 32) {
         "导出时至少授权一个账号，同一账号不能同时读写和只读。",
       );
     check(["direct", "ssd", "stage"].includes(mode), "缓存模式无效");
+    const target = mode === "ssd" ? "cache" : (r.target ?? "disk1");
+    check(mode === "ssd" || ["disk1", "disk2"].includes(target), "目标数据盘无效");
     const size = mode === "direct" ? 0 : Number(r.size);
     check(
       Number.isInteger(size) &&
@@ -104,6 +108,7 @@ export function validate(rows, limit = 32) {
       rw: rw.join(", "),
       ro: ro.join(", "),
       mode,
+      target,
       size,
       hour,
     };
@@ -118,7 +123,13 @@ export function update(data, limit = 32, members = []) {
   if (data.remove === true) {
     check(i >= 0, "请选择已有策略");
     rows.splice(i, 1);
-  } else rows[i === -1 ? rows.length : i] = data;
+  } else {
+    // Preserve placement for a browser still using an older cached editor.
+    rows[i === -1 ? rows.length : i] = {
+      ...data,
+      target: data.target ?? (rows[i]?.target === "disk2" ? "disk2" : "disk1"),
+    };
+  }
   const next = { revision: obj.revision + 1, shares: validate(rows, limit) };
   for (const row of next.shares) {
     if (
@@ -130,7 +141,7 @@ export function update(data, limit = 32, members = []) {
       check(members.includes(user), "请先创建 SMB 账号，再为它分配共享权限。");
   }
   persist(file, next);
-  return next;
+  return { ...next, diskTargets: true };
 }
 // Preview only. Never mount storage, create accounts or activate smbd from this process.
 export function render(rows, limit = 32) {

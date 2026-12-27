@@ -2802,3 +2802,15 @@ textarea {
 .opGraph canvas {
   margin-bottom: 5px;
 }
+
+.drivePanel { margin: 14px 0; }
+.driveLine, #verifyStats { flex-wrap: wrap; gap: 6px 16px; }
+.driveLine { padding-top: 12px; }
+.driveLine b { display: inline-flex; align-items: center; gap: 8px; }
+#verifyPanel { margin-top: 16px; border-top: 1px solid var(--rule); padding-top: 14px; }
+#verifyPanel strong { color: #c34b16; font-size: 18px; }
+#verifyPanel[data-state="passed"] strong { color: #087669; }
+#verifyPanel[data-state="stopped"] strong, #verifyPanel[data-state="stale"] strong { color: #ac3529; }
+#verifyPanel progress { display: block; width: 100%; margin: 10px 0; }
+#verifyStats { font-size: 13px; }
+#verifyTip { margin: 8px 0 0; color: var(--muted); font-size: 12px; }

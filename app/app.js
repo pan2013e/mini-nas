@@ -759,10 +759,13 @@ function budget(p) {
 }
 const targetName = (r) =>
   r.mode === "direct"
-    ? "硬盘 / 阵列"
+    ? diskLabel(r)
     : r.mode === "ssd"
       ? "仅缓存"
-      : "缓存 → 硬盘";
+      : "缓存 → " + diskLabel(r);
+function diskLabel(r) {
+  return r.target === "disk2" ? "数据盘 2" : r.target === "disk1" ? "数据盘 1" : "硬盘";
+}
 let memberRequest = 0;
 function toggleExport(row = {}) {
   const active = $("exportSMB").checked,
@@ -1014,6 +1017,7 @@ async function navigate(
       if (version !== routing) return;
       plan = data;
       draw();
+      void updateDrives();
     } else if (area === "usersPage") {
       await tools.loadUsers();
     } else if (section) {
@@ -1101,6 +1105,53 @@ $("reload").onclick = () => {
     400,
   );
 };
+function drawDrives(host) {
+  const info = host?.storage, list = $("driveList");
+  put("driveStamp", info ? new Date(host.at * 1000).toLocaleTimeString("zh-CN") + " 采样" : "暂无快照");
+  list.replaceChildren();
+  if (!info?.disks?.length) list.append(el("small", info?.disks ? "未检测到外置物理盘" : "暂时无法读取外置盘状态"));
+  for (const disk of info?.disks || []) {
+    const line = el("div", "", "row driveLine");
+    const name = el("b", disk.id + "　" + (disk.size / 1e12).toFixed(2) + " TB");
+    name.prepend(icon("hard-drive"));
+    line.append(name, el("small", disk.layout ? disk.layout + " · " + disk.partitions + " 个分区" : "未识别到分区"));
+    list.append(line);
+  }
+  const job = info?.check;
+  $("verifyPanel").hidden = !job;
+  if (!job) return;
+  const active = job.state === "running";
+  const phase = { WRITE: "写入测试数据", READ_VERIFY: "逐字节回读校验", PRECHECK: "设备核对" }[job.phase];
+  const state = { stopped: "已停止", passed: "全盘校验通过", stale: "进度中断，待确认" }[job.state];
+  put("verifyTitle", active ? (job.phase === "WRITE" ? "1 / 2　" : "2 / 2　") + phase : state);
+  put("verifyPercent", job.percent.toFixed(2) + "%");
+  $("verifyBar").value = job.percent;
+  $("verifyPanel").dataset.state = job.state;
+  const stats = [
+    "本阶段 " + (job.done / 1e9).toFixed(1) + " / " + (job.total / 1e9).toFixed(1) + " GB",
+    "平均 " + job.speed.toFixed(1) + " MB/s",
+    job.temperature == null ? "" : "最近盘温 " + job.temperature + " °C",
+    "耗时 " + Math.floor(job.seconds / 3600) + " 时 " + Math.floor(job.seconds / 60) % 60 + " 分",
+  ];
+  $("verifyStats").replaceChildren(...stats.filter(Boolean).map(t => el("span", t)));
+  put("verifyTip", active ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
+    : job.state === "passed" ? "测试数据已全部比对。尚未初始化文件系统。"
+    : "未确认通过，请先检查任务日志。");
+}
+let driveLoading = false;
+async function updateDrives() {
+  if (!$("drivePanel") || driveLoading || $("shares").hidden || document.hidden || !session) return;
+  driveLoading = true;
+  try {
+    const v = await api("status");
+    drawDrives(v.host);
+  } catch {
+    drawDrives(null);
+  } finally {
+    driveLoading = false;
+  }
+}
+setInterval(updateDrives, 30000);
 function draw() {
   $("config").hidden = true;
   const total = budget(plan);
@@ -1120,6 +1171,7 @@ $("mode").onchange = () => {
       stage: "仅规划定时转存。转存程序尚未启用。",
     }[$("mode").value],
   );
+  if ($("targetField")) $("targetField").hidden = !plan.diskTargets || $("mode").value === "ssd";
   $("cap").hidden = $("mode").value === "direct";
   $("schedule").hidden = $("mode").value !== "stage";
 };
@@ -1131,6 +1183,7 @@ function edit(i) {
   $("size").value = r.size || Math.min(4, settings.cacheGiB);
   $("hour").value = r.hour ?? 3;
   $("mode").value = r.mode || "direct";
+  if ($("diskTarget")) $("diskTarget").value = r.target === "disk2" ? "disk2" : "disk1";
   $("mode").onchange();
   $("del").hidden = i < 0;
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
@@ -1158,6 +1211,7 @@ async function save(remove) {
   for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
     data[id] = $(id).value;
   try {
+    if ($("diskTarget") && plan.diskTargets && data.mode !== "ssd") data.target = $("diskTarget").value;
     if (!data.exportSMB) data.rw = data.ro = "";
     plan = await api("save", data);
     $("editor").close();

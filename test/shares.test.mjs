@@ -58,3 +58,10 @@ assert.ok(!exported({}));
 assert.ok(!exported({ kind: "appdata" }));
 assert.ok(!exported({ kind: "smb", exportSMB: false }));
 assert.ok(exported({ kind: "smb" }));
+assert.equal(validate([rows[2]])[0].target, "disk1");
+assert.equal(validate([{ ...rows[2], target: "disk2" }])[0].target, "disk2");
+assert.equal(validate([{ ...rows[1], target: "disk1" }])[0].target, "cache");
+assert.equal(validate([{ ...rows[0], target: "disk2" }])[0].target, "disk2");
+for (const target of ["cache", "/Volumes/Evil", "../disk2", "disk3", true, 1]) {
+  assert.throws(() => validate([{ ...rows[2], target }]));
+}

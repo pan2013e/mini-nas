@@ -54,6 +54,12 @@ def main():
     folder.mkdir(mode=0o700, exist_ok=True)
     info = sample()
     info.update(counters())
+    try:
+        from storage_snapshot import snapshot
+        info['storage'] = snapshot()
+    except Exception:
+        # Inventory must never interrupt host metrics.
+        pass
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as tmp:
         json.dump(info, tmp, allow_nan=False)
     os.replace(tmp.name, folder / 'host.json')

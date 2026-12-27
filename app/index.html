@@ -1074,7 +1074,7 @@ SOFTWARE.
         <div id="shares" hidden>
           <section class="row">
             <div>
-              <small>存储规划　 /　SMB 未启用</small>
+              <small>目录策略　 /　SMB 未启用</small>
               <h1>存储与共享</h1>
             </div>
             <button id="new" class="primary">
@@ -1082,6 +1082,16 @@ SOFTWARE.
               新建目录
             </button>
           </section>
+          <article class="drivePanel" id="drivePanel">
+            <div class="row"><h2>外置硬盘</h2><small id="driveStamp">等待读取</small></div>
+            <div id="driveList"></div>
+            <div id="verifyPanel" hidden>
+              <div class="row"><b id="verifyTitle"></b><strong id="verifyPercent"></strong></div>
+              <progress id="verifyBar" aria-label="全盘写入与回读总进度" max="100"></progress>
+              <div class="row" id="verifyStats"></div>
+              <p id="verifyTip"></p>
+            </div>
+          </article>
           <div class="box storageSummary">
             <div class="row">
               <h2>SSD 缓存预算</h2>
@@ -1089,8 +1099,7 @@ SOFTWARE.
             </div>
             <progress max="32" value="0" id="allocated"></progress>
             <p>
-              仅保存目录计划。勾选「导出到
-              SMB」并授权后才会写入共享预览。文件服务与定时转存尚未启用。
+              预算仅用于规划，不会预留空间。当前保存为草稿，只有勾选导出并授权的目录才进入 Samba 预览。
             </p>
           </div>
           <div id="policies"></div>
@@ -1421,6 +1430,13 @@ SOFTWARE.
             <option value="stage">优先写入缓存，定时移入硬盘</option>
           </select></label
         >
+        <label id="targetField" hidden>目标数据盘（规划）
+          <select id="diskTarget">
+            <option value="disk1">数据盘 1</option>
+            <option value="disk2">数据盘 2</option>
+          </select>
+          <small>数据盘按卷身份绑定，与 macOS 临时盘号无关。修改策略不会搬迁文件。</small>
+        </label>
         <label id="cap"
           >缓存预算（GiB）<input
             autocomplete="off"
