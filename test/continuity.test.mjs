@@ -68,7 +68,13 @@ test("Recovery rejects tampering, wrong keys, unsafe paths and overwrites", (t) 
     ".env",
   ])
     writeFileSync(join(root, f), "{}");
+  for (const sub of ["msg.sock","msg.lock"]) {
+    mkdirSync(join(root,"samba/private",sub));
+    writeFileSync(join(root,"samba/private",sub,"123"),"transient");
+  }
   const files = collect(root);
+  assert.ok(!Object.keys(files).some(k => k.includes("/msg.")));
+  assert.ok(files["samba/private/passdb.tdb"]);
   assert.ok(!("data/trusted-browsers.json" in files));
   const key = randomBytes(32),
     archive = seal(files, key);
