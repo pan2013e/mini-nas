@@ -93,14 +93,80 @@ def same_path(base,parts,expected):
         os.close(current)
 
 
+def tier_transfer(row, bindings, counts, settle):
+    import errno
+    import socket
+    import struct
+    key = hashlib.sha256(row['name'].encode()).hexdigest()
+    mount = '/run/samba/tier-' + key
+    require(' '+mount+' fuse.tierfs ' in Path('/proc/mounts').read_text(), 'TierFS offline')
+    endpoint = str(STATE / ('tierfs-' + key) / 'move.sock')
+    skipped = {errno.EBUSY:'busy', errno.EAGAIN:'changed', errno.ENOENT:'changed',
+               errno.EEXIST:'conflict', errno.EMLINK:'unsafe', errno.EPERM:'unsafe'}
+    last = time.monotonic()
+
+    def walk(fd, prefix, depth):
+        nonlocal last
+        require(depth <= 64, 'depth limit')
+        # Snapshot names before issuing moves, which mutate the directory.
+        for name in os.listdir(fd):
+            if time.monotonic() - last > .25:
+                guard(bindings)
+                last = time.monotonic()
+            path = prefix + b'/' + os.fsencode(name)
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                counts['changed'] += 1
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                try:
+                    sub = os.open(name, DIRECTORY, dir_fd=fd)
+                except (FileNotFoundError, NotADirectoryError):
+                    counts['changed'] += 1
+                    continue
+                try:
+                    require(os.path.samestat(info,os.fstat(sub)) and
+                            info.st_dev == os.fstat(fd).st_dev, 'nested or changed directory')
+                    walk(sub, path, depth+1)
+                finally:
+                    os.close(sub)
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or len(path) >= 4096:
+                counts['unsafe'] += 1
+                continue
+            if time.time() - info.st_mtime < settle:
+                counts['recent'] += 1
+                continue
+            # Only the owning daemon can check handles and commit a move.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+                sock.connect(endpoint)
+                require(sock.send(path) == len(path), 'short request')
+                rc, = struct.unpack('=i', sock.recv(4))
+            if rc == 0:
+                counts['moved'] += 1
+                counts['bytes'] += info.st_size
+            elif -rc in skipped:
+                counts[skipped[-rc]] += 1
+            else:
+                raise OSError(-rc, 'TierFS publication stopped')
+    with opened(ROOT/'cache') as cache, opened(row['name'], DIRECTORY, cache) as directory:
+        walk(directory, b'', 0)
+    guard(bindings)
+    return counts
+
+
 def transfer(row, bindings, *, settle=600, pace=None):
     require(row['mode']=='stage' and row['exportSMB'] is True and
             row['target'] in ('disk1','disk2'), 'not a managed SMB share')
     name=row['name']
     require(name and '/' not in name and name not in ('.','..'), 'bad root')
-    view=View(name)
     counts=dict(moved=0,busy=0,recent=0,conflict=0,changed=0,unsafe=0,bytes=0)
     guard(bindings)
+    if bindings.get('stageDriver')=='tierfs':
+        return tier_transfer(row, bindings, counts, settle)
+    require(bindings.get('stageDriver','unionfs')=='unionfs','unknown storage driver')
+    view=View(name)
     def check():
         guard(bindings)
 

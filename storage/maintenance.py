@@ -47,10 +47,26 @@ def main(argv):
       const normalized=validate(rows,JSON.parse(fs.readFileSync('/policy/bindings.json')).cacheGiB);
       if(normalized.some((r,i)=>r.name!==rows[i].name || r.target!==rows[i].target || r.target==='auto')) process.exit(2);
     """],check=True)
+    if argv and argv[0] in ('maintain','backup','reconcile'):
+        # Never let the legacy offline mover bypass an unresolved TierFS transaction.
+        from tiercheck import pending
+        for state in STATE.glob('tierfs-*'):
+            issues=pending(state)
+            if argv==['reconcile'] and bindings.get('stageDriver')=='tierfs':
+                # Mount-time replay owns these records. No other job may touch them.
+                require('incomplete write' not in issues,'incomplete write needs review')
+            else:
+                require(not issues,'resolve TierFS state first')
     if argv==['reconcile']:
         from recovery import reconcile
         for row in plan['shares']:
             if row['mode']=='stage':
+                # Only the legacy/offline mover creates .mini-transfer-* aliases.
+                # Leave shares with pending TierFS journals to daemon replay.
+                from hashlib import sha256
+                state=STATE/('tierfs-'+sha256(row['name'].encode()).hexdigest())
+                if state.is_dir() and pending(state):
+                    continue
                 print(reconcile(ROOT,row,lambda:guard(bindings)))
         return
     if argv==['verify-ready']:

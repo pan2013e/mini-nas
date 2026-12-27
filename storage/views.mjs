@@ -59,8 +59,57 @@ function scaffold(hot, cold, lazy, depth = 0) {
   }
 }
 
-export function view(name, hot, cold, create, minBytes=0, volumeKeys=[]) {
+export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], bindings={}) {
   const id = createHash("sha256").update(name).digest("hex");
+  const state = "/work/tierfs-" + id;
+  if (bindings.stageDriver === "tierfs") {
+    const path = "/run/samba/tier-" + id;
+    const lease = "/run/samba/lease-" + id;
+    if (create) {
+      if (fs.existsSync("/work/rename-" + id) ||
+          fs.readdirSync("/work").some(n => n.startsWith("incomplete-")))
+        throw Error("resolve legacy transaction or partial write first");
+      if (!Number.isSafeInteger(minBytes) || minBytes < 0 || minBytes % 1048576)
+        throw Error("invalid free space threshold");
+      const second = cold || "/run/samba/empty-" + id;
+      if (!cold && create !== "mount") fs.mkdirSync(second, { mode: 0o700 });
+      fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+      if (!fs.lstatSync(state).isDirectory()) throw Error("unsafe TierFS state");
+      if (create !== "mount") fs.mkdirSync(path, {mode: 0o700});
+      const env = { PATH: "/usr/bin:/bin", TIER_CACHE_ID: volumeKeys[0],
+        TIER_TELEMETRY: bindings.tierTelemetry === true ? "1" : "0",
+        TIER_PASSTHROUGH: "read" };
+      if (cold) env.TIER_DATA_ID = volumeKeys[1];
+      else env.TIER_SINGLE = "1";
+      const key = createHash("sha256").update(JSON.stringify([name,hot,cold,volumeKeys])).digest("hex");
+      const args = [hot,second,state,path,key,String(minBytes/1048576),
+        "600","0",String(bindings.moveMiB ?? 64),"100"];
+      if (create !== "mount") {
+        if (["rename","publish"].some(f => fs.existsSync(state+"/"+f)))
+          execFileSync("/usr/bin/tierfs", args, {env:{...env,TIER_RECOVER_ONLY:"1"},timeout:120000});
+        execFileSync("python3", ["-B","/storage/tiercheck.py",hot,second], {timeout:120000});
+        if (create === "preflight") return hot;
+      }
+      if (process.env.STORAGE_PROFILE === "approved") {
+        checkLease(bindings,JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
+        fs.writeFileSync(lease,"",{mode:0o600,flag:"wx"});
+        env.TIER_HOST_LEASE=lease;
+      }
+      execFileSync("/usr/bin/tierfs", args, {env:{...env,TIER_BACKGROUND:"1"},timeout:120000,stdio:"inherit"});
+    }
+    if (!fs.readFileSync("/proc/mounts","utf8").includes(" "+path+" fuse.tierfs "))
+      throw Error("TierFS unavailable");
+    if (!create && process.env.STORAGE_PROFILE === "approved") {
+      const now = new Date();
+      fs.utimesSync(lease,now,now);
+    }
+    return path;
+  }
+  if (bindings.stageDriver !== undefined && bindings.stageDriver !== "unionfs")
+    throw Error("unknown storage driver");
+  if (create && fs.existsSync(state) && fs.readdirSync(state).some(f =>
+      f === "rename" || f === "publish" || f.startsWith("incomplete-")))
+    throw Error("resolve TierFS state before rollback");
   const path = "/run/samba/union-" + id;
   if (create) {
     if(!Number.isSafeInteger(minBytes)||minBytes<0)throw Error("invalid free space threshold");

@@ -15,7 +15,7 @@ view=(-e UNIFIED_VIEW=0)
 if [[ "${UNIFIED_VIEW:-0}" = 1 ]]; then
   view=(--device /dev/fuse --cap-add SYS_ADMIN -e UNIFIED_VIEW=1)
 fi
-docker run "${view[@]}" --pull=never --rm --init --network none --hostname mininas --add-host mininas:127.0.0.1 --dns 127.0.0.1 --pids-limit 96 --memory 320m \
+docker run -e TEST_DRIVER "${view[@]}" --pull=never --rm --init --network none --hostname mininas --add-host mininas:127.0.0.1 --dns 127.0.0.1 --pids-limit 96 --memory 320m \
   --tmpfs /volumes/disk1 --tmpfs /volumes/disk2 "${cache[@]}" \
   --tmpfs /work --tmpfs /var/lib/samba --tmpfs /policy --tmpfs /ipc --tmpfs /run/samba \
   --mount "type=bind,src=$PWD/storage,dst=/storage,readonly" \

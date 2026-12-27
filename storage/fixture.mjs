@@ -102,7 +102,7 @@ try {
   for (const login of members)
     assert.equal(await account(login, login !== "disabled"), 200);
   assert.equal(await account("root", true), 400);
-  const bindings = { approvedRevision: 4, cacheGiB: 32, volumes: {} };
+  const bindings = { stageDriver: process.env.TEST_DRIVER || "tierfs", approvedRevision: 4, cacheGiB: 32, volumes: {} };
   const shares = [];
   for (const [target, name] of [
     ["disk1", "Files"],

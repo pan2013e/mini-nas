@@ -39,7 +39,13 @@ def check(tmp,cache_lab=None):
         (p/'.mini-nas-volume').write_text(tokens[i])
         cfg['bindings'][i]=dict(mount=str(p.parent))
     digest=secrets.token_hex(32)
-    bindings=dict(volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
+    # Legacy instrumentation hooks Python os.link and the nasgate lock ABI.
+    legacy=any(os.getenv(key)=='1' for key in ('CRASH_FIXTURE','STORAGE_BENCH'))
+    driver=os.getenv('TEST_DRIVER','unionfs' if legacy else 'tierfs')
+    assert not legacy or driver=='unionfs'
+    assert driver in ('tierfs','unionfs')
+    runtime=os.getenv('TEST_RUNTIME','mini-nas-storage:runtime')
+    bindings=dict(stageDriver=driver,tierTelemetry=True,volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
     row=dict(name='Team',target='disk1',mode='stage',hour=0,size=4,minFreeGiB=4,exportSMB=True,ro='',rw='editor',replica=True,secondary='disk2')
     daily=dict(row,mode='direct',name='Daily',target='disk2',replica=False)
     daily.pop('secondary')
@@ -50,6 +56,8 @@ def check(tmp,cache_lab=None):
     signal(True)
     spec=ctl.manifest(cfg,set(ctl.SLOTS),True,True)
     services=spec['services']
+    for service in services.values():
+        service['image']=runtime
     if os.getenv('STORAGE_BENCH')=='1':
         services['files']['image']='mini-nas-storage:bench'
         services['files']['tmpfs'].append('/fixture-benchmark')
@@ -78,7 +86,7 @@ def check(tmp,cache_lab=None):
     try:
         run('docker','run','--rm','--network','none','-i','-v',accounts+':/var/lib/samba',
             '--mount','type=bind,src='+str(root/'accounts/smb.conf')+',dst=/etc/samba/smb.conf,readonly',
-            'mini-nas-storage:runtime','sh','-ec',"""
+            runtime,'sh','-ec',"""
             mkdir -p /var/lib/samba/private
             echo 'editor:!:20000:100::/nonexistent:/sbin/nologin' >> /etc/passwd
             echo '{"users":[{"login":"editor","uid":20000}]}' >/var/lib/samba/identities.json
@@ -108,10 +116,10 @@ def check(tmp,cache_lab=None):
             client.stdin.flush()
             proof=python("""
 import os,time
-from online import View
-v=View('Team')
+from pathlib import Path
+procs=[p for p in Path('/proc').glob('[0-9]*') if os.path.basename(os.path.realpath(p/'exe')) in ('tierfs','unionfs')]
 for _ in range(40):
-    if any(os.path.realpath(path)=='/volumes/cache/Team/held' for path in (v.proc/'fd').iterdir()):
+    if any(os.path.realpath(path)=='/volumes/cache/Team/held' for proc in procs for path in (proc/'fd').iterdir()):
         print('OPEN'); break
     time.sleep(.1)
 """)
@@ -209,7 +217,7 @@ online.run(True)
         run('docker','volume','rm',accounts)
 
 with tempfile.TemporaryDirectory(dir=Path.cwd(),prefix='.disposable-files-') as tmp:
-    if os.getenv('INTERNAL_APFS_LAB') and (os.getenv('STORAGE_BENCH')=='1' or os.getenv('CRASH_FIXTURE')=='1'):
+    if os.getenv('INTERNAL_APFS_LAB'):
         from drive_state import info
         cache=Path(os.environ['INTERNAL_APFS_LAB']).resolve(strict=True)
         meta=info(cache)

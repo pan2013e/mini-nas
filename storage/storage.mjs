@@ -126,12 +126,12 @@ export function compile(
         fs.statSync(path).ino,
       ]);
       path = view(row.name, hot, path, options.create, row.minFreeGiB * 2**30,
-        [bindings.volumes.cache, id]);
+        [bindings.volumes.cache, id], bindings);
     } else if (options.live && fs.statSync(path).gid !== 100) {
       // OrbStack may map APFS ownership to 0:0 even after chown. Project
       // *only* the exported folder as group users, retaining its mode bits.
       fingerprints.set("direct:" + row.name, fs.statSync(path).ino);
-      path = view(row.name, path, null, options.create);
+      path = view(row.name, path, null, options.create, 0, [id], bindings);
     }
     const inode = fs.statSync(path);
     const key = inode.dev + ":" + inode.ino;
@@ -208,11 +208,14 @@ function load(create = false) {
       }
     }
   }
-  return compile(read("/policy/shares.json"), b, identities(), "/volumes", {
-    live,
-    create,
-    union: process.env.UNIFIED_VIEW === "1",
-  });
+  const plan = read("/policy/shares.json"), members = identities();
+  const options = {live, create, union: process.env.UNIFIED_VIEW === "1"};
+  if (create && b.stageDriver === "tierfs") {
+    // Finish all slow tree scans before arming the first short daemon lease.
+    compile(plan, b, members, "/volumes", {...options,create:"preflight"});
+    options.create = "mount";
+  }
+  return compile(plan, b, members, "/volumes", options);
 }
 
 function serve() {
@@ -221,6 +224,7 @@ function serve() {
     "validation requires network_mode: none",
   );
   const { config, signature } = load(true);
+  if (live && signature !== load().signature) throw Error("storage changed during admission");
   const file = "/run/samba/verified.conf";
   fs.writeFileSync(file, config, { mode: 0o600, flag: "wx" });
   execFileSync("testparm", ["-s", file], { timeout: 5000, stdio: "pipe" });

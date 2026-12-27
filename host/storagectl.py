@@ -159,7 +159,8 @@ def approve(cfg, revision):
     require(plan['revision']==revision,'policy changed')
     ids=cfg['bindings']
     current=bound(ids)
-    pins=read(POLICY/'bindings.json')['pins'] if (POLICY/'bindings.json').exists() else {}
+    previous=read(POLICY/'bindings.json') if (POLICY/'bindings.json').exists() else {}
+    pins=previous.get('pins',{})
     plan['shares']=place(plan['shares'],current,pins)
     require(plan['shares'],'empty plan')
     slots=set()
@@ -181,6 +182,12 @@ def approve(cfg, revision):
     rate=cfg.get('moveMiB',64)
     require(type(rate) is int and 1<=rate<=1024,'invalid moveMiB')
     binding['moveMiB']=rate
+    default_driver=previous.get('stageDriver','unionfs') if previous else 'tierfs'
+    driver=cfg.get('stageDriver',default_driver)
+    require(driver in ('tierfs','unionfs'),'invalid stageDriver')
+    telemetry=cfg.get('tierTelemetry',True)
+    require(type(telemetry) is bool,'invalid tierTelemetry')
+    binding.update(stageDriver=driver,tierTelemetry=telemetry)
     replica=any(r.get('replica') for r in plan['shares'])
     if replica:
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and

@@ -10,7 +10,11 @@ RUN apk add --no-cache build-base fuse3-dev
 COPY gate.c placement.h rename.h /tmp/
 RUN cc -O2 -Wall -Wextra -Werror -shared -fPIC /tmp/gate.c -lfuse3 -o /tmp/libfusemod_nasgate.so
 RUN cc -O2 -Wall -Wextra -Werror -DMINI_REPLAY /tmp/gate.c -lfuse3 -o /tmp/mini-replay
+FROM gate-builder AS tier-builder
+COPY tierfs/*.c tierfs/*.h /build/
+RUN cc -std=gnu11 -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -pthread /build/tierfs.c -lfuse3 -o /tmp/tierfs
 FROM storage AS guarded
+COPY --from=tier-builder /tmp/tierfs /usr/bin/
 COPY --from=gate-builder /tmp/libfusemod_nasgate.so /usr/lib/
 COPY --from=gate-builder /tmp/mini-replay /usr/bin/
 FROM guarded AS integration
