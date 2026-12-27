@@ -2814,3 +2814,37 @@ textarea {
 #verifyPanel progress { display: block; width: 100%; margin: 10px 0; }
 #verifyStats { font-size: 13px; }
 #verifyTip { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+
+.driveHealth { margin-top:12px; padding:14px 16px; border:1px solid var(--rule); border-radius:10px; }
+.driveHealth .row { gap:6px; flex-wrap:wrap; overflow-wrap:anywhere; }
+.driveHealth .row span { font-size:13px; color:#ac3529; }
+.driveHealth[data-level="ok"] .row span { color:#087669; }
+.driveHealth canvas { display:block; width:100%; height:50px; margin:6px 0; background:linear-gradient(transparent 48%,var(--rule) 49%,transparent 52%); }
+.smartMetrics { display:grid; grid-template-columns:repeat(6,1fr); gap:10px; margin-top:12px; }
+.smartMetrics b { display:block; font-size:18px; overflow-wrap:anywhere; }
+@media(max-width:760px) {
+  .smartMetrics { grid-template-columns:repeat(3, minmax(0,1fr)); }
+  .driveHealth { padding:12px; }
+}
+.serviceScope { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 14px; }
+.serviceScope button { font-size:13px; padding:7px 12px; }
+.serviceScope button[aria-pressed=true] { background:#262b33; border-color:#262b33; color:#fff; }
+.serviceScope small { margin-left:auto; }
+.serviceScope span { opacity:.8; font-variant-numeric:tabular-nums; }
+#list .hostGroup summary { background:#f1f6f8; }
+#list .nativeService .ico { flex-shrink:0; }
+#list .nativeService small .ico { width:12px; height:12px; margin-left:5px; color:#78818b; }
+#list .nativeService b { overflow-wrap:anywhere; }
+@media(max-width:760px){
+ .serviceScope { gap:5px; }
+ .serviceScope button { padding:6px 9px; }
+ .serviceScope small { width:100%; margin-top:5px; }
+ #dockerPage #search { flex-basis:100%; }
+ .hostGroup summary b { font-size:12px; }
+}
+
+@media(max-width:560px) {
+  .hostGroup summary { flex-wrap:wrap; }
+  .hostGroup summary b { flex:1 0 60%; }
+  .hostGroup summary small { order:2; flex-basis:100%; padding-left:23px; }
+}

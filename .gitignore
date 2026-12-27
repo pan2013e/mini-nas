@@ -18,3 +18,5 @@ __pycache__/
 /compose.override.yml
 /clip-ipc/
 /host/rtc/rtc
+/storage-runtime/
+/.disposable-files-*/

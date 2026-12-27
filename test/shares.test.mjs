@@ -65,3 +65,23 @@ assert.equal(validate([{ ...rows[0], target: "disk2" }])[0].target, "disk2");
 for (const target of ["cache", "/Volumes/Evil", "../disk2", "disk3", true, 1]) {
   assert.throws(() => validate([{ ...rows[2], target }]));
 }
+const protectedRow = { ...rows[2], replica: true, target: "auto" };
+assert.equal(validate([protectedRow])[0].replica, true);
+assert.equal(validate([protectedRow])[0].target, "auto");
+assert.throws(() => validate([{ ...protectedRow, replica: "true" }]));
+const { checkLease } = await import("../storage/views.mjs");
+const approved = {
+  planHash: "approved",
+  volumes: { disk1: "token" },
+  uuids: { disk1: "sample" },
+};
+const lease = { at: 50, planHash: "approved", volumes: { disk1: "sample" } };
+checkLease(approved, lease, 100);
+for (const bad of [
+  { at: 1 },
+  { at: 130 },
+  { planHash: "old" },
+  { volumes: { disk1: "other" } },
+]) {
+  assert.throws(() => checkLease(approved, { ...lease, ...bad }, 100));
+}

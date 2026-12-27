@@ -1,5 +1,6 @@
-// Standalone Samba runner for isolated validation. No web endpoint, Docker
+// Standalone Samba worker. No web endpoint, Docker
 // socket, implicit exports, host paths from the browser or disk creation.
+import { checkLease, view } from "./views.mjs";
 import fs from "node:fs";
 import { networkInterfaces } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -68,7 +69,13 @@ function identities() {
   return enabled;
 }
 
-export function compile(plan, bindings, members, base = "/volumes") {
+export function compile(
+  plan,
+  bindings,
+  members,
+  base = "/volumes",
+  options = {},
+) {
   check(
     Number.isSafeInteger(plan.revision) &&
       plan.revision >= 0 &&
@@ -94,7 +101,10 @@ export function compile(plan, bindings, members, base = "/volumes") {
       ro = filter(row.ro);
     if (!rw && !ro) continue;
     // Do not publish half the namespace while the merged view is unverified.
-    check(row.mode !== "stage", "staged SMB requires a verified unified view");
+    check(
+      row.mode !== "stage" || options.union,
+      "staged SMB requires a verified unified view",
+    );
     const root = base + "/" + row.target;
     const id = bindings.volumes[row.target];
     if (!fingerprints.has(row.target)) {
@@ -102,7 +112,26 @@ export function compile(plan, bindings, members, base = "/volumes") {
       seen.add(id);
       fingerprints.set(row.target, volume(root, id));
     }
-    const path = directory(root, row.name);
+    let path = directory(root, row.name);
+    if (row.mode === "stage") {
+      const cache = base + "/cache";
+      if (!fingerprints.has("cache")) {
+        check(!seen.has(bindings.volumes.cache), "duplicate cache");
+        seen.add(bindings.volumes.cache);
+        fingerprints.set("cache", volume(cache, bindings.volumes.cache));
+      }
+      const hot = directory(cache, row.name);
+      fingerprints.set("stage:" + row.name, [
+        fs.statSync(hot).ino,
+        fs.statSync(path).ino,
+      ]);
+      path = view(row.name, hot, path, options.create);
+    } else if (options.live && fs.statSync(path).gid !== 100) {
+      // OrbStack may map APFS ownership to 0:0 even after chown. Project
+      // *only* the exported folder as group users, retaining its mode bits.
+      fingerprints.set("direct:" + row.name, fs.statSync(path).ino);
+      path = view(row.name, path, null, options.create);
+    }
     const inode = fs.statSync(path);
     const key = inode.dev + ":" + inode.ino;
     check(
@@ -120,7 +149,7 @@ export function compile(plan, bindings, members, base = "/volumes") {
   netbios name = MININAS
   smb ports = 445
   bind interfaces only = yes
-  interfaces = lo
+  interfaces = ${options.live ? "lo eth0" : "lo"}
   disable netbios = yes
   disable spoolss = yes
   passdb backend = tdbsam
@@ -140,27 +169,73 @@ export function compile(plan, bindings, members, base = "/volumes") {
   return { config, signature: JSON.stringify([[...fingerprints], [...paths]]) };
 }
 
-function load() {
+const live = process.env.STORAGE_PROFILE === "approved";
+function load(create = false) {
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
-  return compile(
-    read("/policy/shares.json"),
-    read("/policy/bindings.json"),
-    identities(),
-  );
+  const b = read("/policy/bindings.json");
+  if (live) {
+    checkLease(b, read("/guard/check.json"));
+    if (create) {
+      const passwd = fs
+        .readFileSync("/etc/passwd", "utf8")
+        .split("\n")
+        .map((l) => l.split(":"));
+      for (const { login, uid } of read("/var/lib/samba/identities.json")
+        .users) {
+        check(
+          /^[a-z][a-z0-9_-]{0,30}$/.test(login) &&
+            Number.isInteger(uid) &&
+            uid >= 20000 &&
+            uid < 60000,
+          "invalid principal",
+        );
+        const match = passwd.find(
+          (r) => r[0] === login || r[2] === String(uid),
+        );
+        if (match)
+          check(
+            match[0] === login &&
+              match[2] === String(uid) &&
+              match[6] === "/sbin/nologin",
+            "identity conflict",
+          );
+        else {
+          const line = login + ":!:" + uid + ":100::/nonexistent:/sbin/nologin";
+          fs.appendFileSync("/etc/passwd", line + "\n");
+          passwd.push(line.split(":"));
+        }
+      }
+    }
+  }
+  return compile(read("/policy/shares.json"), b, identities(), "/volumes", {
+    live,
+    create,
+    union: process.env.UNIFIED_VIEW === "1",
+  });
 }
 
 function serve() {
   check(
-    Object.keys(networkInterfaces()).every((name) => name === "lo"),
+    live || Object.keys(networkInterfaces()).every((name) => name === "lo"),
     "validation requires network_mode: none",
   );
-  const { config, signature } = load();
+  const { config, signature } = load(true);
   const file = "/run/samba/verified.conf";
   fs.writeFileSync(file, config, { mode: 0o600, flag: "wx" });
   execFileSync("testparm", ["-s", file], { timeout: 5000, stdio: "pipe" });
-  const child = spawn("smbd", ["-F", "--no-process-group", "-s", file], {
-    stdio: "inherit",
-  });
+  const child = spawn(
+    "capsh",
+    [
+      "--drop=cap_sys_admin",
+      "--shell=/bin/sh",
+      "--",
+      "-c",
+      "exec smbd -F --no-process-group -s /run/samba/verified.conf",
+    ],
+    {
+      stdio: "inherit",
+    },
+  );
   const stop = () => child.kill("SIGTERM");
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Explicit local deployment, never a web-exposed host-command endpoint."""
+import argparse
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import uuid
+from drive_state import ROOT, SLOTS, atomic, info, inspect, bound
+
+CONFIG = ROOT/'local/storage.json'
+PLAN = ROOT/'data/shares.json'
+RUN = ROOT/'storage-runtime'
+POLICY = RUN/'policy'
+GUARD = ROOT/'stats/guard'
+KEY = ROOT/'secrets/replica.key'
+
+
+def require(value, msg):
+    if not value:
+        raise ValueError(msg)
+
+
+def read(file):
+    return json.loads(file.read_text())
+
+
+def bind(config, slot, path, expected):
+    path = Path(path)
+    actual = info(path)
+    require(str(uuid.UUID(actual['VolumeUUID'])).upper() == expected.upper(), 'verify the volume UUID')
+    mapping = dict(mount=str(path), uuid=actual['VolumeUUID'])
+    inspect(slot,mapping)
+    known=config.setdefault('bindings',{})
+    if slot in known:
+        require(known[slot]['uuid']==mapping['uuid'],'existing slot belongs to another volume')
+    require(all(v['online'] for v in bound({**known,slot:mapping}).values()),'offline or duplicate physical device')
+    # No fallback directory on the host. Pin the open mount during creation.
+    fd=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        require(os.fstat(fd).st_dev != path.parent.stat().st_dev, 'missing mount')
+        inspect(slot,mapping)
+        require(os.fstat(fd).st_dev==path.stat().st_dev,'changed mount')
+        if slot not in known:
+            os.mkdir('MiniNAS',0o711,dir_fd=fd)
+        directory=os.open('MiniNAS',os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+        try:
+            require(os.fstat(directory).st_dev==os.fstat(fd).st_dev,'nested mount')
+            if slot not in known:
+                os.fchmod(directory,0o711)
+                mapping['token']=secrets.token_hex(16)
+                marker=os.open('.mini-nas-volume',os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600,dir_fd=directory)
+                with os.fdopen(marker,'w') as f:
+                    f.write(mapping['token'])
+                    f.flush()
+                    os.fsync(f.fileno())
+            else:
+                mapping['token']=known[slot]['token']
+                marker=os.open('.mini-nas-volume',os.O_RDONLY|os.O_NOFOLLOW,dir_fd=directory)
+                with os.fdopen(marker) as f:
+                    require(f.read(64)==mapping['token'],'marker mismatch')
+        finally:
+            os.close(directory)
+    finally:
+        os.close(fd)
+    known[slot]=mapping
+    atomic(CONFIG,config)
+
+
+def place(rows, available, pinned):
+    """Allocate a directory once. A missing pin must never cause rebalancing."""
+    result=[]
+    reserve=2**30
+    for source in rows:
+        row=dict(source)
+        name=row['name']
+        require(isinstance(name,str) and re.fullmatch(r'[^\W_][\w -]{0,47}',name) and
+                len(name.encode())<=80,'invalid name')
+        key=name.casefold()
+        target='cache' if row['mode']=='ssd' else row.get('target','disk1')
+        if target=='auto':
+            target=pinned.get(key,{}).get('target')
+            if target is None:
+                candidates=[k for k in ('disk1','disk2') if available.get(k,{}).get('online')]
+                require(candidates,'no data volume')
+                target=max(candidates,key=lambda k:available[k]['free'])
+            require(target!='cache','manual migration required')
+        require(target in SLOTS,'invalid slot')
+        row['target']=target
+        second=None
+        if row.get('replica'):
+            choices=[k for k in ('disk1','disk2') if k!=target and available.get(k,{}).get('online')]
+            require(choices,'independent backup disk required')
+            second=pinned.get(key,{}).get('secondary') or max(choices,key=lambda k:available[k]['free'])
+            require(second in choices,'secondary unavailable')
+            row['secondary']=second
+        for k in {target,second,'cache' if row['mode']=='stage' else None}-{None}:
+            require(available.get(k,{}).get('online') and available[k]['free']>reserve,'offline or low space: '+k)
+        entry=dict(target=target,mode=row['mode'],secondary=second or pinned.get(key,{}).get('secondary'))
+        if key in pinned:
+            old=pinned[key]
+            require(all(old[k]==entry[k] for k in ('mode','target')),'existing layout requires explicit data migration')
+        pinned[key]=entry
+        result.append(row)
+    return result
+
+
+def command(config, action, *args):
+    return ['docker','compose','-p',config['project'],'-f',str(RUN/'files.json'),action,*args]
+
+
+def manifest(cfg, slots, use_view, replicas):
+    def mount(source,target,ro=False):
+        source=str(source)
+        require('$' not in source,'unsupported path')
+        return dict(type='bind',source=source,target=target,read_only=ro,bind={'create_host_path':False})
+    common=[mount(POLICY,'/policy',True),mount(GUARD,'/guard',True),
+            mount(ROOT/'app'/ 'shares.mjs','/app/shares.mjs',True),
+            mount(ROOT/'app'/ 'state.mjs','/app/state.mjs',True),
+            mount(ROOT/'app'/ 'policy.mjs','/app/policy.mjs',True),
+            dict(type='volume',source='file_state',target='/work')]
+    for k in sorted(slots):
+        common.append(mount(Path(cfg['bindings'][k]['mount'])/'MiniNAS','/volumes/'+k))
+    base=dict(image='mini-nas-storage:runtime',build=dict(context=str(ROOT/'storage'),target='runtime'),
+              init=True,mem_limit='768m',pids_limit=180,security_opt=['no-new-privileges:true'],
+              labels={'mini-nas.protected':'true','dev.orbstack.domains':''},restart='no',
+              tmpfs=['/run/samba','/tmp'])
+    ports=[]
+    for raw in cfg['addresses']:
+        ip=ipaddress.IPv4Address(raw)
+        require(any(ip in ipaddress.ip_network(n) for n in
+                    ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10','127.0.0.0/8')),'local addresses only')
+        ports.append(str(ip)+':445:445/tcp')
+    require(ports and len(set(ports))==len(ports),'invalid local bindings')
+    smb=dict(base,volumes=common+[dict(type='volume',source='credentials',target='/var/lib/samba'),
+             mount(ROOT/'accounts/smb.conf','/etc/samba/smb.conf',True)],ports=ports,
+             command=['flock','-n','/work/write.lock','node','/storage/storage.mjs'],
+             environment={'STORAGE_PROFILE':'approved','UNIFIED_VIEW':'1' if use_view else '0'},
+             networks=['files_only'],healthcheck={'test':['CMD','smbcontrol','smbd','ping'],'interval':'15s','timeout':'5s','retries':3})
+    if slots:
+        smb.update(devices=['/dev/fuse'],cap_add=['SYS_ADMIN'])
+    worker=dict(base,network_mode='none',read_only=True,
+                volumes=common+([mount(KEY,'/key/password',True)] if replicas else []),
+                entrypoint=['flock','-n','/work/write.lock','python3','-B','/storage/maintenance.py'],
+                profiles=['maintenance'])
+    return dict(services={'files':smb,'maintenance':worker},networks={'files_only':{'internal':True}},
+                volumes={'credentials':{'external':True,'name':cfg['project']+'_samba'},'file_state':{}})
+
+
+def approve(cfg, revision):
+    raw=PLAN.read_bytes()
+    plan=json.loads(raw)
+    require(plan['revision']==revision,'policy changed')
+    ids=cfg['bindings']
+    current=bound(ids)
+    pins=read(POLICY/'bindings.json')['pins'] if (POLICY/'bindings.json').exists() else {}
+    plan['shares']=place(plan['shares'],current,pins)
+    require(plan['shares'],'empty plan')
+    slots=set()
+    for r in plan['shares']:
+        slots.add(r['target'])
+        if r['mode']=='stage': slots.add('cache')
+        if r.get('replica'): slots.add(r['secondary'])
+    for k in slots:
+        p=Path(ids[k]['mount'])/'MiniNAS'
+        require(not p.is_symlink() and (p/'.mini-nas-volume').read_text()==ids[k]['token'],'bad volume marker')
+    settings=read(ROOT/'local/console.json')
+    if (ROOT/'data/settings.json').is_file():
+        settings.update(read(ROOT/'data/settings.json'))
+    cap=settings['cacheGiB']
+    require(type(cap) is int and 0<cap<=read(ROOT/'local/console.json')['cacheGiB'],'invalid cache limit')
+    binding=dict(approvedRevision=revision,pins=pins,planHash=hashlib.sha256(raw).hexdigest(),
+                 cacheGiB=cap,timeZone=settings['timeZone'],volumes={k:ids[k]['token'] for k in slots},
+                 uuids={k:ids[k]['uuid'] for k in slots})
+    replica=any(r.get('replica') for r in plan['shares'])
+    if replica:
+        require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
+                KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
+    spec=manifest(cfg,slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
+    atomic(POLICY/'shares.json',plan)
+    atomic(POLICY/'bindings.json',binding)
+    atomic(RUN/'files.json',spec)
+    print('Approved',revision,{r['name']:(r['target'],r.get('secondary')) for r in plan['shares']})
+
+
+def cli():
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    sub=parser.add_subparsers(dest='action',required=True)
+    bindcmd=sub.add_parser('bind')
+    bindcmd.add_argument('slot',choices=SLOTS)
+    bindcmd.add_argument('path')
+    bindcmd.add_argument('uuid')
+    for k in ['status','start','stop','maintain','recover','tick']:sub.add_parser(k)
+    sub.add_parser('approve').add_argument('revision',type=int)
+    for k in ['versions','restore']:
+        cmd=sub.add_parser(k)
+        cmd.add_argument('slot',choices=SLOTS[:2])
+        if k=='restore':cmd.add_argument('snapshot')
+    args=parser.parse_args()
+    cfg=read(CONFIG) if CONFIG.exists() else {}
+    action=args.action
+    if action=='status':
+        print(json.dumps(bound(cfg.get('bindings',{})),indent=2))
+        return
+    RUN.mkdir(exist_ok=True,mode=0o700)
+    lock=(RUN/'controller.lock').open('a')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if action=='bind':
+        bind(cfg,args.slot,args.path,args.uuid)
+        return
+    require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,60}',cfg['project']),'invalid project')
+    def run(*cmd, capture=False):
+        a=command(cfg,*cmd)
+        if capture:return subprocess.check_output(a,text=True).strip()
+        subprocess.run(a,check=True)
+    def worker(*cmd):run('run','--no-deps','--rm','maintenance',*cmd)
+    if action=='stop':
+        run('stop','files')
+        return
+    if action=='approve':
+        if (RUN/'files.json').exists():
+            require(not run('ps','-q','files',capture=True),'stop file service before approving')
+        approve(cfg,args.revision)
+        return
+    binding=read(POLICY/'bindings.json')
+    require(binding['planHash']==hashlib.sha256(PLAN.read_bytes()).hexdigest(),'plan changed')
+    current=bound(cfg['bindings'])
+    for k,identity in binding['uuids'].items():
+        require(cfg['bindings'][k]['uuid']==identity and current[k]['online'],'missing volume: '+k)
+    if action in ('versions','restore'):
+        worker(action,args.slot,*([args.snapshot] if action=='restore' else []))
+        return
+    def start():
+        run('up','-d','--wait','--wait-timeout','60','--no-deps','--force-recreate','files')
+    if action in ('start','recover'):
+        require(not run('ps','-q','files',capture=True),'already running')
+        if action=='start':
+            run('build','files')
+        worker('prepare')
+        if any(r['exportSMB'] for r in read(POLICY/'shares.json')['shares']):
+            start()
+        return
+    running=run('ps','-q','files',capture=True)
+    if action=='tick':
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now=datetime.now(ZoneInfo(binding['timeZone']))
+        hours={r['hour'] for r in read(POLICY/'shares.json')['shares'] if r['mode']=='stage'}
+        if any(r.get('replica') for r in read(POLICY/'shares.json')['shares']):
+            hours.add(cfg.get('backupHour',3))
+        last=RUN/'last.json'
+        stamp=now.strftime('%Y-%m-%d-%H')
+        if now.hour not in hours or (last.exists() and read(last)==stamp):return
+        if running:
+            status=json.loads(run('exec','-T','files','smbstatus','--json',capture=True))
+            require(status.get('sessions')=={} and status.get('open_files')=={},'clients active; retry later')
+    if running:run('stop','files')
+    worker('maintain')
+    if running:start()
+    if action=='tick':atomic(last,stamp)
+
+
+if __name__=='__main__':
+    cli()

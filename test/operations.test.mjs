@@ -45,3 +45,31 @@ test("Mac unlock factor independent of screen permission and never in browser li
   tdb.revoke(a.id);
   assert.equal(tdb.unlock("this-browser"), null);
 });
+
+test("drive incidents, stale verification and completion deduplicate", (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "drives-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ops = new Operations(dir);
+  const storage = {
+    slots: { cache: { online: false } },
+    disks: [{ id: "disk7", smart: { level: "critical", issues: ["待处理"] } }],
+    check: { state: "stale", at: 50 },
+  };
+  const value = {
+    host: { at: 100, storage },
+    containers: [],
+    disks: [],
+    shortcuts: [],
+  };
+  ops.collect(value);
+  ops.collect(value);
+  assert.equal(ops.summary().active, 3);
+  assert.equal(ops.notices.length, 3);
+  storage.slots.cache.online = true;
+  storage.disks[0].smart = { level: "ok", issues: [] };
+  storage.check.state = "passed";
+  ops.collect(value);
+  ops.collect(value);
+  assert.equal(ops.summary().active, 0);
+  assert.equal(ops.notices.filter((n) => n.state === "completed").length, 1);
+});

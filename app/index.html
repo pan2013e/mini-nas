@@ -915,8 +915,8 @@ SOFTWARE.
               </svg>
               仪表盘</button
             ><button id="dockerTab">
-              <svg class="ico" aria-hidden="true"><use href="#i-docker" /></svg>
-              Docker</button
+              <svg class="ico" aria-hidden="true"><use href="#i-server" /></svg>
+              服务</button
             ><button id="shareTab">
               <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg>
               存储与共享</button
@@ -1047,18 +1047,24 @@ SOFTWARE.
         </div>
         <div id="dockerPage" hidden>
           <section class="row">
-            <h1>Docker 容器</h1>
-            <select id="stateFilter" aria-label="容器状态"><option value="all">全部容器</option><option value="on">正常运行</option><option value="attention">异常或停止</option><option value="editable">可操作</option></select>
+            <h1>服务</h1>
+            <select id="stateFilter" aria-label="服务状态"><option value="all">全部状态</option><option value="on">正常运行</option><option value="attention">异常或停止</option><option value="protected">受保护</option><option value="editable">可操作</option></select>
             <input
               autocomplete="off"
               id="search"
-              placeholder="搜索项目、容器或镜像"
+              placeholder="搜索服务、项目或镜像"
               type="search"
-              aria-label="搜索容器"
+              aria-label="搜索服务"
             />
           </section>
+          <div class="serviceScope" id="serviceScope" role="group" aria-label="服务来源">
+            <button data-scope="all" aria-pressed="true">全部</button>
+            <button data-scope="native" aria-pressed="false">macOS 本机 <span id="nativeCount"></span></button>
+            <button data-scope="docker" aria-pressed="false">Docker <span id="containerCount"></span></button>
+            <small id="nativeTime"></small>
+          </div>
           <article><div id="list"></div></article>
-          <p>带锁的容器受保护，仅可查看。可操作范围由本机管理员配置。</p>
+          <p>本机服务全部受保护，仅显示采样状态。Docker 操作权限由本机管理员配置。</p>
         </div>
 
         <dialog id="detail">
@@ -1074,7 +1080,7 @@ SOFTWARE.
         <div id="shares" hidden>
           <section class="row">
             <div>
-              <small>目录策略　 /　SMB 未启用</small>
+              <small>目录策略　 /　<span id="smbActual">检查共享状态</span></small>
               <h1>存储与共享</h1>
             </div>
             <button id="new" class="primary">
@@ -1085,6 +1091,7 @@ SOFTWARE.
           <article class="drivePanel" id="drivePanel">
             <div class="row"><h2>外置硬盘</h2><small id="driveStamp">等待读取</small></div>
             <div id="driveList"></div>
+            <div id="volumeList"></div>
             <div id="verifyPanel" hidden>
               <div class="row"><b id="verifyTitle"></b><strong id="verifyPercent"></strong></div>
               <progress id="verifyBar" aria-label="全盘写入与回读总进度" max="100"></progress>
@@ -1146,7 +1153,7 @@ SOFTWARE.
           <article>
             <div class="row">
               <h2>SMB 用户 <small id="numUsers"></small></h2>
-              <small class="tag">未开放文件共享</small>
+              <small class="tag">仅供 SMB 使用</small>
             </div>
             <p>
               密码保存在 Samba 账号库。用户只能用于共享授权，无法登录管理中心或
@@ -1255,9 +1262,9 @@ SOFTWARE.
                     <dt>SMB 账号库</dt>
                     <dd id="dbStatus"></dd>
                     <dt>文件共享</dt>
-                    <dd>未启用 · 无外置数据目录</dd>
+                    <dd>见「存储与共享」的端口状态</dd>
                     <dt>缓存转存</dt>
-                    <dd>未部署 · 不会自动移动或删除文件</dd>
+                    <dd>需要单独批准和启用维护任务</dd>
                     <dt>文件权限</dt>
                     <dd>可规划和检查。启用后由 Samba 和磁盘文件系统执行。</dd>
                   </dl>
@@ -1434,6 +1441,7 @@ SOFTWARE.
           <select id="diskTarget">
             <option value="disk1">数据盘 1</option>
             <option value="disk2">数据盘 2</option>
+            <option value="auto">首次分配到剩余空间较大的盘</option>
           </select>
           <small>数据盘按卷身份绑定，与 macOS 临时盘号无关。修改策略不会搬迁文件。</small>
         </label>
@@ -1450,6 +1458,8 @@ SOFTWARE.
           >每天转存时间（<span id="zone"></span>）<select id="hour"></select
         ></label>
         <small id="modeHint"></small>
+        <label class="exportToggle"><input type="checkbox" id="replica" />保留独立数据盘上的版本副本</label>
+        <small>仅写入规划。硬盘目录备份到另一块盘，常驻缓存备份到数据盘。维护时执行，不跟随源文件删除。</small>
         <label class="exportToggle"
           ><input type="checkbox" id="exportSMB" />导出到 SMB</label
         >

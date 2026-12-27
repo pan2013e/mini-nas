@@ -130,7 +130,7 @@ def move_file(src, dst, name, guard, settle, reserve):
     return 'moved'
 
 
-def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**30):
+def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**30, heartbeat=None):
     require(quiesced and row['mode']=='stage' and row['target'] in ('disk1','disk2'),
             'exclusive maintenance window required')
     name = row['name']
@@ -142,6 +142,8 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
     counts = dict(moved=0,recent=0)
     with opened(base) as root, opened('cache',DIRECTORY,root) as cache, opened(row['target'],DIRECTORY,root) as disk:
         def guard():
+            if heartbeat:
+                heartbeat()
             for label, fd, key in [('cache',cache,token),(row['target'],disk,target)]:
                 require(os.path.samestat(os.fstat(fd),os.stat(label,dir_fd=root,follow_symlinks=False)),
                         'mount replaced')
@@ -186,7 +188,7 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
     return counts
 
 
-def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None):
+def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbeat=None):
     """One offline schedule tick. Never run while the source is exported."""
     import json
     from pathlib import Path
@@ -208,7 +210,7 @@ def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None):
                 key = json.dumps([plan['revision'], row['target'], row['name']])
                 if not due(row, zone, state.get(key), now):
                     continue
-                results[row['name']] = move_offline(base, row, bindings['volumes'], quiesced=True)
+                results[row['name']] = move_offline(base, row, bindings["volumes"], quiesced=True, heartbeat=heartbeat)
                 state[key] = today
                 tmp = state_path.parent / ('.mover-state-' + secrets.token_hex(16))
                 with tmp.open('x') as f:

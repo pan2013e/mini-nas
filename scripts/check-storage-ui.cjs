@@ -26,9 +26,59 @@ const path = require("node:path");
       };
       const host = {
         at: Date.now() / 1000,
+        native: [
+          {
+            name: "Host media",
+            group: "远程桌面",
+            source: "local.test-media",
+            mode: "常驻",
+            state: "running",
+            description: "媒体助手",
+            domain: "用户",
+            manage: true,
+          },
+          {
+            name: "Task",
+            group: "网络与监控",
+            source: "local.sync",
+            mode: "定时",
+            state: "failed",
+            description: "同步",
+            domain: "用户",
+            last: 1,
+          },
+        ],
         ram: 16e9,
         used: 1e9,
-        storage: { disks: [{ id: "disk4", size: 3e12 }], check },
+        storage: {
+          slots: {
+            cache: { online: true, free: 28 * 2 ** 30, size: 32 * 2 ** 30 },
+          },
+          disks: [
+            {
+              id: "disk4",
+              size: 3e12,
+              smart: {
+                model: "Test drive",
+                level: "ok",
+                194: 32,
+                5: 0,
+                197: 0,
+                198: 0,
+                199: 0,
+                9: 2,
+                at: 1800,
+                history: [
+                  [900, 26],
+                  [1200, 29],
+                  [1500, 31],
+                  [1800, 32],
+                ],
+              },
+            },
+          ],
+          check,
+        },
       };
       const status = {
         ui: {
@@ -40,7 +90,17 @@ const path = require("node:path");
         },
         host,
         plan,
-        containers: [],
+        containers: [
+          {
+            name: "demo-web-1",
+            image: "demo:1",
+            service: "web",
+            project: "demo",
+            status: "healthy",
+            state: "running",
+            manage: false,
+          },
+        ],
         smb: false,
         network: { hosts: [] },
         up: 1,
@@ -69,12 +129,15 @@ const path = require("node:path");
           });
         }
         if (key === "health") return r.fulfill({ body: "ok" });
-        if (!/^(storage|[a-z-]+\.(m?js|css))$/.test(key)) return r.abort();
+        if (!/^(storage|services|docker|[a-z-]+\.(m?js|css))$/.test(key))
+          return r.abort();
         return r.fulfill({
           path: path.join(
             __dirname,
             "../app",
-            key === "storage" ? "index.html" : key,
+            ["storage", "services", "docker"].includes(key)
+              ? "index.html"
+              : key,
           ),
           contentType: key.endsWith("js")
             ? "text/javascript"
@@ -92,7 +155,10 @@ const path = require("node:path");
         ),
         true,
       );
+      assert.match(await page.innerText("#driveList"), /26–32/);
       await page.click("#new");
+      await page.check("#replica");
+      await page.selectOption("#diskTarget", "auto");
       await page.click("#name");
       await page.fill("#name", "家庭照片");
       await page.selectOption("#diskTarget", "disk2");
@@ -103,12 +169,52 @@ const path = require("node:path");
       await page.click("#edit .primary");
       await page.waitForSelector("#policies .shareRow");
       assert.match(await page.innerText("#policies"), /数据盘 2/);
+      assert.equal(plan.shares[0].replica, true);
       assert.equal(plan.shares[0].exportSMB, false);
       assert.equal(plan.shares[0].target, "disk2");
       if (process.env.CAPTURE_DIR)
         await page.screenshot({
           path: path.join(process.env.CAPTURE_DIR, width + ".png"),
         });
+      await page.click("#dockerTab");
+      assert.equal(new URL(page.url()).pathname, "/services");
+      await page.click('[data-scope="native"]');
+      assert.equal(await page.locator("#list .nativeService").count(), 2);
+      assert.equal(await page.locator("#list .tile").count(), 2);
+      await page
+        .locator(".nativeService")
+        .filter({ hasText: "Host media" })
+        .click();
+      assert.equal(await page.locator("#actions button").count(), 0);
+      assert.match(await page.textContent("#actions"), /受保护/);
+      await page.click("#hide");
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        true,
+      );
+      if (process.env.CAPTURE_DIR)
+        await page.screenshot({
+          path: path.join(
+            process.env.CAPTURE_DIR,
+            "services-" + width + ".png",
+          ),
+        });
+      await page.selectOption("#stateFilter", "attention");
+      assert.equal(await page.locator("#list .nativeService").count(), 1);
+      await page.fill("#search", "local.sync");
+      await page.reload();
+      await page.waitForSelector(".nativeService");
+      assert.equal(await page.inputValue("#search"), "local.sync");
+      await page.selectOption("#stateFilter", "editable");
+      assert.equal(await page.locator(".nativeService").count(), 0);
+      await page.goto("https://storage.test/docker");
+      await page.waitForSelector("#list .tile");
+      assert.equal(new URL(page.url()).pathname, "/services");
+      await page.click('[data-scope="docker"]');
+      assert.equal(await page.locator("#list .tile").count(), 1);
+      assert.equal(await page.locator("#list .nativeService").count(), 0);
       assert.deepEqual(errors, []);
       console.log(width, "storage UI ok");
       await page.close();

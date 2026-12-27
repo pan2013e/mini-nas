@@ -47,6 +47,7 @@ def snapshot():
         result['disks'] = inventory()
     except (OSError, ValueError, KeyError, plistlib.InvalidFileException, subprocess.SubprocessError):
         pass
+    cfg = {}
     try:
         cfg = json.loads((ROOT / 'local/storage.json').read_text())
         job = cfg.get('verificationJob', '')
@@ -57,5 +58,22 @@ def snapshot():
                     src.seek(max(0, log.stat().st_size - 32768))
                     result['check'] = progress(src.read().decode('ascii', 'replace'), time.time())
     except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        from drive_state import bound, health, atomic
+        volumes = cfg.get('bindings', {})
+        slots = bound(volumes)
+        result['slots'] = slots
+        if volumes:
+            guard = {'at': int(time.time()), 'volumes': {
+                k: volumes[k]['uuid'] for k,v in slots.items() if v['online']}}
+            plan = ROOT/'data/shares.json'
+            if plan.exists():
+                import hashlib
+                guard['planHash'] = hashlib.sha256(plan.read_bytes()).hexdigest()
+            atomic(ROOT / 'stats/guard/check.json', guard)
+        if result['disks']:
+            health(result['disks'], cfg)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError, plistlib.InvalidFileException, subprocess.SubprocessError):
         pass
     return result

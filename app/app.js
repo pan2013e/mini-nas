@@ -473,6 +473,9 @@ const label = (c) =>
         : c.status.includes("healthy")
           ? "健康"
           : "运行中";
+let nativeRows = null,
+  nativeTime = 0,
+  scope = "all";
 let current = [],
   loading = false;
 function info(name, values) {
@@ -538,10 +541,118 @@ function detail(c) {
 }
 const projectState = new Map(history.state?.folds || []);
 let previous = "";
+const nativeStates = {
+  running: "运行中",
+  scheduled: "定时待命",
+  completed: "已完成",
+  waiting: "按需待命",
+  off: "未开启",
+  unloaded: "未加载",
+  stopped: "已停止",
+  failed: "上次失败",
+};
+function nativeGroup(project, rows, key) {
+  const group = el("details", "", "project hostGroup"),
+    summary = el("summary", ""),
+    body = el("div", "", "groupBody"),
+    id = "native/" + project;
+  const active = rows.filter((r) => r.state === "running").length;
+  const problems = rows.filter((r) =>
+    ["failed", "stopped"].includes(r.state),
+  ).length;
+  const count = el(
+    "small",
+    active +
+      " 运行 / " +
+      rows.length +
+      " 项" +
+      (problems ? " · " + problems + " 异常" : ""),
+    problems ? "stopped" : "",
+  );
+  summary.append(
+    icon("monitor"),
+    el("b", project),
+    icon("lock"),
+    count,
+    icon("chevron-down"),
+  );
+  group.open =
+    !!key || (projectState.get(id) ?? !project.endsWith("应用与维护"));
+  group.ontoggle = () => {
+    if (group.isConnected && !key) {
+      projectState.set(id, group.open);
+      history.replaceState({ ...history.state, folds: [...projectState] }, "");
+    }
+  };
+  for (const r of rows) {
+    const card = el("button", "", "tile nativeService");
+    const badge = el("span", "", "badge");
+    const state = nativeStates[r.state] || "未知";
+    const title = el("span", "");
+    const mark = el(
+      "small",
+      state,
+      r.state === "running"
+        ? "good"
+        : ["stopped", "failed"].includes(r.state)
+          ? "stopped"
+          : "",
+    );
+    mark.append(icon("lock"));
+    badge.append(icon(r.mode === "定时" ? "activity" : "server", "#417297"));
+    title.append(el("b", r.name), mark);
+    card.append(
+      badge,
+      title,
+      el("span", r.description),
+      el("small", r.source),
+      icon("chevron-right"),
+    );
+    card.setAttribute("aria-label", r.name + " · " + state + " · 本机受保护");
+    card.onclick = () => {
+      info(r.name, [
+        ["来源", "macOS · " + r.domain],
+        ["状态", state],
+        ["类型", r.mode],
+        ["用途", r.description],
+        ["标识", r.source],
+        ...(Number.isInteger(r.last) ? [["上次退出码", String(r.last)]] : []),
+        ["采样时间", new Date(nativeTime * 1000).toLocaleString("zh-CN")],
+      ]);
+      const lock = el("small", "本机服务受保护 · 仅可查看", "protected");
+      lock.prepend(icon("lock"));
+      $("actions").append(lock);
+    };
+    body.append(card);
+  }
+  group.append(summary, body);
+  return group;
+}
+function chooseScope(value) {
+  scope = ["native", "docker"].includes(value) ? value : "all";
+  for (const btn of document.querySelectorAll("#serviceScope button"))
+    btn.setAttribute("aria-pressed", String(btn.dataset.scope === scope));
+}
+for (const btn of document.querySelectorAll("#serviceScope button"))
+  btn.onclick = () => {
+    chooseScope(btn.dataset.scope);
+    services();
+    remember();
+  };
 function services() {
   const key = $("search").value.trim().toLowerCase();
   const filter = $("stateFilter").value;
-  const next = JSON.stringify([current, key, filter]);
+  const next = JSON.stringify([current, nativeRows, key, filter, scope]);
+  if ($("nativeCount")) {
+    put("nativeCount", nativeRows?.length ?? "—");
+    put("containerCount", current.length);
+    put(
+      "nativeTime",
+      nativeRows
+        ? "本机采样 " + new Date(nativeTime * 1000).toLocaleTimeString("zh-CN")
+        : "本机采样不可用",
+    );
+  }
   if (next === previous) return;
   previous = next;
   for (const compact of [true, false]) {
@@ -554,15 +665,54 @@ function services() {
               ? okay(c)
               : filter === "attention"
                 ? !okay(c)
-                : c.manage,
+                : filter === "protected"
+                  ? !c.manage
+                  : c.manage,
           );
-    const groups = byProject(subset, compact ? "" : key);
+    const groups =
+      compact || scope !== "native"
+        ? byProject(subset, compact ? "" : key)
+        : [];
+    if (!compact && scope !== "docker" && filter !== "editable" && nativeRows) {
+      const nativeGroups = new Map();
+      for (const row of nativeRows) {
+        if (filter === "on" && row.state !== "running") continue;
+        if (
+          filter === "attention" &&
+          !["stopped", "failed", "unloaded", "off"].includes(row.state)
+        )
+          continue;
+        if (
+          ![row.name, row.source, row.group, row.description, "macOS 本机"]
+            .join(" ")
+            .toLowerCase()
+            .includes(key)
+        )
+          continue;
+        const title = "macOS · " + row.group;
+        if (!nativeGroups.has(title)) nativeGroups.set(title, []);
+        nativeGroups.get(title).push(row);
+      }
+      const sorted = [...nativeGroups].sort(([a], [b]) =>
+        a.endsWith("应用与维护")
+          ? 1
+          : b.endsWith("应用与维护")
+            ? -1
+            : a.localeCompare(b, "zh-CN"),
+      );
+      if (scope === "all" && !key) groups.push(...sorted);
+      else groups.unshift(...sorted);
+    }
     if (!groups.length) {
-      area.replaceChildren(el("p", "暂无匹配的容器"));
+      area.replaceChildren(
+        el("p", compact ? "暂无匹配的容器" : "暂无匹配的服务"),
+      );
       continue;
     }
     area.replaceChildren(
       ...groups.map(([project, rows]) => {
+        if (!compact && rows[0]?.native === true)
+          return nativeGroup(project, rows, key);
         const group = el("details", "", "project");
         const title = el("summary", "");
         const count = rows.filter(okay).length;
@@ -671,9 +821,15 @@ function machine(v) {
     }),
   );
 }
-$("stateFilter").onchange = services;
+$("stateFilter").onchange = () => {
+  services();
+  remember();
+};
 $("opsTab").onclick = () => navigate("/operations");
-$("search").oninput = services;
+$("search").oninput = () => {
+  services();
+  remember();
+};
 function charts(v) {
   $("stats").replaceChildren(
     ...["CPU", "内存"].map((name, i) => {
@@ -764,7 +920,12 @@ const targetName = (r) =>
       ? "仅缓存"
       : "缓存 → " + diskLabel(r);
 function diskLabel(r) {
-  return r.target === "disk2" ? "数据盘 2" : r.target === "disk1" ? "数据盘 1" : "硬盘";
+  if (r.target === "auto") return "自动选盘";
+  return r.target === "disk2"
+    ? "数据盘 2"
+    : r.target === "disk1"
+      ? "数据盘 1"
+      : "硬盘";
 }
 let memberRequest = 0;
 function toggleExport(row = {}) {
@@ -789,6 +950,7 @@ function shareRows(p, compact) {
         el(
           "span",
           targetName(r) +
+            (r.replica ? " · 版本副本" : "") +
             (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
             (r.mode === "stage"
               ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
@@ -851,6 +1013,10 @@ async function refresh(snapshot = null) {
         currentPath === "/operations" ? "monitor" : currentPath.slice(1),
       );
     current = v.containers || [];
+    nativeRows = Array.isArray(v.host?.native)
+      ? v.host.native.map((r) => ({ ...r, native: true, manage: false }))
+      : null;
+    nativeTime = v.host?.at || 0;
     if (!$("overview").hidden) machine(v);
     put(
       "uptime",
@@ -920,7 +1086,7 @@ const pages = {
   "/notifications": "opsPage",
   "/audit": "opsPage",
   "/dashboard": "overview",
-  "/docker": "dockerPage",
+  "/services": "dockerPage",
   "/storage": "shares",
   "/users": "usersPage",
   "/desktop": "viewer",
@@ -940,6 +1106,7 @@ let currentPath = "",
 history.scrollRestoration = "manual";
 function canonical() {
   const p = location.pathname.replace(/\/+$/, "");
+  if (p === "/docker") return "/services";
   if (p === "/settings") return "/settings/general";
   return Object.hasOwn(pages, p) || Object.hasOwn(sections, p)
     ? p
@@ -951,7 +1118,9 @@ function remember() {
     {
       ...history.state,
       scroll: scrollY,
-      search: currentPath === "/docker" ? $("search").value : "",
+      serviceScope: scope,
+      serviceFilter: $("stateFilter").value,
+      search: currentPath === "/services" ? $("search").value : "",
     },
     "",
   );
@@ -1026,6 +1195,8 @@ async function navigate(
       tools.select(section);
     } else {
       if (area === "dockerPage") {
+        chooseScope(view.serviceScope);
+        $("stateFilter").value = view.serviceFilter || "all";
         $("search").value = view.search || "";
         services();
       }
@@ -1047,7 +1218,7 @@ async function navigate(
   }
 }
 $("home").onclick = () => navigate("/dashboard");
-$("dockerTab").onclick = $("all").onclick = () => navigate("/docker");
+$("dockerTab").onclick = $("all").onclick = () => navigate("/services");
 $("search").addEventListener("input", remember);
 $("shareTab").onclick = $("goShare").onclick = () => navigate("/storage");
 $("userTab").onclick = () => navigate("/users");
@@ -1106,44 +1277,206 @@ $("reload").onclick = () => {
   );
 };
 function drawDrives(host) {
-  const info = host?.storage, list = $("driveList");
-  put("driveStamp", info ? new Date(host.at * 1000).toLocaleTimeString("zh-CN") + " 采样" : "暂无快照");
+  const info = host?.storage,
+    list = $("driveList");
+  put(
+    "driveStamp",
+    info
+      ? new Date(host.at * 1000).toLocaleTimeString("zh-CN") + " 采样"
+      : "暂无快照",
+  );
   list.replaceChildren();
-  if (!info?.disks?.length) list.append(el("small", info?.disks ? "未检测到外置物理盘" : "暂时无法读取外置盘状态"));
+  if (!info?.disks?.length)
+    list.append(
+      el(
+        "small",
+        info?.disks ? "未检测到外置物理盘" : "暂时无法读取外置盘状态",
+      ),
+    );
   for (const disk of info?.disks || []) {
     const line = el("div", "", "row driveLine");
-    const name = el("b", disk.id + "　" + (disk.size / 1e12).toFixed(2) + " TB");
+    const name = el(
+      "b",
+      disk.id + "　" + (disk.size / 1e12).toFixed(2) + " TB",
+    );
     name.prepend(icon("hard-drive"));
-    line.append(name, el("small", disk.layout ? disk.layout + " · " + disk.partitions + " 个分区" : "未识别到分区"));
+    line.append(
+      name,
+      el(
+        "small",
+        disk.layout
+          ? disk.layout + " · " + disk.partitions + " 个分区"
+          : "未识别到分区",
+      ),
+    );
     list.append(line);
+    const s = disk.smart;
+    if (!s) {
+      list.append(el("small", "SMART 暂不可用"));
+      continue;
+    }
+    const card = el("div", "", "driveHealth");
+    card.dataset.level = s.level;
+    const metrics = el("div", "", "smartMetrics");
+    for (const [id, label] of [
+      ["194", "盘温"],
+      ["5", "重映射"],
+      ["197", "待处理"],
+      ["198", "不可修复"],
+      ["199", "CRC 错误"],
+      ["9", "通电小时"],
+    ]) {
+      const cell = el("div", "");
+      cell.append(
+        el("small", label),
+        el(
+          "b",
+          s[id] == null ? "—" : String(s[id]) + (id === "194" ? " °C" : ""),
+        ),
+      );
+      metrics.append(cell);
+    }
+    const head = el("div", "", "row");
+    head.append(
+      el("b", s.model.trim()),
+      el("span", s.level === "ok" ? "SMART 正常" : s.issues.join("、")),
+    );
+    card.append(head, metrics);
+    if (s.history?.length) {
+      const graph = el("canvas", "");
+      graph.width = 1000;
+      graph.height = 74;
+      graph.setAttribute("role", "img");
+      graph.setAttribute("aria-label", "近 24 小时盘温");
+      const ctx = graph.getContext("2d");
+      const values = s.history.map((p) => p[1]);
+      const high = Math.max(...values),
+        low = Math.min(...values),
+        start = s.history[0][0];
+      const span = Math.max(300, s.at - start);
+      ctx.strokeStyle = ctx.fillStyle =
+        s.level === "ok" ? "#168271" : "#ce5420";
+      ctx.lineWidth = 3;
+      let prev = null;
+      for (const [at, temp] of s.history) {
+        const x = 6 + ((at - start) * 988) / span,
+          y = 64 - ((temp - low) * 54) / Math.max(high - low, 5);
+        ctx.beginPath();
+        if (prev && at - prev.at < 660) {
+          ctx.moveTo(prev.x, prev.y);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        }
+        ctx.fillRect(x - 2, y - 3, 5, 6);
+        prev = { at, x, y };
+      }
+      const fmt = (at) =>
+        new Date(at * 1000).toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      card.append(
+        graph,
+        el(
+          "small",
+          "盘温历史 · 最近 24 小时内　" +
+            fmt(start) +
+            " – " +
+            fmt(s.at) +
+            "　" +
+            low +
+            "–" +
+            high +
+            " °C",
+        ),
+      );
+    }
+    list.append(card);
+  }
+  const volumes = $("volumeList");
+  volumes?.replaceChildren();
+  for (const [key, slot] of Object.entries(info?.slots || {})) {
+    const name = { disk1: "数据盘 1", disk2: "数据盘 2", cache: "SSD 缓存" }[
+      key
+    ];
+    const row = el("div", "", "row driveLine");
+    row.append(
+      el("b", name),
+      el(
+        "small",
+        slot.online
+          ? "卷身份匹配 · 可用 " +
+              gi(slot.free) +
+              " / " +
+              gi(slot.size) +
+              " GiB"
+          : "挂载缺失或卷身份不匹配",
+      ),
+    );
+    volumes?.append(row);
   }
   const job = info?.check;
   $("verifyPanel").hidden = !job;
   if (!job) return;
   const active = job.state === "running";
-  const phase = { WRITE: "写入测试数据", READ_VERIFY: "逐字节回读校验", PRECHECK: "设备核对" }[job.phase];
-  const state = { stopped: "已停止", passed: "全盘校验通过", stale: "进度中断，待确认" }[job.state];
-  put("verifyTitle", active ? (job.phase === "WRITE" ? "1 / 2　" : "2 / 2　") + phase : state);
+  const phase = {
+    WRITE: "写入测试数据",
+    READ_VERIFY: "逐字节回读校验",
+    PRECHECK: "设备核对",
+  }[job.phase];
+  const state = {
+    stopped: "已停止",
+    passed: "全盘校验通过",
+    stale: "进度中断，待确认",
+  }[job.state];
+  put(
+    "verifyTitle",
+    active ? (job.phase === "WRITE" ? "1 / 2　" : "2 / 2　") + phase : state,
+  );
   put("verifyPercent", job.percent.toFixed(2) + "%");
   $("verifyBar").value = job.percent;
   $("verifyPanel").dataset.state = job.state;
   const stats = [
-    "本阶段 " + (job.done / 1e9).toFixed(1) + " / " + (job.total / 1e9).toFixed(1) + " GB",
+    "本阶段 " +
+      (job.done / 1e9).toFixed(1) +
+      " / " +
+      (job.total / 1e9).toFixed(1) +
+      " GB",
     "平均 " + job.speed.toFixed(1) + " MB/s",
     job.temperature == null ? "" : "最近盘温 " + job.temperature + " °C",
-    "耗时 " + Math.floor(job.seconds / 3600) + " 时 " + Math.floor(job.seconds / 60) % 60 + " 分",
+    "耗时 " +
+      Math.floor(job.seconds / 3600) +
+      " 时 " +
+      (Math.floor(job.seconds / 60) % 60) +
+      " 分",
   ];
-  $("verifyStats").replaceChildren(...stats.filter(Boolean).map(t => el("span", t)));
-  put("verifyTip", active ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
-    : job.state === "passed" ? "测试数据已全部比对。尚未初始化文件系统。"
-    : "未确认通过，请先检查任务日志。");
+  $("verifyStats").replaceChildren(
+    ...stats.filter(Boolean).map((t) => el("span", t)),
+  );
+  put(
+    "verifyTip",
+    active
+      ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
+      : job.state === "passed"
+        ? "测试数据已全部比对。尚未初始化文件系统。"
+        : "未确认通过，请先检查任务日志。",
+  );
 }
 let driveLoading = false;
 async function updateDrives() {
-  if (!$("drivePanel") || driveLoading || $("shares").hidden || document.hidden || !session) return;
+  if (
+    !$("drivePanel") ||
+    driveLoading ||
+    $("shares").hidden ||
+    document.hidden ||
+    !session
+  )
+    return;
   driveLoading = true;
   try {
     const v = await api("status");
+    if ($("smbActual"))
+      put("smbActual", v.smb ? "已检测到 SMB 端口" : "SMB 端口未监听");
     drawDrives(v.host);
   } catch {
     drawDrives(null);
@@ -1168,10 +1501,11 @@ $("mode").onchange = () => {
     {
       direct: "直接放在硬盘或阵列上，不占缓存。",
       ssd: "只保留在 SSD，满时不自动溢出。请另做备份。",
-      stage: "仅规划定时转存。转存程序尚未启用。",
+      stage: "新文件优先写缓存。维护时段停写后转存，草稿不会自动生效。",
     }[$("mode").value],
   );
-  if ($("targetField")) $("targetField").hidden = !plan.diskTargets || $("mode").value === "ssd";
+  if ($("targetField"))
+    $("targetField").hidden = !plan.diskTargets || $("mode").value === "ssd";
   $("cap").hidden = $("mode").value === "direct";
   $("schedule").hidden = $("mode").value !== "stage";
 };
@@ -1183,7 +1517,11 @@ function edit(i) {
   $("size").value = r.size || Math.min(4, settings.cacheGiB);
   $("hour").value = r.hour ?? 3;
   $("mode").value = r.mode || "direct";
-  if ($("diskTarget")) $("diskTarget").value = r.target === "disk2" ? "disk2" : "disk1";
+  if ($("diskTarget"))
+    $("diskTarget").value = ["disk2", "auto"].includes(r.target)
+      ? r.target
+      : "disk1";
+  if ($("replica")) $("replica").checked = r.replica === true;
   $("mode").onchange();
   $("del").hidden = i < 0;
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
@@ -1211,7 +1549,9 @@ async function save(remove) {
   for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
     data[id] = $(id).value;
   try {
-    if ($("diskTarget") && plan.diskTargets && data.mode !== "ssd") data.target = $("diskTarget").value;
+    if ($("diskTarget") && plan.diskTargets && data.mode !== "ssd")
+      data.target = $("diskTarget").value;
+    if ($("replica")) data.replica = $("replica").checked;
     if (!data.exportSMB) data.rw = data.ro = "";
     plan = await api("save", data);
     $("editor").close();

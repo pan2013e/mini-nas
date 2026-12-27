@@ -60,6 +60,11 @@ def main():
     except Exception:
         # Inventory must never interrupt host metrics.
         pass
+    try:
+        from native_services import snapshot as services
+        info['native'] = services()
+    except Exception:
+        info['native'] = None
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, delete=False) as tmp:
         json.dump(info, tmp, allow_nan=False)
     os.replace(tmp.name, folder / 'host.json')

@@ -42,7 +42,7 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 
 ## 页面与登录
 
-支持直接打开 `/settings/monitoring`、`/operations`、`/notifications`、`/audit`、`/dashboard`、`/docker`、`/storage`、`/users`、`/desktop`。设置子页为 `/settings/general`、`/settings/storage`、`/settings/services`、`/settings/docker` 、`/settings/network` 和 `/settings/backup`。刷新时会恢复当前页、Docker 筛选、项目展开状态和滚动位置。表单草稿和凭据不会随页面恢复。刷新远程桌面仍需重新通过 Mac 屏幕共享认证。Nginx 仅对这些页面的 GET/HEAD 请求返回应用入口。
+支持直接打开 `/settings/monitoring`、`/operations`、`/notifications`、`/audit`、`/dashboard`、`/services`、`/storage`、`/users`、`/desktop`。设置子页为 `/settings/general`、`/settings/storage`、`/settings/services`、`/settings/docker` 、`/settings/network` 和 `/settings/backup`。刷新时会恢复当前页、Docker 筛选、项目展开状态和滚动位置。表单草稿和凭据不会随页面恢复。刷新远程桌面仍需重新通过 Mac 屏幕共享认证。Nginx 仅对这些页面的 GET/HEAD 请求返回应用入口。
 
 管理、SMB 和远程认证表单要求先与输入框交互再允许编辑。没有修改浏览器全局的密码管理器设置。共享设备使用完毕后请明确退出账户。
 
@@ -222,13 +222,23 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 只有缓存的目录也需要备份。不要在应用运行时定时搬移数据库或运行目录。控制台不修改 Docker 卷和挂载。
 
+### 本机服务
+
+「服务」页同时显示 Docker Compose 分组和 macOS 本机任务。可按来源、状态和关键字筛选。旧的 `/docker` 链接转到 `/services`。本机条目始终只读，没有启动、停止、日志或任意命令接口。采集脚本只输出经过选择的进程和 launchd 摘要，不发送命令行参数、环境变量或 plist 内容。
+
+启用主机采样后自动读取选定的系统服务、第三方 LaunchAgents 与 LaunchDaemons 及常用应用进程。状态表示本次采集时是否在运行，定时与按需后台任务会标为待命。进程存在不保证应用层可以访问。额外任务可以在 `local/native-services.json` 里设置，仅允许匹配已有 launchd 标签。例如下面的用户定时任务。
+
+```json
+[{"domain":"用户","label":"org.example.cleanup","name":"归档维护","group":"应用与维护","mode":"定时","description":"本地维护任务"}]
+```
+
 ### SMB 功能边界
 
 Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，密码不放在策略 JSON 中。账号名与 UID 保持稳定，禁用不会删除文件。管理账号 root 不写入 Samba。账号组件启动时会禁用外部恢复的 root 或 UID 0 记录，配置和预览均明确设置 `invalid users = root`。预览时排除禁用用户，跳过没有可用账号的共享，并通过 `testparm` 做配置语法检查。
 
 默认部署只保存策略草稿，不发布 TCP 445、不创建共享目录、不搬移文件。存储页显示只读外置盘清单和可选验盘进度。硬盘直写、定时转存目录可以选择数据盘 1 或 2，缓存常驻目录只使用缓存卷。盘号是逻辑标识，不能据此推断物理盘位。
 
-[存储和 Samba 隔离测试](docs/storage.md)介绍如何用独立容器验证实际 SMB3 授权、模拟掉盘、测试离线转存及检查 OrbStack 跨 APFS 卷行为。实验服务不随管理 API 启动。
+[存储和 Samba 隔离测试](docs/storage.md)介绍如何用独立容器验证实际 SMB3 授权、模拟掉盘、测试离线转存及检查 OrbStack 跨 APFS 卷行为。部署流程包含按卷 UUID 绑定、Samba 独立运行、缓存与硬盘合并视图、离线定时维护及 restic 版本副本。文件服务需单独批准和启动。
 
 ### 数据维护
 
@@ -260,7 +270,7 @@ Nginx 对声明为无头浏览器的 User-Agent 和含 Headless 的 Sec-CH-UA �
 - 资源历史每分钟采样。1、6、24 小时查看分钟数据，7 天按 10 分钟、30 天按 1 小时聚合。长周期保留均值与峰值，缺测不填零。网络速率根据 en 接口累计字节差计算，磁盘速率来自 IOBlockStorageDriver 计数，不等于单个容器的用量。首个速率值需要至少两次采样。
 - 通知中心保留最近 200 条记录，按提示、警告、严重分级。当前事件按检查项去重，级别升降和恢复会单独记录。默认将 Docker 中断及自动备份失败列为严重，将单个容器、服务、采样或外部检查异常列为警告。管理员安全事件保留为提示。设置 → 监控与告警可调整 CPU 温度、内存、磁盘两档阈值及各类检查的级别，并按容器名或健康检查标识添加例外。仅站内通知。
 - 操作审计保留最近 500 条本机记录，记录登录结果、设置、账号、容器、下载与桌面授权等重要操作。不会记录口令、剪贴板、按键、音频或原始日志。审计保存在管理中心数据目录，有主机写入权限的用户仍可修改，未作为防篡改存证。
-- Docker 页面可按状态筛选，在详情查看 CPU、内存、累计网络流量、端口、重启策略、挂载目标及本机镜像标签是否改变。未访问外部镜像仓库。仅允许明确可管理的容器在再次验证 root 密码后查看最近 100 行日志，限制响应大小并过滤常见敏感行，仍须将剩余日志视作私密信息。
+- 「服务」页面中的 Docker 容器可按状态筛选，在详情查看 CPU、内存、累计网络流量、端口、重启策略、挂载目标及本机镜像标签是否改变。未访问外部镜像仓库。仅允许明确可管理的容器在再次验证 root 密码后查看最近 100 行日志，限制响应大小并过滤常见敏感行，仍须将剩余日志视作私密信息。
 
 ### 下载和恢复
 

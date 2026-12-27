@@ -162,6 +162,19 @@ try {
     /unified/,
   );
   assert.throws(() => compile(plan, bindings, new Set()), /no authorized/);
+  if (process.env.UNIFIED_VIEW === "1") {
+    for (const branch of ["cache", "disk1"]) {
+      const path = "/volumes/" + branch + "/Stage";
+      fs.mkdirSync(path);
+      fs.chownSync(path, 0, 100);
+      fs.chmodSync(path, 0o770);
+    }
+    fs.mkdirSync("/volumes/disk1/Stage/Nested");
+    fs.chownSync("/volumes/disk1/Stage/Nested", 0, 100);
+    fs.chmodSync("/volumes/disk1/Stage/Nested", 0o770);
+    fs.writeFileSync("/volumes/disk1/Stage/Nested/original", "archived");
+    shares.push({ ...shares[0], name: "Stage", mode: "stage", hour: 3 });
+  }
   fs.writeFileSync("/policy/bindings.json", JSON.stringify(bindings));
   fs.writeFileSync(
     "/policy/shares.json",
@@ -200,6 +213,20 @@ try {
     for (const u of ["denied", "root", "guest", "disabled"])
       client(name, u, "ls", false);
     console.log("SMB3 access matrix passed:", name, target);
+  }
+  if (process.env.UNIFIED_VIEW === "1") {
+    client("Stage", "reader", "get Nested/original /tmp/original", true);
+    assert.equal(fs.readFileSync("/tmp/original", "utf8"), "archived");
+    client("Stage", "writer", "put /tmp/data Nested/new", true);
+    assert.deepEqual(
+      fs.readFileSync("/volumes/cache/Stage/Nested/new"),
+      fs.readFileSync("/tmp/data"),
+    );
+    assert(!fs.existsSync("/volumes/disk1/Stage/Nested/new"));
+    client("Stage", "reader", "del Nested/new", false);
+    console.log(
+      "Dual-layer SMB path, nested cache placement and read-only ACL passed",
+    );
   }
   client("Hidden", "writer", "ls", false);
 

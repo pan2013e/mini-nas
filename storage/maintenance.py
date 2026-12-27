@@ -1,0 +1,74 @@
+"""Exclusive job for approved, quiesced storage. SMB and mover share a lock."""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+import subprocess
+from mover import require, cycle, mounted, opened
+from replicas import Replicas
+
+ROOT=Path('/volumes')
+STATE=Path('/work')
+POLICY=Path('/policy')
+
+
+def guard(bindings):
+    check=json.loads(Path('/guard/check.json').read_text())
+    require(-5<=time.time()-check['at']<=95 and check['planHash']==bindings['planHash'],
+            'missing, stale or changed host approval')
+    for slot,token in bindings['volumes'].items():
+        require(check['volumes'].get(slot)==bindings['uuids'][slot], 'unexpected device')
+        with opened(ROOT/slot) as handle:
+            mounted(handle,token)
+
+
+def prepare(plan):
+    for row in plan['shares']:
+        for slot in set([row['target']]+(['cache'] if row['mode']=='stage' else [])):
+            p=ROOT/slot/row['name']
+            if not p.exists():
+                p.mkdir(mode=0o700)
+                os.chown(p,0,100)
+                os.chmod(p,0o770)
+            require(p.is_dir() and not p.is_symlink(),'invalid folder')
+
+
+def main(argv):
+    plan=json.loads((POLICY/'shares.json').read_text())
+    bindings=json.loads((POLICY/'bindings.json').read_text())
+    guard(bindings)
+    require(plan['revision']==bindings['approvedRevision'],'revision mismatch')
+    # Run the same allowlist as the API before passing any path to the filesystem.
+    subprocess.run(['node','--input-type=module','-e',"""
+      import {validate} from '/app/shares.mjs';
+      import fs from 'node:fs';
+      const rows=JSON.parse(fs.readFileSync('/policy/shares.json')).shares;
+      const normalized=validate(rows,JSON.parse(fs.readFileSync('/policy/bindings.json')).cacheGiB);
+      if(normalized.some((r,i)=>r.name!==rows[i].name || r.target!==rows[i].target || r.target==='auto')) process.exit(2);
+    """],check=True)
+    if argv==['prepare']:
+        prepare(plan)
+        return
+    def versions():
+        return Replicas(ROOT,bindings['volumes'],'/key/password')
+    if argv==['maintain']:
+        for row in plan['shares']:
+            if row.get('replica'):
+                guard(bindings)
+                versions().save(row)
+        # All SMB clients have been disconnected and this container owns the lock.
+        guard(bindings)
+        offline=dict(plan,shares=[dict(r,exportSMB=False) for r in plan['shares']])
+        print(cycle(ROOT,offline,bindings,STATE/'schedule.json',quiesced=True,
+                    heartbeat=lambda:guard(bindings)))
+    elif len(argv)==2 and argv[0]=='versions':
+        print(versions().run(argv[1],'snapshots','--json'))
+    elif len(argv)==3 and argv[0]=='restore':
+        print(versions().restore(argv[1],argv[2],ROOT/argv[1]/('.restore-'+argv[2])))
+    else:
+        raise ValueError('invalid maintenance operation')
+
+
+if __name__=='__main__':
+    main(sys.argv[1:])

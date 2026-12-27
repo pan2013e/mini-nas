@@ -296,6 +296,46 @@ export class Operations {
       keep.add(name);
       return name;
     }
+    const store = h?.storage;
+    if (store) {
+      for (const [slot, volume] of Object.entries(store.slots ?? {})) {
+        this.alert(
+          mark("volume/" + slot),
+          slot + " 未挂载或卷身份不符",
+          !volume.online,
+          "critical",
+        );
+      }
+      for (const d of store.disks ?? []) {
+        const smart = d.smart;
+        const level = smart?.level ?? "warning";
+        this.alert(
+          mark("drive/" + d.id),
+          d.id + " · " + (smart?.issues?.join("、") || "SMART 不可用"),
+          level !== "ok",
+          level,
+        );
+      }
+      if (store.check) {
+        this.alert(
+          "burn-in",
+          "验盘任务停止或进度中断",
+          ["stale", "stopped"].includes(store.check.state),
+          "critical",
+        );
+        if (
+          store.check.state === "passed" &&
+          !this.notices.some((n) => n.key === "burn-pass/" + store.check.at)
+        ) {
+          this.add(
+            "burn-pass/" + store.check.at,
+            "全盘写入及回读校验通过",
+            "completed",
+            "info",
+          );
+        }
+      }
+    }
     for (const { key, level } of healthItems(v.health, cfg)) {
       const text =
         key === "stale"
@@ -330,6 +370,8 @@ export class Operations {
     for (const key of this.active.keys()) {
       if (keep.has(key)) continue;
       if (
+        (key.startsWith("drive/") && store?.disks) ||
+        (key.startsWith("volume/") && store?.slots) ||
         (key.startsWith("container/") && v.containers) ||
         key.startsWith("service/") ||
         (key.startsWith("health/") &&
