@@ -235,6 +235,8 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 ![目录导出示例](docs/folders.png)
 
+详见[SMB 客户端行为与验收](docs/smb-contract.md)。共享内的文件保持统一路径，普通用户无需选择缓存或硬盘。
+
 存储策略与 SMB 导出相互独立。每个目录可选只写硬盘或阵列、只写缓存、优先缓存并定时转存。新目录默认仅本机使用，不必配置用户。勾选「导出到 SMB」后再分配用户权限。取消勾选并保存后清除该目录的授权，Samba 预览也会排除它。旧版显式标记为 SMB 的目录保留设置，其他旧目录默认不导出。
 
 只有缓存的目录也需要备份。不要在应用运行时定时搬移数据库或运行目录。控制台不修改 Docker 卷和挂载。
@@ -259,7 +261,7 @@ Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，
 
 ### 数据维护
 
-备份本机配置、`data/` 与 Samba 具名卷。生成 Samba 卷一致性备份前应暂停写入，包括未来接入的文件服务。保护备份，切勿将数据卷与凭据上传到代码仓库。请勿使用 `docker compose down -v` 清理真实部署。
+备份本机配置、`data/` 与 Samba 具名卷。启用配置备份需要配套的新版 accounts 原生读锁组件。做完整灾备时仍应暂停写入并验证恢复。保护备份，切勿将数据卷与凭据上传到代码仓库。请勿使用 `docker compose down -v` 清理真实部署。
 
 升级旧版先备份，再运行 `./init.sh`。缺少 `data/root.json` 时，初始化脚本用 `secrets/access.txt` 建立 root 初始密码。管理 API 无权读取初始口令文件，已更改的密码不会被脚本覆盖。初始口令副本仅限本机保存。
 

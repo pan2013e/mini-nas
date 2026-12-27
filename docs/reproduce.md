@@ -151,8 +151,8 @@ git archive HEAD | tar -x -C "$testdir"
 ### 管理中心备份
 
 1. 在部署目录运行 `node scripts/vault.mjs init`。默认在 `~/Library/Application Support/Mini NAS/Recovery/console.key` 创建随机密钥，备份放在同级的 `Archives`。可用 MINI_VAULT_HOME 指定两个目录的父目录。请将备份和密钥分别保存在其他可信介质，同盘存储无法防护磁盘损坏。密钥丢失无法恢复。
-2. 项目需有 `compose.override.yaml`，没有额外覆盖时可在该文件中写入 `services: {}`。将 `compose.backup.yaml` 追加到 .env 的 COMPOSE_FILE，保留所有已有覆盖。执行 `docker compose up -d --no-deps vault api web`，若更新 nginx 配置还需重新加载 web。API 重启后需要重新登录。新增 vault 不开放网络，不挂载 Docker socket，使用独立 Unix socket，只有它持有恢复密钥。每次在宿主机替换 .env、密钥或覆盖文件后应重建 vault。
-3. 默认只手动备份。若在「设置 → 备份与恢复」开启自动备份并保存，API 启动约 30 秒后首次检查，此后每小时检查。距离上次成功备份至少 24 小时会新建一份。最多 366 份，满后停止新增，不自动删除旧档。成功文件先写入临时文件，验证后才发布。每份明文上限 32 MiB。备份时阻止并发的管理写入，读两次并比较以检测外部变化。accounts 和已启用的独立 smbd 共用账号卷。配置备份排除 Samba 的进程通信目录。两次读取可识别部分变化，无法保证活跃 TDB 的事务一致性。重要灾备先停止文件服务、暂停账号修改，再备份并在新卷验证恢复。
+2. 项目需有 `compose.override.yaml`，没有额外覆盖时可在该文件中写入 `services: {}`。将 `compose.backup.yaml` 追加到 .env 的 COMPOSE_FILE，保留所有已有覆盖。执行 `docker compose build accounts` 并运行 `docker compose up -d --no-deps --force-recreate accounts vault api web`，若更新 nginx 配置还需重新加载 web。API 重启后需要重新登录。新增 vault 不开放网络，不挂载 Docker socket，使用独立 Unix socket，只有它持有恢复密钥。每次在宿主机替换 .env、密钥或覆盖文件后应重建 vault。
+3. 默认只手动备份。若在「设置 → 备份与恢复」开启自动备份并保存，API 启动约 30 秒后首次检查，此后每小时检查。距离上次成功备份至少 24 小时会新建一份。最多 366 份，满后停止新增，不自动删除旧档。成功文件先写入临时文件，验证后才发布。每份明文上限 32 MiB。备份时阻止并发的管理写入，读两次并比较以检测外部变化。accounts 和已启用的独立 smbd 共用账号卷。配置备份排除 Samba 的进程通信目录。启用备份覆盖文件后，accounts 在专用 tdb-ipc 套接字协调读锁，使用 libtdb 逐库取得原生非阻塞读锁并检查结构，持锁上限 4 秒。vault 只读挂载账号卷，核对两次采集内容、数据库清单与成功释放确认后加密发布。读锁冲突、未知数据库、断连或超时将终止本次创建，不能退回无锁采集。旧版 accounts 需重建后才可创建新备份。此机制不能把用户文件、外部应用及非协作写入合成一个跨系统事务。重要灾备先停止文件服务、暂停账号修改，再备份并在新卷验证恢复。
 4. 范围包括 .env、compose.override.yaml、local、secrets、管理员凭据、界面设置、共享策略及 Samba 卷。使用 Node.js 自带 AES-256-GCM 认证加密。排除浏览器信任、活动登录、Mac 代码签名私钥、桌面收发文件、外部网络服务私有目录、DNS 和反代的独立卷、Immich 和照片。应另外保存这些数据及对应代码版本。此功能不代替整机备份。
 
 ### 恢复演练
@@ -165,6 +165,6 @@ git archive HEAD | tar -x -C "$testdir"
 
 ## 部署运维与显示适配
 
-更新后重建 broker、api、web 和 vault，包含新增的网页模块及备份下载接口。不要停止整个 Compose 项目。Mac 主机监控任务仍使用原有的 host/sample.py，采样任务会在下一次执行时自动采用新代码。首次启用虚拟屏幕绑定时，先确保已使用所需的非镜像虚拟主屏幕，运行 `swift host/pin-display.swift` 核对名称，再将精确名称作为唯一参数运行同一脚本。绑定写入 local/adaptive-display，只在本次用户手动开启后调整该主屏。移除标记可停止下一次启用。更新媒体助手用 `host/install-media.sh`，保留原本的本机签名、静音及麦克风选项。
+更新后重建 accounts、broker、api、web 和 vault，包含新增的网页模块及备份下载接口。不要停止整个 Compose 项目。Mac 主机监控任务仍使用原有的 host/sample.py，采样任务会在下一次执行时自动采用新代码。首次启用虚拟屏幕绑定时，先确保已使用所需的非镜像虚拟主屏幕，运行 `swift host/pin-display.swift` 核对名称，再将精确名称作为唯一参数运行同一脚本。绑定写入 local/adaptive-display，只在本次用户手动开启后调整该主屏。移除标记可停止下一次启用。更新媒体助手用 `host/install-media.sh`，保留原本的本机签名、静音及麦克风选项。
 
 部署的网页入口拒绝公开标识为无头的浏览器。隔离测试脚本先在只有回环端口的测试副本中验证拒绝结果，再用测试专用的网页配置进行功能验收。切勿在正式目录运行这些脚本。
