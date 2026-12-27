@@ -60,6 +60,8 @@ def bind(config, slot, path, expected):
                     f.write(mapping['token'])
                     f.flush()
                     os.fsync(f.fileno())
+                os.fsync(directory)
+                os.fsync(fd)
             else:
                 mapping['token']=known[slot]['token']
                 marker=os.open('.mini-nas-volume',os.O_RDONLY|os.O_NOFOLLOW,dir_fd=directory)
@@ -140,9 +142,13 @@ def manifest(cfg, slots, use_view, replicas):
     require(ports and len(set(ports))==len(ports),'invalid local bindings')
     smb=dict(base,volumes=common+[dict(type='volume',source='credentials',target='/var/lib/samba'),
              mount(ROOT/'accounts/smb.conf','/etc/samba/smb.conf',True)],ports=ports,
-             command=['flock','-n','/work/write.lock','node','/storage/storage.mjs'],
+             command=['sh','-ec','exec 9>/work/write.lock; flock -n 9; exec node /storage/storage.mjs'],
+             stop_grace_period='45s',
              environment={'STORAGE_PROFILE':'approved','UNIFIED_VIEW':'1' if use_view else '0'},
              networks=['files_only'],healthcheck={'test':['CMD','smbcontrol','smbd','ping'],'interval':'15s','timeout':'5s','retries':3,'start_period':'240s'})
+    views=int(cfg.get('_viewCount',0))
+    if views:
+        smb.update(pids_limit=180+12*views,mem_limit=str(768+16*views)+'m')
     if slots:
         smb.update(devices=['/dev/fuse'],cap_add=['SYS_ADMIN'])
     worker=dict(base,network_mode='none',read_only=True,
@@ -174,6 +180,8 @@ def approve(cfg, revision):
     settings=read(ROOT/'local/console.json')
     if (ROOT/'data/settings.json').is_file():
         settings.update(read(ROOT/'data/settings.json'))
+    from zoneinfo import ZoneInfo
+    ZoneInfo(settings['timeZone'])
     cap=settings['cacheGiB']
     require(type(cap) is int and 0<cap<=read(ROOT/'local/console.json')['cacheGiB'],'invalid cache limit')
     binding=dict(approvedRevision=revision,pins=pins,planHash=hashlib.sha256(raw).hexdigest(),
@@ -194,7 +202,7 @@ def approve(cfg, revision):
     if replica:
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
                 KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
-    spec=manifest(cfg,slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
+    spec=manifest(dict(cfg,_viewCount=sum(bool(r['exportSMB']) for r in plan['shares'])),slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
     remember(RUN, False)
     atomic(POLICY/'shares.json',plan)
     atomic(POLICY/'bindings.json',binding)
@@ -336,8 +344,13 @@ def cli():
         return
     require(action=='maintain','unknown action')
     if running:run('stop','files')
-    worker('maintain')
-    if running:start()
+    try:
+        worker('maintain')
+    finally:
+        if running:
+            verify()
+            worker('reconcile')
+            start()
 
 
 if __name__=='__main__':

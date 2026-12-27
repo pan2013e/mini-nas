@@ -15,6 +15,15 @@ static int paired(int d,const char *p){
     struct stat st;
     return inspect(d,side,&st)!=-ENOENT;
 }
+static int exact_io(int fd,char *buf,size_t len,off_t pos,int writing){
+    while(len){
+        ssize_t n=writing?pwrite(fd,buf,len,pos):pread(fd,buf,len,pos);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return n<0?-errno:-EIO;
+        len-=n;buf+=n;pos+=n;
+    }
+    return 0;
+}
 static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
     char *a=malloc(BUF),*b=malloc(BUF);
     if(!a||!b){free(a);free(b);return -ENOMEM;}
@@ -24,9 +33,10 @@ static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
     for(off_t pos=0;pos<size;){
         if(atomic_load(&quitting)||atomic_load(&blocked)){rc=-EIO;break;}
         size_t chunk=(size-pos)>BUF?BUF:(size_t)(size-pos);
-        if(pread(src,a,chunk,pos)!=(ssize_t)chunk){rc=-EIO;break;}
+        uint64_t started=tick();
+        if((rc=exact_io(src,a,chunk,pos,0)))break;
         if(compare){
-            if(pread(dst,b,chunk,pos)!=(ssize_t)chunk||memcmp(a,b,chunk)){rc=-EIO;break;}
+            if(exact_io(dst,b,chunk,pos,0)||memcmp(a,b,chunk)){rc=-EIO;break;}
         }else{
             // Keep the full second pass even for holes. Zero pages in
             // already allocated files are safe to leave unallocated too.
@@ -43,8 +53,7 @@ static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
                     if(!memcmp(a+until,zero,more))break;
                     until+=more;
                 }
-                ssize_t written=pwrite(dst,a+start,until-start,pos+start);
-                if(written!=(ssize_t)(until-start)){rc=written<0?-errno:-EIO;goto end_copy;}
+                if((rc=exact_io(dst,a+start,until-start,pos+start,1)))goto end_copy;
                 start=until;
             }
 
@@ -53,7 +62,11 @@ static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
 #ifdef MINI_TEST_FAULTS
         if(!compare&&cap&&getenv("CUT_COPY"))kill(getpid(),SIGKILL);
 #endif
-        if(cap&&rate)usleep((useconds_t)((uint64_t)chunk*1000000/(rate*1048576ULL)));
+        if(cap&&rate){
+            uint64_t due=started+(uint64_t)chunk*1000000000ULL/(rate*1048576ULL);
+            uint64_t now=tick();
+            if(due>now)usleep((useconds_t)((due-now)/1000));
+        }
     }
 end_copy:
     free(a);free(b);return rc;
@@ -240,8 +253,14 @@ static int sweep(const char *prefix,int depth){
         if(snprintf(p,sizeof p,"%s/%s",depth?prefix:"",entry->d_name)>=(int)sizeof p)continue;
         struct stat st;
         if(inspect(hot,p,&st))continue;
-        if(S_ISDIR(st.st_mode)){int n=sweep(p,depth+1);if(n>0)moved+=n;}
-        else if(!transfer(p))moved++;
+        if(S_ISDIR(st.st_mode)){int n=sweep(p,depth+1);if(n<0){closedir(dir);return n;}moved+=n;}
+        else {
+            int n=transfer(p);
+            if(!n)moved++;
+            if(n==-EIO||n==-ESTALE||n==-ENOSPC||n==-EROFS||atomic_load(&blocked)){
+                closedir(dir);return n?n:-EIO;
+            }
+        }
     }
     closedir(dir);return moved;
 }

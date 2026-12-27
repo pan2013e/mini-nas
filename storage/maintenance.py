@@ -132,7 +132,7 @@ def main(argv):
         # All SMB clients have been disconnected and this container owns the lock.
         guard(bindings)
         offline=dict(plan,shares=[dict(r,exportSMB=False) for r in plan['shares']])
-        print(cycle(ROOT,offline,bindings,STATE/'schedule.json',quiesced=True,
+        print(cycle(ROOT,offline,bindings,STATE/'schedule.json',quiesced=True,manual=True,
                     heartbeat=lambda:guard(bindings)))
     elif len(argv)==2 and argv[0]=='versions':
         print(versions().run(argv[1],'snapshots','--json'))

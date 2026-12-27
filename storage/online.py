@@ -142,9 +142,13 @@ def tier_transfer(row, bindings, counts, settle):
                 continue
             # Only the owning daemon can check handles and commit a move.
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+                sock.settimeout(10)
                 sock.connect(endpoint)
+                sock.settimeout(120+4*info.st_size/max(1,bindings.get("moveMiB",64)*1048576))
                 require(sock.send(path) == len(path), 'short request')
-                rc, = struct.unpack('=i', sock.recv(4))
+                reply=sock.recv(5)
+                require(len(reply)==4,'incomplete transfer result')
+                rc, = struct.unpack('=i',reply)
             if rc == 0:
                 counts['moved'] += 1
                 counts['bytes'] += info.st_size

@@ -19,7 +19,13 @@ def atomic(path, obj):
         json.dump(obj, stream, ensure_ascii=False, allow_nan=False)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(stream.name, path)
+    try:
+        os.replace(stream.name, path)
+        fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
 
 
 def info(path):

@@ -1,7 +1,38 @@
 import fs from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 
+const mounts = new Map();
+let mountTable;
+export function beginScan(){ mountTable=undefined; }
+function mounted(path,type,create){
+  if(create || !mountTable) mountTable=fs.readFileSync("/proc/mounts","utf8");
+  if(!mountTable.includes(" "+path+" fuse."+type+" ")) throw Error("view unavailable");
+  if(create)mounts.set(path,type);
+}
+export async function unmountViews(){
+  const deadline=Date.now()+30000;
+  const pending = [...mounts.keys()];
+  const delay=()=>new Promise(r=>setTimeout(r,100));
+  const unmount=path=>new Promise(resolve=>execFile("/bin/umount",[path],
+    {timeout:3000},err=>resolve(!err)));
+  while(Date.now()<deadline){
+    const table=fs.readFileSync("/proc/mounts","utf8");
+    const active=pending.filter(p=>table.includes(" "+p+" fuse."));
+    await Promise.all(active.slice(0,8).map(unmount));
+    const remaining=fs.readdirSync("/proc").some(pid=>{
+      if(!/^\d+$/.test(pid))return false;
+      try{
+        const cmd=fs.readFileSync("/proc/"+pid+"/cmdline","utf8").split("\0");
+        return ["/usr/bin/tierfs","/usr/bin/unionfs"].includes(cmd[0]) &&
+          cmd.some(a=>mounts.has(a));
+      }catch{return false;}
+    });
+    if(!active.length&&!remaining){mounts.clear();return true;}
+    await delay();
+  }
+  return false;
+}
 export function checkLease(bindings, guard, now = Date.now() / 1000) {
   if (
     !Number.isInteger(guard.at) ||
@@ -105,8 +136,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       }
       execFileSync("/usr/bin/tierfs", args, {env:{...env,TIER_BACKGROUND:"1"},timeout:120000,stdio:"inherit"});
     }
-    if (!fs.readFileSync("/proc/mounts","utf8").includes(" "+path+" fuse.tierfs "))
-      throw Error("TierFS unavailable");
+    mounted(path,"tierfs",create);
     if (!create && process.env.STORAGE_PROFILE === "approved") {
       const now = new Date();
       fs.utimesSync(lease,now,now);
@@ -147,12 +177,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       },
     );
   }
-  if (
-    !fs
-      .readFileSync("/proc/mounts", "utf8")
-      .includes(" " + path + " fuse.unionfs ")
-  )
-    throw Error("view unavailable");
+  mounted(path,"unionfs",create);
   if (cold && !create) {
     const gate=fs.statSync("/run/samba/gate-"+id);
     if(gate.size>=32 && Date.now()-gate.mtimeMs>15000)

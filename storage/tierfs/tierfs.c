@@ -66,13 +66,22 @@ static int check_marker(int d,const char *expected){
     close(fd);
     return (n==32||(n==33&&buf[32]=='\n'))&&!memcmp(expected,buf,32);
 }
+static pthread_mutex_t lease_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct timespec last_stamp;
+static uint64_t last_seen;
 static int host_authorized(void){
     if(atomic_load(&blocked))return 0;
     if(host_lease){
         struct stat g;
-        time_t now=time(NULL);
-        if(lstat(host_lease,&g)||!S_ISREG(g.st_mode)||g.st_uid!=geteuid()||
-           g.st_nlink!=1||now-g.st_mtime>10||g.st_mtime>now+2){SEAL();return 0;}
+        pthread_mutex_lock(&lease_lock);
+        int valid=!lstat(host_lease,&g)&&S_ISREG(g.st_mode)&&g.st_uid==geteuid()&&g.st_nlink==1;
+        uint64_t now=tick();
+        if(valid&&(!last_seen||g.st_mtim.tv_sec!=last_stamp.tv_sec||g.st_mtim.tv_nsec!=last_stamp.tv_nsec)){
+            last_stamp=g.st_mtim;last_seen=now;
+        }
+        int expired=!valid||now-last_seen>10000000000ULL;
+        pthread_mutex_unlock(&lease_lock);
+        if(expired){SEAL();return 0;}
     }
     return 1;
 }
@@ -230,7 +239,7 @@ static int depth_check(int parent,const char *name,unsigned depth){
 static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int create,int dir){
     struct stat s;
     int d=resolve(p,&s);
-    int flags=fi?fi->flags:0;
+    int flags=fi?(fi->flags&~O_APPEND):0;
     if(dir&&path_depth(p)>64)return -ENAMETOOLONG;
     if(d>=0){
         if(create&&(dir||(flags&O_EXCL)))return -EEXIST;
@@ -271,6 +280,7 @@ static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int c
     return pin(fd,fi,d);
 }
 static int open_known(const char*p,struct fuse_file_info *fi){
+    fi->flags&=~O_APPEND;
     // Kernel already looked up the path. Preserve validation before truncation.
     if(fi->flags&(O_TRUNC|O_CREAT|O_EXCL))return access_file(p,0,fi,0,0);
     int layer=hot,fd=file_at(hot,p,fi->flags,0,0);
@@ -633,7 +643,7 @@ static int meta_fd(const char *p,struct fuse_file_info *fi,int wr){
 static int chmod_cb(const char*p,mode_t m,struct fuse_file_info *fi){META(fchmod(fd,m&0777),0);}
 static int chown_cb(const char*p,uid_t u,gid_t g,struct fuse_file_info *fi){META(fchown(fd,u,g),0);}
 static int utime_cb(const char*p,const struct timespec tv[2],struct fuse_file_info *fi){META(futimens(fd,tv),0);}
-static int truncate_cb(const char*p,off_t n,struct fuse_file_info *fi){META(ftruncate(fd,n),1);}
+static int truncate_cb(const char*p,off_t n,struct fuse_file_info *fi){META_OP(ftruncate(fd,n),1,1);}
 static int listx_cb(const char*p,char*b,size_t n){RD(get_user(p,NULL,b,n));}
 static int getx_cb(const char*p,const char*k,char*b,size_t n){RD(get_user(p,k,b,n));}
 static int setx_cb(const char*p,const char*k,const char*b,size_t n,int flags){

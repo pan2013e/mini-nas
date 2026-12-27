@@ -9,12 +9,22 @@ static uint32_t record_crc(const void *ptr,size_t n){
     }
     return ~c;
 }
+static int record_io(int fd,void *buf,size_t len,int writing){
+    unsigned char *p=buf;
+    while(len){
+        ssize_t n=writing?write(fd,p,len):read(fd,p,len);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return 0;
+        p+=n;len-=n;
+    }
+    return 1;
+}
 static int put_record(int fd,const void *p,size_t n){
     uint32_t suffix[2]={0x54463432,record_crc(p,n)};
-    return write(fd,p,n)==(ssize_t)n&&write(fd,suffix,sizeof suffix)==sizeof suffix&&!fsync(fd);
+    return record_io(fd,(void*)p,n,1)&&record_io(fd,suffix,sizeof suffix,1)&&!fsync(fd);
 }
 static int get_record(int fd,void *p,size_t n){
     uint32_t suffix[2];
-    return read(fd,p,n)==(ssize_t)n&&read(fd,suffix,sizeof suffix)==sizeof suffix&&
+    return record_io(fd,p,n,0)&&record_io(fd,suffix,sizeof suffix,0)&&
         suffix[0]==0x54463432&&suffix[1]==record_crc(p,n);
 }

@@ -127,8 +127,8 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
                 if (dest_info.st_uid, dest_info.st_gid) != (original.st_uid, original.st_gid):
                     os.fchown(out, original.st_uid, original.st_gid)
                 os.fchmod(out, stat.S_IMODE(original.st_mode))
-                os.utime(out, ns=(original.st_atime_ns, original.st_mtime_ns))
                 metadata(source, out)
+                os.utime(out, ns=(original.st_atime_ns, original.st_mtime_ns))
                 os.fsync(out)
                 require(os.fstat(out).st_size == original.st_size and (digest(out, pace=pace) if pace else digest(out)) == expected,
                         'copy verification failed')
@@ -136,6 +136,7 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
                     stable()
                     require(os.path.samestat(os.fstat(out),os.stat(tmp,dir_fd=scratch,follow_symlinks=False)),
                             'temporary changed')
+                    os.fsync(scratch)
                     if latch:
                         latch(True)
                     try:
@@ -146,7 +147,7 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
                         raise
                     # Keep the hidden alias on a post-link error. Only that
                     # exact inode may be reconciled during explicit recovery.
-                    keep=bool(latch)
+                    keep=True
                     os.fsync(dst)
                     stable()
                     require(os.path.samestat(os.fstat(out),os.stat(name,dir_fd=dst,follow_symlinks=False)),
@@ -159,6 +160,7 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
             finally:
                 if not keep:
                     os.unlink(tmp,dir_fd=scratch)
+                    os.fsync(scratch)
     return 'moved'
 
 
@@ -219,7 +221,7 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                         state.parent/('incomplete-'+str(info.st_ino)))):
                         counts['unsafe'] = counts.get('unsafe',0)+1
                         continue
-                    result = move_file(src,dst,item,guard,settle,reserve)
+                    result = move_file(src,dst,item,guard,settle,reserve,scratch=disk)
                     counts[result]+=1
         with opened(name,DIRECTORY,cache) as src, opened(name,DIRECTORY,disk) as dst:
             fcntl.flock(src,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -227,7 +229,7 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
     return counts
 
 
-def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbeat=None):
+def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbeat=None, manual=False):
     """One offline schedule tick. Never run while the source is exported."""
     import json
     from pathlib import Path
@@ -247,7 +249,7 @@ def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbe
                     continue
                 require(row.get('exportSMB') is False, 'stage export not enabled')
                 key = json.dumps([plan['revision'], row['target'], row['name']])
-                if not due(row, zone, state.get(key), now):
+                if not manual and not due(row, zone, state.get(key), now):
                     continue
                 results[row['name']] = move_offline(base, row, bindings["volumes"], quiesced=True, heartbeat=heartbeat)
                 state[key] = today

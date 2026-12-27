@@ -1,6 +1,6 @@
 // Standalone Samba worker. No web endpoint, Docker
 // socket, implicit exports, host paths from the browser or disk creation.
-import { checkLease, view } from "./views.mjs";
+import { checkLease, view, beginScan, unmountViews } from "./views.mjs";
 import fs from "node:fs";
 import { networkInterfaces } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -179,6 +179,7 @@ export function compile(
 const live = process.env.STORAGE_PROFILE === "approved";
 const excluded = new Set();
 function load(create = false) {
+  beginScan();
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
   const b = read("/policy/bindings.json");
   if (live) {
@@ -335,15 +336,19 @@ function serve() {
     clearInterval(watch);
     stop();
   }, 2000);
-  child.once("exit", (code) => {
+  child.once("exit", async (code) => {
     clearInterval(watch);
     clearInterval(credentials);
-    process.exitCode = code ?? 1;
+    try {
+      if(!await unmountViews())throw Error("view shutdown timed out");
+      console.log("File views unmounted and drained");
+      process.exitCode = code ?? 0;
+    } catch { console.error("Incomplete view shutdown"); process.exitCode = 1; }
   });
 }
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  serve();
+  try { serve(); } catch(e) { await unmountViews(); throw e; }
 }

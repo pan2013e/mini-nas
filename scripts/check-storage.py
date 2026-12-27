@@ -47,6 +47,25 @@ class Checks(unittest.TestCase):
         self.assertFalse((self.a/'空').exists())
         self.assertEqual(self.move()['moved'],0)
 
+    def test_reconcile_after_offline_link(self):
+        import recovery
+        a=self.a/'nested/note'
+        b=self.b/'nested/note'
+        a.parent.mkdir()
+        a.write_bytes(b'content')
+        original=os.fsync
+        def fault(fd):
+            if b.exists() and a.exists() and os.path.samestat(os.fstat(fd),b.parent.stat()):
+                raise OSError("post-link fault")
+            return original(fd)
+        with patch('os.fsync',fault),self.assertRaisesRegex(OSError,'post-link'):
+            self.move()
+        self.assertEqual(a.read_bytes(),b.read_bytes())
+        self.assertEqual(recovery.reconcile(self.root,self.row,lambda:None)['rolled_back'],1)
+        self.assertFalse(b.exists())
+        self.assertEqual(a.read_bytes(),b'content')
+        self.assertEqual(self.move()['moved'],1)
+
     def test_symlink(self):
         (self.a/'file').symlink_to('/etc/hosts')
         with self.assertRaises(RuntimeError): self.move()

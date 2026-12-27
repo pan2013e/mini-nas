@@ -57,7 +57,7 @@ static int mirror_meta(int src,int dst){
             continue;
         }
         if(!(multi&&(!strcmp(k,"system.posix_acl_access")||!strcmp(k,"system.posix_acl_default"))) &&
-           strncmp(k,"user.",5) && strcmp(k,"com.apple.FinderInfo") &&
+           strncmp(k,"user.",5) && strcmp(k,"com.apple.ResourceFork") && strcmp(k,"com.apple.FinderInfo") &&
            strcmp(k,"com.apple.metadata:_kMDItemUserTags") &&
            strcmp(k,"com.apple.quarantine"))return -EOPNOTSUPP;
         ssize_t n=fgetxattr(src,k,NULL,0);
@@ -78,6 +78,29 @@ static int mirror_meta(int src,int dst){
 static int mirror(int dst,int src,const char *part){
     int from=dirfd_at(src,part);
     if(from<0)return -errno;
+    // On a case-insensitive lower filesystem an open may succeed with an
+    // alias. Mirror the spelling reported by the source directory.
+    char real[NAME_MAX+1];
+    struct stat known,candidate;
+    int probe=dirfd_at(src,".");
+    DIR *listing=probe<0?NULL:fdopendir(probe);
+    if(!listing||fstat(from,&known)){
+        int e=errno;if(listing)closedir(listing);else if(probe>=0)close(probe);
+        close(from);return -e;
+    }
+    int matched=0;struct dirent *item;
+    while((item=readdir(listing))){
+        if(!strcmp(item->d_name,".")||!strcmp(item->d_name,".."))continue;
+        if(item->d_ino && item->d_ino!=known.st_ino)continue;
+        if(!fstatat(src,item->d_name,&candidate,AT_SYMLINK_NOFOLLOW)&&
+           candidate.st_dev==known.st_dev&&candidate.st_ino==known.st_ino){
+            if(strlen(item->d_name)>NAME_MAX)break;
+            strcpy(real,item->d_name);matched=1;break;
+        }
+    }
+    closedir(listing);
+    if(!matched){close(from);return -ESTALE;}
+    part=real;
     int err=0;
     if(mkdirat(dst,part,0700))err=-errno;
     else {
