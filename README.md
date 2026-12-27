@@ -15,6 +15,8 @@
 
 **[新 Mac 部署与复现指南](docs/reproduce.md)** 包含可选的七服务网络项目、主机监控、输入助手、图片粘贴、WebRTC、权限和干净环境验证。
 
+[代码审查指南](docs/review.md) 说明设计意图、权限边界和故障预期。[验证清单](docs/validation.md) 列出可在隔离环境中重现的检查。
+
 ## 配置化安装
 
 从 [站点模板](deploy/site.example.json) 开始，按 [复现指南](docs/reproduce.md#站点配置与验收) 构建。已有部署可以导出私有站点清单。运行 `./scripts/check-repro.sh` 用三个临时导出目录验证当前提交的配置生成、独立网络、监控、告警和恢复。不会覆盖当前安装。测试需要本机 Docker、Chrome 和文档列出的工具。

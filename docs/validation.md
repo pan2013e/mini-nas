@@ -1,0 +1,31 @@
+# 审查验证清单
+
+只读代码审查可直接沿下表追踪。需要运行测试时，使用独立副本、独立 Docker 环境、合成数据和临时密钥。先看脚本对端口、挂载、镜像标签与权限的要求。不要挂入既有部署目录、共享、磁盘或账号卷。下列命令从仓库根目录运行，环境准备见[复现指南](reproduce.md)。
+
+| 关注点 | 入口与测试 | 应检查的结果 |
+|---|---|---|
+| 身份、策略、授权上限 | `node --test test/*.test.mjs` | 保护规则、账号隔离、会话与文件边界 |
+| 组件故障 | `python3 -B scripts/check-isolation.py` | 暂停代理后首页有界降级，单个服务退出不重建其他容器，错误目录不影响只读状态 |
+| 启动顺序 | `python3 -B scripts/check-startup.py` | 审批匹配、启动意图和有限重试 |
+| 离线自检 | `python3 -B scripts/check-tiercheck.py` | 名称冲突、链接、短写标记、日志损坏，不改动副本 |
+| 分层与故障 | `TIER_PASSTHROUGH=read bash storage/tierfs/check.sh` | 并发改名、打开句柄、卷标记失效、空间耗尽、损坏记录、强制终止后重挂 |
+| 短混合负载 | `bash storage/tierfs/soak.sh 8` | 特殊文件名、稀疏写入、读写与转存、开关本地统计 |
+| 内存 | `bash storage/tierfs/memory.sh` | 对照缓存模式，检查 Valgrind 和文件描述符，短测不能排除慢泄漏 |
+| Samba | `UNIFIED_VIEW=1 bash scripts/check-smb.sh` | 读写、只读、拒绝、私有目录、低空间直写和跨层目录改名。加 `TEST_DRIVER=unionfs` 可检查兼容路径 |
+| 真实 SMB 客户端 | 先构建上行 integration 镜像，再运行下方两行 | 打开文件跳过，关闭后可重试。核对部分转存、重新挂载、备份、卷身份改变后停止和恢复 |
+| 自动调档 | `node scripts/check-adaptive.mjs` | 大屏、小窗口、旧助手、拥塞、手动选择 |
+| 浏览器交互 | `node scripts/check-desktop.mjs` 和 `node scripts/check-audio-prompts.mjs` | 合成 VNC、移动端、输入、提示优先级、自动消失和手动关闭 |
+| 编解码 | `node scripts/check-media.mjs "$helper" --large` | 合成 3072 × 1728 实际解码、降档和回升。去掉 `--large` 测试 2560 × 1440 和 60 fps 目标 |
+
+```sh
+docker build --target runtime -t mini-nas-review:runtime storage
+TEST_RUNTIME=mini-nas-review:runtime python3 -B scripts/check-files.py
+```
+
+文件系统验证需要 Linux 的 /dev/fuse 和测试容器中的 SYS_ADMIN。故障注入仅在专用测试二进制和临时项目执行。部分脚本会构建镜像、创建网络、暂停或终止测试容器。不要在共享的生产 Docker 上运行。浏览器测试需要测试依赖和 Chrome。媒体助手应由 `host/install-media.sh --build-only` 在隔离的 Mac 开发环境构建，helper 指向输出包内的可执行文件。无需授予录屏权限。
+
+## 结论范围
+
+- 记录提交、测试环境、样本时长、画面尺寸及实际观测值。区分目标帧率和解码帧率、网络 RTT 和输入到显示的耗时、编解码负载和存储负载。
+- 进程终止、标记丢失、临时文件系统写满可以覆盖部分恢复分支。无法模拟硬盘写缓存、桥接芯片故障、线缆断开或重新枚举的全部行为。
+- 可在单独的验收任务中使用已备份的测试盘，检查随机 I/O、长时间混合读写、重启顺序、多客户端锁与真实设备恢复。在验收之前，候选存储实现不适合承载唯一副本。
