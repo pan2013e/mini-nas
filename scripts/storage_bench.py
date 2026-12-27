@@ -14,6 +14,11 @@ def measure(tmp,container,password,signal):
     thread=threading.Thread(target=renew,daemon=True)
     thread.start()
     try:
+        if os.getenv('PRESSURE')=='1':
+            subprocess.run(['docker','exec','-i','-e','PASSWD','-w','/storage',container,
+                            'python3','-B','-u','-'],input=Path(__file__).with_name('check-pressure.py').read_bytes(),
+                           env=dict(os.environ,PASSWD=password),timeout=240,check=True)
+            return
         subprocess.run(['docker','exec','-i','-w','/storage',container,'python3','-B','-'],
                        input=Path(__file__).with_name('check-online.py').read_bytes(),check=True,timeout=60)
         subprocess.run(['docker','exec','-i','-e','PASSWD','-w','/storage',container,

@@ -47,6 +47,12 @@ def main(argv):
       const normalized=validate(rows,JSON.parse(fs.readFileSync('/policy/bindings.json')).cacheGiB);
       if(normalized.some((r,i)=>r.name!==rows[i].name || r.target!==rows[i].target || r.target==='auto')) process.exit(2);
     """],check=True)
+    if argv==['reconcile']:
+        from recovery import reconcile
+        for row in plan['shares']:
+            if row['mode']=='stage':
+                print(reconcile(ROOT,row,lambda:guard(bindings)))
+        return
     if argv==['prepare']:
         prepare(plan)
         return

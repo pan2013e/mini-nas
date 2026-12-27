@@ -134,6 +134,40 @@ for _ in range(40):
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench
             storage_bench.measure(tmp,container,password,signal)
+        if os.getenv('CRASH_FIXTURE')=='1':
+            # Persistent APFS directories survive the loss of this disposable
+            # project's entire server, FUSE and mover process tree.
+            assert project.startswith('lab-') and not services['files'].get('ports')
+            assert cid()==container
+            assert output('docker','inspect','-f','{{index .Config.Labels "com.docker.compose.project"}}',container)==project
+            smb('put /etc/hosts interrupted')
+            source=src.parent/'interrupted'
+            saved=source.read_bytes()
+            dest=dst.parent/'interrupted'
+            signal(True)
+            run('docker','exec','-d','-w','/storage',container,'python3','-B','-c',"""
+import os,time,online
+os.utime('/volumes/cache/Team/interrupted',(1000,1000))
+link=os.link
+def pause(*args,**kwargs):
+    link(*args,**kwargs)
+    time.sleep(45)
+os.link=pause
+online.run(True)
+""")
+            for _ in range(100):
+                if dest.exists():break
+                time.sleep(.05)
+            assert dest.read_bytes()==saved and source.read_bytes()==saved
+            run('docker','kill','--signal=KILL',container)
+            signal(True)
+            worker('reconcile')
+            assert source.read_bytes()==saved and not dest.exists()
+            start()
+            smb('get interrupted /tmp/recovered')
+            report=json.loads(output('docker','exec',cid(),'python3','-B','/storage/online.py','now'))
+            assert report['Team']['moved']==1 and dest.read_bytes()==saved and not source.exists()
+            print('PASS: container loss after publication, verify both, reconcile and retry',flush=True)
         compose('stop','-t','5','files')
         signal(True)
         worker('maintain')
@@ -163,7 +197,7 @@ for _ in range(40):
         run('docker','volume','rm',accounts)
 
 with tempfile.TemporaryDirectory(dir=Path.cwd(),prefix='.disposable-files-') as tmp:
-    if os.getenv('INTERNAL_APFS_LAB') and os.getenv('STORAGE_BENCH')=='1':
+    if os.getenv('INTERNAL_APFS_LAB') and (os.getenv('STORAGE_BENCH')=='1' or os.getenv('CRASH_FIXTURE')=='1'):
         from drive_state import info
         cache=Path(os.environ['INTERNAL_APFS_LAB']).resolve(strict=True)
         meta=info(cache)

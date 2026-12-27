@@ -1,0 +1,18 @@
+#!/bin/sh
+export PATH=/bin:/usr/bin
+/bin/busybox mount -t devtmpfs dev /dev
+exec >/dev/ttyAMA0 2>&1
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+for f in /modules/*.ko; do insmod "$f"; done
+for n in $(seq 1 60); do
+  [ -b /dev/sda ] && [ -b /dev/vda ] && break
+  sleep .1
+done
+set -e
+mount -t ext4 /dev/vda /volumes/cache
+mount -t ext4 /dev/sda /volumes/disk1
+python3 -B /check.py
+echo GUEST_SUCCESS
+while true; do sleep 60; done

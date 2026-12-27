@@ -247,6 +247,8 @@ def cli():
         require(not run('ps','-q','files',capture=True),'already running')
         if action=='start':
             run('build','files')
+        else:
+            worker('reconcile')
         worker('prepare')
         if any(r['exportSMB'] for r in read(POLICY/'shares.json')['shares']):
             start()

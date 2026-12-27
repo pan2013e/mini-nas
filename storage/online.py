@@ -11,7 +11,7 @@ import stat
 import sys
 import time
 from maintenance import ROOT, STATE, POLICY, guard
-from mover import DIRECTORY, READ, opened, due, move_file, require
+from mover import DIRECTORY, READ, opened, metadata, move_file, require
 
 
 class Busy(Exception):
@@ -37,7 +37,9 @@ class View:
         self.mount = '/run/samba/union-'+key
         self.path = '/run/samba/gate-'+key
         require(' '+self.mount+' fuse.unionfs ' in Path('/proc/mounts').read_text(), 'no guarded mount')
-        self.pid = int(Path(self.path).read_text())
+        raw=Path(self.path).read_bytes()
+        require(0<len(raw)<32, 'interrupted publication')
+        self.pid = int(raw)
         self.proc = Path('/proc')/str(self.pid)
         self.start = (self.proc/'stat').read_text().split()[21]
         self.gate = os.lstat(self.path)
@@ -45,7 +47,7 @@ class View:
 
     @contextmanager
     def lock(self, inode=None):
-        with opened(self.path,READ) as fd:
+        with opened(self.path,os.O_RDWR|os.O_NOFOLLOW) as fd:
             require(os.path.samestat(os.fstat(fd),self.gate), 'gate replaced')
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -68,11 +70,18 @@ class View:
                         # can race publication because we hold the gate.
                         continue
                 require(fuse, 'cannot confirm live view')
-            yield
+            length=os.fstat(fd).st_size
+            require(0<length<32, 'interrupted publication')
+            def latch(pending):
+                os.ftruncate(fd,64 if pending else length)
+            yield latch
 
 
 def same_path(base,parts,expected):
     # Pin every ancestor, including the immediate parent, across a long copy.
+    if len(parts)==1:
+        return os.path.samestat(os.stat(parts[0],dir_fd=base,follow_symlinks=False),
+                                os.fstat(expected))
     current=os.dup(base)
     try:
         for part in parts:
@@ -103,18 +112,24 @@ def transfer(row, bindings, *, settle=600, pace=None):
 
             @contextmanager
             def transaction(inode=None):
-                with view.lock(inode):
+                with view.lock(inode) as latch:
                     if not same_path(cache,parts,src) or not same_path(disk,parts,dst):
                         raise Busy()
-                    yield
+                    yield latch
 
+            # Preserve the full proof at the copy and both commit boundaries.
+            # Recent files need only a periodic read-only scan check.
+            last=time.monotonic()
             for item in os.listdir(src):
                 try:
-                    check()
+                    if time.monotonic()-last>.25:
+                        check()
+                        last=time.monotonic()
                     info=os.stat(item,dir_fd=src,follow_symlinks=False)
                     if stat.S_ISDIR(info.st_mode):
                         with opened(item,DIRECTORY,src) as child:
                             with transaction():
+                                check()
                                 if not os.path.samestat(os.fstat(child),os.stat(item,dir_fd=src,follow_symlinks=False)):
                                     raise Busy()
                                 if info.st_mode & 0o7000:
@@ -130,6 +145,7 @@ def transfer(row, bindings, *, settle=600, pace=None):
                                     with opened(item,DIRECTORY,dst) as new:
                                         os.fchown(new,info.st_uid,info.st_gid)
                                         os.fchmod(new,stat.S_IMODE(info.st_mode))
+                                        metadata(child,new)
                                         os.fsync(new)
                                     os.fsync(dst)
                             with opened(item,DIRECTORY,dst) as dest:
@@ -142,6 +158,8 @@ def transfer(row, bindings, *, settle=600, pace=None):
                                 walk(child,dest,parts+[item])
                     elif not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode & 0o7000:
                         counts['unsafe']+=1
+                    elif time.time()-info.st_mtime < settle:
+                        counts['recent']+=1
                     else:
                         try:
                             os.stat(item,dir_fd=dst,follow_symlinks=False)
@@ -165,7 +183,7 @@ def transfer(row, bindings, *, settle=600, pace=None):
                 except RuntimeError as e:
                     if str(e)=='source changed':
                         counts['changed']+=1
-                    elif str(e).startswith('unsupported metadata:'):
+                    elif str(e)=='incomplete cache write' or str(e).startswith('unsupported metadata:'):
                         counts['unsafe']+=1
                     else:
                         raise

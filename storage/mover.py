@@ -96,28 +96,34 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
     original = os.stat(name, dir_fd=src, follow_symlinks=False)
     require(stat.S_ISREG(original.st_mode) and original.st_nlink == 1, 'unsafe source')
     require(not original.st_mode & 0o7000, 'unsupported file mode')
+    failed='/work/incomplete-'+str(original.st_ino)
+    require(not os.path.lexists(failed), 'incomplete cache write')
     if time.time() - original.st_mtime < settle:
         return 'recent'
     with opened(name, READ, src) as source:
         fcntl.flock(source, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        def stable():
-            guard()
+        def stable(full=True):
+            if full:
+                guard()
+                require(not os.path.lexists(failed), 'incomplete cache write')
             require(snapshot(original) == snapshot(os.fstat(source)) ==
                     snapshot(os.stat(name, dir_fd=src, follow_symlinks=False)), 'source changed')
-        stable()
+        if not transaction: stable()
         if transaction:
             with transaction(original):
                 stable()
         free = os.fstatvfs(dst)
         require(free.f_frsize * free.f_bavail >= reserve + original.st_size, 'low space')
         tmp = '.mini-transfer-' + secrets.token_hex(16)
+        keep=False
         with opened(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, scratch) as out:
             try:
                 expected = digest(source,out,pace,original.st_size) if transaction else digest(source,out)
                 # A writer may have grown/truncated the source while we copied.
                 # Separate this ordinary retry from actual target corruption.
-                stable()
-                if (os.fstat(out).st_uid, os.fstat(out).st_gid) != (original.st_uid, original.st_gid):
+                stable(full=not transaction)
+                dest_info = os.fstat(out)
+                if (dest_info.st_uid, dest_info.st_gid) != (original.st_uid, original.st_gid):
                     os.fchown(out, original.st_uid, original.st_gid)
                 os.fchmod(out, stat.S_IMODE(original.st_mode))
                 os.utime(out, ns=(original.st_atime_ns, original.st_mtime_ns))
@@ -125,19 +131,33 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
                 os.fsync(out)
                 require(os.fstat(out).st_size == original.st_size and (digest(out, pace=pace) if pace else digest(out)) == expected,
                         'copy verification failed')
-                with transaction(original) if transaction else nullcontext():
+                with (transaction(original) if transaction else nullcontext()) as latch:
                     stable()
                     require(os.path.samestat(os.fstat(out),os.stat(tmp,dir_fd=scratch,follow_symlinks=False)),
                             'temporary changed')
-                    os.link(tmp,name,src_dir_fd=scratch,dst_dir_fd=dst,follow_symlinks=False)
+                    if latch:
+                        latch(True)
+                    try:
+                        os.link(tmp,name,src_dir_fd=scratch,dst_dir_fd=dst,follow_symlinks=False)
+                    except OSError:
+                        if latch and os.fstat(out).st_nlink==1:
+                            latch(False)
+                        raise
+                    # Keep the hidden alias on a post-link error. Only that
+                    # exact inode may be reconciled during explicit recovery.
+                    keep=bool(latch)
                     os.fsync(dst)
                     stable()
                     require(os.path.samestat(os.fstat(out),os.stat(name,dir_fd=dst,follow_symlinks=False)),
                             'destination changed')
                     os.unlink(name,dir_fd=src)
                     os.fsync(src)
+                    if latch:
+                        latch(False)
+                    keep=False
             finally:
-                os.unlink(tmp,dir_fd=scratch)
+                if not keep:
+                    os.unlink(tmp,dir_fd=scratch)
     return 'moved'
 
 

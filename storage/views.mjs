@@ -42,7 +42,9 @@ function scaffold(hot, cold, depth = 0) {
       names.set(id, entry);
     }
   }
-  for (const { name } of names.values()) {
+  for (const entry of names.values()) {
+    if (!entry.isDirectory()) continue;
+    const { name } = entry;
     const src = cold + "/" + name,
       dst = hot + "/" + name;
     if (!fs.existsSync(src) || !fs.lstatSync(src).isDirectory()) continue;
@@ -66,7 +68,7 @@ export function view(name, hot, cold, create) {
       "/usr/bin/unionfs",
       [
         "-o",
-        (cold ? "modules=nasgate," : "") +
+        (cold ? "modules=nasgate,direct_io," : "") +
           "allow_other,default_permissions,gid=100,preserve_branch,hide_meta_files,attr_timeout=0,entry_timeout=0",
         hot + "=RW" + (cold ? ":" + cold + "=RW" : ""),
         path,
@@ -74,7 +76,7 @@ export function view(name, hot, cold, create) {
       {
         timeout: 10000,
         stdio: "ignore",
-        env: { ...process.env, MINI_GATE: "/run/samba/gate-" + id },
+        env: { ...process.env, MINI_CACHE: hot, MINI_COLD: cold || "", MINI_GATE: "/run/samba/gate-" + id },
       },
     );
   }
@@ -84,5 +86,10 @@ export function view(name, hot, cold, create) {
       .includes(" " + path + " fuse.unionfs ")
   )
     throw Error("view unavailable");
+  if (cold && !create) {
+    const gate=fs.statSync("/run/samba/gate-"+id);
+    if(gate.size>=32 && Date.now()-gate.mtimeMs>15000)
+      throw Error("interrupted publication needs recovery");
+  }
   return path;
 }
