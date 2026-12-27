@@ -753,12 +753,36 @@ try {
       await tap("drag");
       await wait();
       assert.ok(wheels[0] === 1 && wheels.length >= 3 && wheels.at(-1) === 0);
-      wheels = [];
-      await fingers("touchStart", [140, pad.y + 170], [200, pad.y + 170]);
-      await fingers("touchMove", [140, pad.y + 110], [200, pad.y + 110]);
+      const swipe = async (speed, fromY, distance, drift=0) => {
+        await page.click("#deskOptions");
+        await page.getByLabel("滚轮速度").selectOption(String(speed));
+        wheels = [];
+        await fingers("touchStart", [140,fromY], [200,fromY]);
+        await fingers("touchMove", [140+drift,fromY-distance], [200+drift,fromY-distance]);
+        await fingers("touchEnd");
+        await page.waitForTimeout(250);
+        assert.ok(!wheels.includes(1));
+        return wheels.slice();
+      };
+      const low = await swipe(12,pad.y+170,60);
+      const normal = await swipe(24,pad.y+170,60);
+      const high = await swipe(128,pad.y+170,60);
+      console.log("60px two-finger scroll ticks at 12/24/128", [low,normal,high].map(x=>x.length/2));
+      const ticks = (steps,bit=16) => Array.from({length:steps},()=>[bit,0]).flat();
+      assert.deepEqual(low,ticks(7));
+      assert.deepEqual(normal,ticks(14));
+      assert.deepEqual(high,ticks(76));
+      assert.deepEqual(await swipe(128,pad.y+130,-20,1),ticks(25,8));
+      assert.deepEqual(await swipe(128,c.y+c.height/2,40),ticks(51));
+      // Slow parallel motion must not be mistaken for a pinch or a tap.
+      wheels=[];
+      await fingers("touchStart",[140,pad.y+130],[200,pad.y+130]);
+      for (let i=1;i<=6;i++)
+        await fingers("touchMove",[140,pad.y+130-i],[200,pad.y+130-i]);
       await fingers("touchEnd");
       await wait();
-      assert.ok(wheels.includes(16) && !wheels.includes(1));
+      assert.deepEqual(wheels,ticks(7));
+      console.log("Touch pad, direct screen, reversal, axis jitter and fine motion passed");
       await fingers("touchStart", [125, 156], [255, 156]);
       await fingers("touchMove", [55, 156], [325, 156]);
       await fingers("touchEnd");

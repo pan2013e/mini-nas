@@ -2568,7 +2568,11 @@ function touchControls(r) {
   }
   function scroll(dx, dy) {
     if (drag) return;
+    if (!dx && !dy) return;
     const b = box();
+    r.markInput();
+    // The wheel queue applies the selected speed and accumulates substeps.
+    // Both touch surfaces supply raw CSS pixels, just like a trackpad wheel.
     r._handleWheel({
       stopPropagation() {},
       preventDefault() {},
@@ -2576,8 +2580,8 @@ function touchControls(r) {
       clientY: b.y + y * b.height,
       buttons: 0,
       deltaMode: 0,
-      deltaX: (dx * 12) / r.wheelSpeed,
-      deltaY: (dy * 12) / r.wheelSpeed,
+      deltaX: dx,
+      deltaY: dy,
     });
   }
   function magnify(level, point, target) {
@@ -2649,13 +2653,22 @@ function touchControls(r) {
       }
       const p = mid(points);
       if (!g.kind) {
-        if (!onPad && Math.abs(p.d - g.start.d) > 9) g.kind = "zoom";
-        else if (Math.hypot(p.x - g.start.x, p.y - g.start.y) > 6)
+        const dx = Math.abs(p.x - g.start.x),
+          dy = Math.abs(p.y - g.start.y),
+          travel = Math.hypot(dx, dy),
+          spread = Math.abs(p.d - g.start.d);
+        if (!onPad && spread > 9 && spread > travel) g.kind = "zoom";
+        else if (travel >= (onPad ? 2 : 4) && (onPad || spread <= travel))
           g.kind = !onPad && zoom > 1 ? "pan" : "scroll";
         else return;
       }
-      if (g.kind === "scroll") scroll(g.last.x - p.x, g.last.y - p.y);
-      else
+      if (g.kind === "scroll") {
+        const dx = g.last.x - p.x, dy = g.last.y - p.y;
+        // Ignore incidental cross-axis drift, without locking the direction
+        // for the rest of a gesture or losing intentional diagonal scrolling.
+        scroll(Math.abs(dx) * 3 < Math.abs(dy) ? 0 : dx,
+               Math.abs(dy) * 3 < Math.abs(dx) ? 0 : dy);
+      } else
         magnify(
           g.kind === "zoom"
             ? (g.level * p.d) / Math.max(g.start.d, 1)
