@@ -173,7 +173,7 @@ try {
     fs.chownSync("/volumes/disk1/Stage/Nested", 0, 100);
     fs.chmodSync("/volumes/disk1/Stage/Nested", 0o770);
     fs.writeFileSync("/volumes/disk1/Stage/Nested/original", "archived");
-    shares.push({ ...shares[0], name: "Stage", mode: "stage", hour: 3 });
+    shares.push({ ...shares[0], name: "Stage", mode: "stage", hour: 3, minFreeGiB: 1 });
   }
   fs.writeFileSync("/policy/bindings.json", JSON.stringify(bindings));
   fs.writeFileSync(
@@ -224,6 +224,26 @@ try {
     );
     assert(!fs.existsSync("/volumes/disk1/Stage/Nested/new"));
     client("Stage", "reader", "del Nested/new", false);
+    client("Stage","writer","rename Nested Archive",true);
+    for(const dir of ["cache","disk1"]){
+      assert(!fs.existsSync("/volumes/"+dir+"/Stage/Nested"));
+      assert(fs.statSync("/volumes/"+dir+"/Stage/Archive").isDirectory());
+    }
+    client("Stage","reader","get Archive/original /tmp/download",true);
+    assert.equal(fs.readFileSync("/tmp/download","utf8"),"archived");
+    client("Stage","reader","get Archive/new /tmp/download",true);
+    assert.deepEqual(fs.readFileSync("/tmp/download"),fs.readFileSync("/tmp/data"));
+    if(!process.env.APFS_FIXTURE){
+      const p="/volumes/cache/ballast";
+      fs.writeFileSync(p,Buffer.alloc(30*1024*1024));
+      client("Stage","writer","put /tmp/data Archive/spill",true);
+      assert.deepEqual(fs.readFileSync("/volumes/disk1/Stage/Archive/spill"),fs.readFileSync("/tmp/data"));
+      assert(!fs.existsSync("/volumes/cache/Stage/Archive/spill"));
+      client("Stage","reader","get Archive/spill /tmp/download",true);
+      client("Stage","reader","del Archive/spill",false);
+      fs.unlinkSync(p);
+      console.log("SMB threshold bypass passed");
+    }
     console.log(
       "Dual-layer SMB path, nested cache placement and read-only ACL passed",
     );

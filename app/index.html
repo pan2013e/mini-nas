@@ -1132,7 +1132,7 @@ SOFTWARE.
             <article>
               <h3>优先写入缓存</h3>
               <p>
-                已导出的目录可在线转存，跳过打开或刚修改的文件。仅本机目录需停写后维护。请勿用于数据库。
+                通过 SMB 新建的文件优先写缓存。可设置剩余空间阈值，低于阈值时新文件直写目标盘。已打开的文件不换盘。
               </p>
             </article>
           </div>
@@ -1463,6 +1463,13 @@ SOFTWARE.
             id="size"
             value="4"
         /></label>
+        <div id="threshold" hidden>
+          <label>缓存剩余空间阈值（GiB）
+            <input type="number" id="minFreeGiB" min="0" step="1" autocomplete="off"
+                   aria-describedby="routeHint" />
+          </label>
+          <small id="routeHint" aria-live="polite"></small>
+        </div>
         <label id="schedule"
           >每天在线转存时间（<span id="zone"></span>）<select id="hour"></select
         ></label>

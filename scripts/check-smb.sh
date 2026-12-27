@@ -6,7 +6,7 @@ if [ "${PREBUILT:-0}" != 1 ];then
  docker build -t "$image" --target integration storage
 fi
 # Only use a disposable subdirectory prepared by the APFS test helper.
-cache=(--tmpfs /volumes/cache)
+cache=(--tmpfs /volumes/cache:size=1050m)
 if [ "$#" -gt 0 ]; then
   [[ "$1" == /Volumes/*/.storage-lab-* && -d "$1" && ! -L "$1" && -n "${APFS_FIXTURE:-}" ]] || exit 1
   cache=(--mount "type=bind,src=$1,dst=/volumes/cache" -e APFS_FIXTURE)
@@ -17,7 +17,7 @@ if [[ "${UNIFIED_VIEW:-0}" = 1 ]]; then
 fi
 docker run "${view[@]}" --pull=never --rm --init --network none --hostname mininas --add-host mininas:127.0.0.1 --dns 127.0.0.1 --pids-limit 96 --memory 320m \
   --tmpfs /volumes/disk1 --tmpfs /volumes/disk2 "${cache[@]}" \
-  --tmpfs /var/lib/samba --tmpfs /policy --tmpfs /ipc --tmpfs /run/samba \
+  --tmpfs /work --tmpfs /var/lib/samba --tmpfs /policy --tmpfs /ipc --tmpfs /run/samba \
   --mount "type=bind,src=$PWD/storage,dst=/storage,readonly" \
   --mount "type=bind,src=$PWD/app/shares.mjs,dst=/app/shares.mjs,readonly" \
   --mount "type=bind,src=$PWD/accounts/smb.conf,dst=/etc/samba/smb.conf,readonly" \

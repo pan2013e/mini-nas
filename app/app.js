@@ -932,6 +932,7 @@ function toggleExport(row = {}) {
   const active = $("exportSMB").checked,
     request = ++memberRequest;
   $("accessMembers").hidden = !active;
+  showThreshold();
   $("edit").querySelector(".primary").disabled = active;
   put("alert", "");
   if (active) tools.members(row, () => memberRequest === request);
@@ -951,6 +952,7 @@ function shareRows(p, compact) {
           "span",
           targetName(r) +
             (r.replica ? " · 手动备份" : "") +
+            (r.exportSMB && r.mode === "stage" && r.minFreeGiB ? " · 剩余 ≤ "+r.minFreeGiB+" GiB 直写" : "") +
             (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
             (r.mode === "stage"
               ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
@@ -1557,6 +1559,21 @@ function draw() {
 $("new").onclick = () => edit(-1);
 for (let n = 0; n < 24; n++)
   $("hour").add(new Option(String(n).padStart(2, "0") + ":00", n));
+function showThreshold() {
+  const input = $("minFreeGiB");
+  if (!input) return;
+  const enabled = $("mode").value === "stage" && $("exportSMB").checked;
+  $("threshold").hidden = !enabled;
+  input.disabled = !enabled;
+  input.required = enabled;
+  if (!enabled) return;
+  const n = input.valueAsNumber;
+  put("routeHint", !input.validity.valid ? "请填写 0 到 " + input.max + " 的整数。" :
+    n === 0 ? "已关闭低空间直写。缓存满时，新写入可能失败。" :
+    "缓存卷剩余 ≤ " + n + " GiB 时，新文件直写数据盘。回升到 " +
+    (n + Math.min(n / 4, 1)) + " GiB 后恢复缓存。按整个缓存卷的剩余空间判断。");
+}
+if ($("minFreeGiB")) $("minFreeGiB").oninput = showThreshold;
 $("mode").onchange = () => {
   put(
     "modeHint",
@@ -1564,13 +1581,14 @@ $("mode").onchange = () => {
       direct: "直接放在硬盘或阵列上，不占缓存。",
       ssd: "只保留在 SSD，满时不自动溢出。请另做备份。",
       stage:
-        "新文件先写入缓存。在线任务仅处理由 SMB 独占的共享，静置 10 分钟后才会转存。",
+        "仅 SMB 导出支持按剩余空间切换。文件创建后固定位置，单个大文件仍可能写满缓存。静置 10 分钟后才参与转存。",
     }[$("mode").value],
   );
   if ($("targetField"))
     $("targetField").hidden = !plan.diskTargets || $("mode").value === "ssd";
   $("cap").hidden = $("mode").value === "direct";
   $("schedule").hidden = $("mode").value !== "stage";
+  showThreshold();
 };
 function edit(i) {
   index = i;
@@ -1579,6 +1597,12 @@ function edit(i) {
     $(id).value = r[id] ?? "";
   $("size").value = r.size || Math.min(4, settings.cacheGiB);
   $("hour").value = r.hour ?? 3;
+  if ($("minFreeGiB")) {
+    const max = Math.max(0,settings.cacheGiB-1);
+    $("minFreeGiB").max = max;
+    $("minFreeGiB").value = r.mode === "stage" ? (r.minFreeGiB ?? 0) :
+      Math.min(max,Math.max(1,Math.min(4,Math.floor(settings.cacheGiB/8))));
+  }
   $("mode").value = r.mode || "direct";
   if ($("diskTarget"))
     $("diskTarget").value = ["disk2", "auto"].includes(r.target)
@@ -1615,6 +1639,8 @@ async function save(remove) {
     if ($("diskTarget") && plan.diskTargets && data.mode !== "ssd")
       data.target = $("diskTarget").value;
     if ($("replica")) data.replica = $("replica").checked;
+    if ($("minFreeGiB")) data.minFreeGiB =
+      data.exportSMB && data.mode === "stage" ? $("minFreeGiB").valueAsNumber : 0;
     if (!data.exportSMB) data.rw = data.ro = "";
     plan = await api("save", data);
     void updateDrives();

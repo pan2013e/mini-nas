@@ -14,6 +14,10 @@ def measure(tmp,container,password,signal):
     thread=threading.Thread(target=renew,daemon=True)
     thread.start()
     try:
+        if os.getenv('VIEW_COST')=='1':
+            subprocess.run(['docker','exec','-i','-w','/storage',container,'python3','-B','-u','-'],
+                       input=Path(__file__).with_name('check-view-cost.py').read_bytes(),check=True,timeout=120)
+            return
         if os.getenv('PRESSURE')=='1':
             subprocess.run(['docker','exec','-i','-e','PASSWD','-w','/storage',container,
                             'python3','-B','-u','-'],input=Path(__file__).with_name('check-pressure.py').read_bytes(),

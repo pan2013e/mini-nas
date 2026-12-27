@@ -788,7 +788,10 @@ async function handle(req, res) {
     if (data.revision !== ui.revision)
       return send(409, { error: "设置已更新，请刷新后再试。" });
     try {
-      const used = load().shares.reduce((n, r) => n + r.size, 0);
+      const drafts = load().shares;
+      if (drafts.some(r => r.minFreeGiB && r.minFreeGiB >= data.cacheGiB))
+        return send(400, {error:"请先调低目录的缓存直写阈值。"});
+      const used = drafts.reduce((n, r) => n + r.size, 0);
       const next = options(
         settings,
         { ...data, revision: ui.revision + 1 },

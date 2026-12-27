@@ -18,6 +18,7 @@ export function load() {
       replica: r.replica === true,
       target: r.mode === "ssd" ? "cache" : (r.target ?? "disk1"),
       size: r.size,
+      minFreeGiB: r.mode === "stage" ? r.minFreeGiB ?? 0 : 0,
       hour: r.hour,
       exportSMB,
       rw: exportSMB ? r.rw : "",
@@ -100,6 +101,9 @@ export function validate(rows, limit = 32) {
     );
     sum += size;
     check(sum <= limit, `合计缓存预算超过 ${limit} GiB`);
+    const minFreeGiB = mode === "stage" && exportSMB ? r.minFreeGiB ?? 0 : 0;
+    check(Number.isSafeInteger(minFreeGiB) && minFreeGiB>=0 && minFreeGiB<limit,
+      `缓存直写阈值应为 0 到 ${limit-1} GiB 的整数，0 表示关闭。`);
     const hour = mode === "stage" ? Number(r.hour) : null;
     check(
       mode !== "stage" ||
@@ -119,6 +123,7 @@ export function validate(rows, limit = 32) {
       target,
       replica: r.replica === true,
       size,
+      minFreeGiB,
       hour,
     };
   });
@@ -142,6 +147,7 @@ export function update(data, limit = 32, members = []) {
           ? rows[i].target
           : "disk1"),
       replica: data.replica ?? rows[i]?.replica ?? false,
+      minFreeGiB: data.minFreeGiB ?? rows[i]?.minFreeGiB ?? 0,
     };
   }
   const next = { revision: obj.revision + 1, shares: validate(rows, limit) };

@@ -29,15 +29,15 @@ bindings=dict(volumes=tokens,uuids=tokens,planHash='test')
 def lease(valid=True):
     Path('/guard/check.json').write_text(json.dumps(dict(at=int(time.time()),volumes=tokens if valid else {},planHash='test')))
 lease()
-def setup(name):
+def setup(name,threshold=0):
     hot=root/'cache'/name
     cold=root/'disk1'/name
     hot.mkdir()
     cold.mkdir()
     code="""import {view} from './views.mjs';
       const [name,hot,cold]=process.argv.slice(1);
-      console.log(view(name,hot,cold,true));"""
-    view=Path(subprocess.check_output(['node','--input-type=module','-e',code,name,hot,cold],text=True).strip())
+      console.log(view(name,hot,cold,true,Number(process.argv[4]),[process.argv[5],process.argv[6]]));"""
+    view=Path(subprocess.check_output(['node','--input-type=module','-e',code,name,hot,cold,str(threshold),tokens["cache"],tokens["disk1"]],text=True).strip())
     row=dict(name=name,target='disk1',exportSMB=True,mode='stage')
     return hot,cold,view,row
 
@@ -185,14 +185,80 @@ for folder in [hot,cold]:
 (hot/'Album/b').write_bytes(b'2')
 (cold/'Album/a').write_bytes(b'1')
 assert set(os.listdir(view/'Album'))=={'a','b'}
-for src,dst in [('Album','Archive'),('Album/b','Album/a')]:
+(view/'Album').rename(view/'Archive')
+assert set(os.listdir(view/'Archive'))=={'a','b'} and not (view/'Album').exists()
+(view/'Archive').rename(view/'Album')
+for src,dst in [('Album/b','Album/a')]:
     try:(view/src).rename(view/dst)
     except OSError as e:assert e.errno in (errno.EBUSY,errno.EEXIST),e
     else:raise AssertionError('split/overwrite')
 assert set(os.listdir(view/'Album'))=={'a','b'}
 (view/'Album/b').rename(view/'Album/c')
 assert (view/'Album/c').read_bytes()==b'2'
-print('mixed directory rename and cross-layer overwrite denied; single-file rename PASS')
+print('mixed directory rename, cross-layer overwrite denied; single-file rename PASS')
+
+# Bounded, separate tmpfs filesystems: never fill a physical cache to test thresholds.
+threshold=16*2**20
+hot,cold,view,row=setup('Route',threshold)
+(view/'Photos').mkdir()
+assert (hot/'Photos').exists() and not (cold/'Photos').exists()
+ongoing=(view/'Photos/active').open('xb',buffering=0)
+ongoing.write(b'first')
+write_exact(view/'Photos/old',b'old')
+ballast=root/'cache/ballast'
+def free_to(n):
+    if not ballast.exists():ballast.touch()
+    with ballast.open('r+b') as file:
+        file.truncate(0)
+        os.posix_fallocate(file.fileno(),0,space(hot)[1]-n)
+    assert space(hot)[1]==n
+free_to(threshold)
+assert space(view)==space(cold)
+write_exact(view/'Photos/disk',b'low')
+assert not (hot/'Photos/disk').exists() and (cold/'Photos/disk').read_bytes()==b'low'
+ongoing.write(b'last')
+ongoing.close()
+assert (hot/'Photos/active').read_bytes()==b'firstlast' and not (cold/'Photos/active').exists()
+(view/'Photos/old').write_bytes(b'modified')
+assert (hot/'Photos/old').read_bytes()==b'modified' and not (cold/'Photos/old').exists()
+(view/'Photos/Sub').mkdir()
+write_exact(view/'Photos/Sub/hdd',b'data')
+assert (cold/'Photos/Sub/hdd').is_file()
+free_to(0)
+assert space(hot)[1]==0
+write_exact(view/'EvenWhenFull',b'completely full')
+assert (cold/'EvenWhenFull').read_bytes()==b'completely full'
+marker=root/'disk1/.mini-nas-volume'
+marker.write_text('9'*32)
+try:write_exact(view/'WrongDisk',b'no')
+except OSError:pass
+else:raise AssertionError('target identity not checked')
+assert not (hot/'WrongDisk').exists() and not (cold/'WrongDisk').exists()
+marker.write_text(tokens['disk1'])
+free_to(threshold+2**20)
+write_exact(view/'still-on-disk',b'low')
+assert (cold/'still-on-disk').is_file()
+free_to(threshold+threshold//4)
+assert space(view)==space(hot)
+write_exact(view/'Photos/Sub/cached',b'new')
+assert (hot/'Photos/Sub/cached').is_file()
+(view/'Photos/disk').write_bytes(b'still disk')
+assert not (hot/'Photos/disk').exists() and (cold/'Photos/disk').read_bytes()==b'still disk'
+ballast.unlink()
+(view/'Photos').rename(view/'Archive')
+assert (cold/'Archive/disk').read_bytes()==b'still disk'
+assert (hot/'Archive/active').read_bytes()==b'firstlast'
+assert not (view/'Photos').exists()
+assert set(os.listdir(view/'Archive/Sub'))=={'cached','hdd'}
+(view/'New').mkdir()
+(view/'Archive').rename(view/'New/Archive')
+assert (cold/'New/Archive/disk').is_file() and (hot/'New/Archive/active').is_file()
+(view/'Existing').mkdir()
+try:(view/'New/Archive').rename(view/'Existing')
+except OSError as e:assert e.errno in [errno.EEXIST,errno.ENOTEMPTY],e
+else:raise AssertionError('replaced another directory')
+assert (cold/'New/Archive/disk').exists() and (hot/'New/Archive/active').exists()
+print('low space at 16 MiB / hysteresis / resume at 20 MiB / pinned handles / multi-level split rename PASS')
 
 # In this private mount namespace only, mount another temporary filesystem
 # over disk1 and detach it during streaming. No real device is involved.

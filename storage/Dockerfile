@@ -7,10 +7,12 @@ RUN apk add --no-cache python3 tzdata || apk add --no-cache python3 tzdata
 CMD ["python3","-B","/scripts/check-storage.py"]
 FROM storage AS gate-builder
 RUN apk add --no-cache build-base fuse3-dev
-COPY gate.c /tmp/gate.c
+COPY gate.c placement.h rename.h /tmp/
 RUN cc -O2 -Wall -Wextra -Werror -shared -fPIC /tmp/gate.c -lfuse3 -o /tmp/libfusemod_nasgate.so
+RUN cc -O2 -Wall -Wextra -Werror -DMINI_REPLAY /tmp/gate.c -lfuse3 -o /tmp/mini-replay
 FROM storage AS guarded
 COPY --from=gate-builder /tmp/libfusemod_nasgate.so /usr/lib/
+COPY --from=gate-builder /tmp/mini-replay /usr/bin/
 FROM guarded AS integration
 RUN apk add --no-cache samba-client && command -v smbclient
 FROM guarded AS runtime

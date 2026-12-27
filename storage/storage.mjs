@@ -125,7 +125,8 @@ export function compile(
         fs.statSync(hot).ino,
         fs.statSync(path).ino,
       ]);
-      path = view(row.name, hot, path, options.create);
+      path = view(row.name, hot, path, options.create, row.minFreeGiB * 2**30,
+        [bindings.volumes.cache, id]);
     } else if (options.live && fs.statSync(path).gid !== 100) {
       // OrbStack may map APFS ownership to 0:0 even after chown. Project
       // *only* the exported folder as group users, retaining its mode bits.

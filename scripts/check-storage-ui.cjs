@@ -123,7 +123,7 @@ const path = require("node:path");
           }
           return r.fulfill({
             json:
-              { status, session: { id: "fixture" }, shares: plan, save: plan }[
+              { users: {users:[{login:"editor",label:"编辑者",enabled:true}]}, status, session: { id: "fixture" }, shares: plan, save: plan }[
                 key
               ] || {},
           });
@@ -166,6 +166,17 @@ const path = require("node:path");
       assert(await page.isHidden("#targetField"));
       await page.selectOption("#mode", "stage");
       assert(await page.isVisible("#schedule"));
+      assert(await page.isHidden("#threshold"));
+      await page.check("#exportSMB");
+      await page.waitForSelector("#members select");
+      assert.equal(await page.inputValue("#minFreeGiB"), "4");
+      assert.match(await page.innerText("#routeHint"), /5 GiB/);
+      await page.fill("#minFreeGiB","32");
+      assert.equal(await page.locator("#minFreeGiB").evaluate(e=>e.checkValidity()),false);
+      await page.fill("#minFreeGiB","8");
+      assert.match(await page.innerText("#routeHint"), /9 GiB/);
+      await page.uncheck("#exportSMB");
+      assert(await page.isHidden("#threshold"));
       await page.click("#edit .primary");
       await page.waitForSelector("#policies .shareRow");
       assert.match(await page.innerText("#policies"), /数据盘 2/);

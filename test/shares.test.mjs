@@ -85,3 +85,11 @@ for (const bad of [
 ]) {
   assert.throws(() => checkLease(approved, { ...lease, ...bad }, 100));
 }
+testThresholds();
+function testThresholds(){
+  assert.equal(validate([rows[0]])[0].minFreeGiB,0);
+  assert.equal(validate([{...rows[0],minFreeGiB:4}])[0].minFreeGiB,4);
+  for(const minFreeGiB of [32,1.5,-1,"2",true])assert.throws(()=>validate([{...rows[0],minFreeGiB}]));
+  for(const row of [rows[1],rows[2],{...rows[0],exportSMB:false}])
+    assert.equal(validate([{...row,minFreeGiB:4}])[0].minFreeGiB,0);
+}

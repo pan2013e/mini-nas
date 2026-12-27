@@ -23,10 +23,10 @@ export function checkLease(bindings, guard, now = Date.now() / 1000) {
 
 // Run only at mount, before admitting clients. Make sure a disk-only parent
 // cannot make unionfs direct subsequent creates to the slower branch.
-function scaffold(hot, cold, depth = 0) {
+function scaffold(hot, cold, lazy, depth = 0) {
   if (depth > 64) throw Error("directory depth");
   const names = new Map();
-  for (const root of [hot, cold]) {
+  for (const root of [hot, cold].filter(Boolean)) {
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       const id = entry.name.normalize("NFC").toLowerCase();
       if (!entry.isDirectory() && !entry.isFile())
@@ -48,21 +48,31 @@ function scaffold(hot, cold, depth = 0) {
     const src = cold + "/" + name,
       dst = hot + "/" + name;
     if (!fs.existsSync(src) || !fs.lstatSync(src).isDirectory()) continue;
-    if (!fs.existsSync(dst)) {
+    if (!hot || !fs.existsSync(dst)) {
+      if (lazy) { scaffold(null,src,lazy,depth+1); continue; }
       const info = fs.lstatSync(src);
       fs.mkdirSync(dst, { mode: 0o700 });
       fs.chownSync(dst, info.uid, info.gid);
       fs.chmodSync(dst, info.mode & 0o770);
     }
-    scaffold(dst, src, depth + 1);
+    scaffold(dst, src, lazy, depth + 1);
   }
 }
 
-export function view(name, hot, cold, create) {
+export function view(name, hot, cold, create, minBytes=0, volumeKeys=[]) {
   const id = createHash("sha256").update(name).digest("hex");
   const path = "/run/samba/union-" + id;
   if (create) {
-    if (cold) scaffold(hot, cold);
+    if(!Number.isSafeInteger(minBytes)||minBytes<0)throw Error("invalid free space threshold");
+    const env = { ...process.env, MINI_CACHE: hot, MINI_COLD: cold || "",
+      MINI_GATE: "/run/samba/gate-"+id, MINI_JOURNAL:"/work/rename-"+id,
+      MINI_LOW_BYTES:String(minBytes), MINI_COLD_TOKEN:volumeKeys[1] ?? "",
+      MINI_BINDING:createHash("sha256").update(JSON.stringify([name,hot,cold,volumeKeys])).digest("hex") };
+    if (cold) {
+      // Verify the two branches before any scaffolding can obscure an intent.
+      execFileSync("/usr/bin/mini-replay",[],{env,timeout:15000,stdio:"ignore"});
+      scaffold(hot,cold,minBytes>0);
+    }
     fs.mkdirSync(path, { mode: 0o700 });
     execFileSync(
       "/usr/bin/unionfs",
@@ -76,7 +86,7 @@ export function view(name, hot, cold, create) {
       {
         timeout: 10000,
         stdio: "ignore",
-        env: { ...process.env, MINI_CACHE: hot, MINI_COLD: cold || "", MINI_GATE: "/run/samba/gate-" + id },
+        env,
       },
     );
   }

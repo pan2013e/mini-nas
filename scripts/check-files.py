@@ -40,7 +40,7 @@ def check(tmp,cache_lab=None):
         cfg['bindings'][i]=dict(mount=str(p.parent))
     digest=secrets.token_hex(32)
     bindings=dict(volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
-    row=dict(name='Team',target='disk1',mode='stage',hour=0,size=4,exportSMB=True,ro='',rw='editor',replica=True,secondary='disk2')
+    row=dict(name='Team',target='disk1',mode='stage',hour=0,size=4,minFreeGiB=4,exportSMB=True,ro='',rw='editor',replica=True,secondary='disk2')
     daily=dict(row,mode='direct',name='Daily',target='disk2',replica=False)
     daily.pop('secondary')
     atomic(ctl.POLICY/'shares.json',dict(revision=1,shares=[row,daily]))
@@ -131,6 +131,18 @@ for _ in range(40):
         assert result['moved']==1,result
         assert not (tmp/'disk2/MiniNAS/.versions').exists()
         assert (tmp/'disk2/MiniNAS/Daily/normal').is_file()
+        smb('mkdir Album;put /etc/hosts Album/a.jpg;put /etc/hosts Album/b.jpg')
+        python("import os;os.utime('/volumes/cache/Team/Album/a.jpg',(1000,1000))")
+        result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
+        assert result['moved']==1,result
+        assert (src.parent/'Album/b.jpg').exists() and (dst.parent/'Album/a.jpg').exists()
+        smb('rename Album Renamed')
+        for folder in [src.parent,dst.parent]:
+            assert not (folder/'Album').exists() and (folder/'Renamed').is_dir()
+        smb('get Renamed/a.jpg /tmp/fromdisk;get Renamed/b.jpg /tmp/fromcache')
+        smb('rename Renamed History')
+        assert (src.parent/'History/b.jpg').exists() and (dst.parent/'History/a.jpg').exists()
+        print("Real SMB mixed-directory rename and round trip passed",flush=True)
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench
             storage_bench.measure(tmp,container,password,signal)
