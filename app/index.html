@@ -3,7 +3,7 @@
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width,initial-scale=1"
-  />
+  /><meta name="color-scheme" content="light dark" />
   <title>Mini NAS · 管理中心</title
   ><link rel="stylesheet" href="/style.css" />
   <body>
@@ -854,17 +854,16 @@ SOFTWARE.
     <main id="login">
       <form autocomplete="off" id="gate">
         <div class="loginTop">
-          <h1 class="wordmark"><i></i>MINI<span>NAS</span></h1>
-          <div class="machine">
+          <div class="machine" aria-hidden="true">
             <div class="lid">
-              <svg class="ico" aria-hidden="true"><use href="#i-apple" /></svg>
+              <svg class="ico"><use href="#i-apple" /></svg>
             </div>
             <div class="face"><i></i><i></i><i></i></div>
           </div>
-        </div>
-        <div class="loginBody">
           <h1>Mini NAS</h1>
           <small>家庭服务器管理中心</small>
+        </div>
+        <div class="loginBody">
           <label
             >管理员账号<input
               id="loginName"
@@ -891,104 +890,128 @@ SOFTWARE.
     </main>
     <div id="panel" hidden>
       <header>
-        <div class="wrap bar">
-          <h1 class="wordmark"><i></i>MINI<span>NAS</span></h1>
-          <div class="meta">
-            <span class="headState"><small id="stamp" role="status"></small><b id="system"></b></span>
-            <button id="themeToggle" type="button" aria-label="切换明暗主题">主题</button>
-            <span
-              ><small>服务器</small><span class="machineName">Mac</span></span
-            ><span
-              ><small>连接延迟</small
-              ><button
+        <div class="brand">
+          <span class="wordmark"><i></i>Mini NAS</span>
+        </div>
+        <div class="navrow">
+          <nav aria-label="主导航">
+            <button id="home" class="active">
+              <svg class="ico" aria-hidden="true"><use href="#i-layout-dashboard" /></svg><span>仪表盘</span>
+            </button>
+            <button id="dockerTab">
+              <svg class="ico" aria-hidden="true"><use href="#i-server" /></svg><span>服务</span>
+            </button>
+            <button id="shareTab">
+              <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg><span>存储与共享</span>
+            </button>
+            <button id="userTab">
+              <svg class="ico" aria-hidden="true"><use href="#i-shield-check" /></svg><span>用户</span>
+            </button>
+            <button id="opsTab">
+              <svg class="ico" aria-hidden="true"><use href="#i-activity" /></svg><span>运维</span><b id="noticesCount" hidden></b>
+            </button>
+            <button id="settingsTab">
+              <svg class="ico" aria-hidden="true"><use href="#i-settings-2" /></svg><span>设置</span>
+            </button>
+            <button id="desktop" hidden>
+              <svg class="ico" aria-hidden="true"><use href="#i-monitor" /></svg><span>远程桌面</span>
+            </button>
+          </nav>
+        </div>
+        <div class="sideFoot">
+          <dl class="meta">
+            <dt>状态</dt>
+            <dd><b id="system"></b></dd>
+            <dt>连接延迟</dt>
+            <dd>
+              <button
                 id="channel"
                 title="浏览器到管理中心的 HTTP 往返时间，点击查看详情"
               >
                 检测中
-              </button></span
-            ><span><small>OrbStack 运行时间</small><b id="uptime"></b></span>
-          </div>
-        </div>
-        <div class="wrap bar navrow">
-          <nav>
-            <button id="home" class="active">
-              <svg class="ico" aria-hidden="true">
-                <use href="#i-layout-dashboard" />
-              </svg>
-              仪表盘</button
-            ><button id="dockerTab">
-              <svg class="ico" aria-hidden="true"><use href="#i-server" /></svg>
-              服务</button
-            ><button id="shareTab">
-              <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg>
-              存储与共享</button
-            ><button id="userTab">
-              <svg class="ico"><use href="#i-shield-check" /></svg>用户</button
-            ><button id="opsTab"><svg class="ico"><use href="#i-activity"/></svg>运维 <span id="noticesCount" hidden></span></button><button id="settingsTab">
-              <svg class="ico"><use href="#i-settings-2" /></svg>设置</button
-            ><button id="desktop" hidden>
-              <svg class="ico" aria-hidden="true">
-                <use href="#i-monitor" />
-              </svg>
-              远程桌面
-            </button>
-          </nav>
+              </button>
+            </dd>
+            <dt>已运行</dt>
+            <dd><b id="uptime" title="OrbStack 运行时间"></b></dd>
+          </dl>
+          <small id="stamp" role="status"></small>
           <div class="right">
+            <button id="themeToggle" type="button" aria-label="切换明暗主题">主题</button>
             <button id="reload" title="刷新" aria-label="刷新">
-              <svg class="ico" aria-hidden="true">
-                <use href="#i-refresh-cw" />
-              </svg></button
-            ><button id="logout" title="退出登录">
-              <svg class="ico" aria-hidden="true">
-                <use href="#i-log-out" />
-              </svg>
-              退出
+              <svg class="ico" aria-hidden="true"><use href="#i-refresh-cw" /></svg>
+            </button>
+            <button id="logout" title="退出登录" aria-label="退出登录">
+              <svg class="ico" aria-hidden="true"><use href="#i-log-out" /></svg>
             </button>
           </div>
         </div>
       </header>
       <main class="wrap">
         <div id="overview">
-          <div class="stack left">
-            <article>
-              <div class="row">
-                <h2><span class="machineName">Mac</span></h2>
+          <article class="hostCard">
+            <div class="hostInfo">
+              <div class="machine" aria-hidden="true">
+                <div class="lid">
+                  <svg class="ico"><use href="#i-apple" /></svg>
+                </div>
+                <div class="face"><i></i><i></i><i></i></div>
+              </div>
+              <div>
+                <h1><span class="machineName">Mac</span></h1>
                 <small id="node" class="online">在线</small>
               </div>
-              <div class="host">
-                <dl>
-                  <dt>芯片</dt>
-                  <dd id="chip">—</dd>
-                  <dt>内存</dt>
-                  <dd id="physical">—</dd>
-                  <dt>局域网</dt>
-                  <dd id="lan">—</dd>
-                  <dt>Tailnet</dt>
-                  <dd id="tail">—</dd>
-                </dl>
-                <div class="machine">
-                  <div class="lid">
-                    <svg class="ico" aria-hidden="true">
-                      <use href="#i-apple" />
-                    </svg>
-                  </div>
-                  <div class="face"><i></i><i></i><i></i></div>
-                </div>
-              </div>
-              <div class="split row">
-                <h3>
-                  <svg class="ico"><use href="#i-cpu" /></svg>macOS 主机
-                </h3>
+              <dl>
+                <dt>芯片</dt>
+                <dd id="chip">—</dd>
+                <dt>内存</dt>
+                <dd id="physical">—</dd>
+                <dt>局域网</dt>
+                <dd id="lan">—</dd>
+                <dt>Tailnet</dt>
+                <dd id="tail">—</dd>
+              </dl>
+            </div>
+            <div class="hostSensors">
+              <div class="row">
+                <h2>macOS 主机</h2>
                 <small id="age"></small>
               </div>
               <div id="sensors"></div>
-              <div class="split row">
-                <h3>
-                  <svg class="ico" aria-hidden="true">
-                    <use href="#i-activity" />
-                  </svg>
-                  OrbStack 资源
-                </h3>
+            </div>
+          </article>
+          <div class="stack">
+            <article>
+              <div class="row">
+                <h2>Docker 项目 <small id="count"></small></h2>
+                <button class="plain" id="all">
+                  查看全部
+                  <svg class="ico" aria-hidden="true"><use href="#i-chevron-right" /></svg>
+                </button>
+              </div>
+              <div id="grid"></div>
+            </article>
+            <article>
+              <div class="row">
+                <h2>存储目录</h2>
+                <button class="plain" id="goShare">
+                  管理目录
+                  <svg class="ico" aria-hidden="true"><use href="#i-chevron-right" /></svg>
+                </button>
+              </div>
+              <div id="simpleShares"></div>
+              <div class="row footnote">
+                <span id="budgetMini"></span><span id="smb"></span>
+              </div>
+            </article>
+          </div>
+          <div class="stack">
+            <article id="checks" hidden>
+              <div class="row"><h2>运行检查</h2></div>
+              <div id="checkRows"></div>
+            </article>
+            <article>
+              <div class="row">
+                <h2>OrbStack 资源</h2>
                 <small>近 2 分钟</small>
               </div>
               <div id="stats"></div>
@@ -999,41 +1022,6 @@ SOFTWARE.
                 <small>APFS</small>
               </div>
               <div id="disks"></div>
-            </article>
-          </div>
-          <div class="stack">
-            <article>
-              <div class="row">
-                <h2>Docker 项目 <small id="count"></small></h2>
-                <button class="plain" id="all">
-                  查看全部
-                  <svg class="ico" aria-hidden="true">
-                    <use href="#i-chevron-right" />
-                  </svg>
-                </button>
-              </div>
-              <div id="grid"></div>
-              <div id="checks" hidden>
-                <h3>
-                  <svg class="ico"><use href="#i-activity" /></svg>运行检查
-                </h3>
-                <div id="checkRows"></div>
-              </div>
-            </article>
-            <article>
-              <div class="row">
-                <h2>存储目录</h2>
-                <button id="goShare" class="plain">
-                  管理目录
-                  <svg class="ico" aria-hidden="true">
-                    <use href="#i-chevron-right" />
-                  </svg>
-                </button>
-              </div>
-              <div id="simpleShares"></div>
-              <div class="row footnote">
-                <span id="budgetMini"></span><span id="smb"></span>
-              </div>
             </article>
             <article id="diskSummary" class="diskSummary" hidden>
               <div class="row"><h2>硬盘校验</h2><span class="percent"></span></div>
@@ -1058,9 +1046,10 @@ SOFTWARE.
             <button id="appCreate" class="primary"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>创建容器</button>
           </section>
           <section class="row serviceControls">
-            <div class="viewSwitch" role="group" aria-label="服务视图">
-              <button type="button" id="showList" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>列表</button>
-              <button type="button" id="showMap" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-workflow"/></svg>拓扑图</button>
+            <div class="serviceScope" id="serviceScope" role="group" aria-label="服务来源">
+              <button data-scope="all" aria-pressed="true">全部</button>
+              <button data-scope="native" aria-pressed="false">macOS 本机 <span id="nativeCount"></span></button>
+              <button data-scope="docker" aria-pressed="false">Docker <span id="containerCount"></span></button>
             </div>
             <select id="stateFilter" aria-label="服务状态"><option value="all">全部状态</option><option value="on">正常运行</option><option value="attention">异常或停止</option><option value="protected">受保护</option><option value="editable">可操作</option></select>
             <input
@@ -1070,16 +1059,17 @@ SOFTWARE.
               type="search"
               aria-label="搜索服务"
             />
+            <div class="viewSwitch" role="group" aria-label="服务视图">
+              <button type="button" id="showList" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>列表</button>
+              <button type="button" id="showMap" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-workflow"/></svg>拓扑图</button>
+            </div>
           </section>
-          <div class="serviceScope" id="serviceScope" role="group" aria-label="服务来源">
-            <button data-scope="all" aria-pressed="true">全部</button>
-            <button data-scope="native" aria-pressed="false">macOS 本机 <span id="nativeCount"></span></button>
-            <button data-scope="docker" aria-pressed="false">Docker <span id="containerCount"></span></button>
-            <small id="nativeTime"></small>
-          </div>
-          <article id="listSurface"><div class="serviceHead"><span></span><span>服务 / 状态</span><span>名称 / 用途</span><span>端口 / 网络</span><span>镜像 / 来源</span><span></span></div><div id="list"></div></article>
+          <article id="listSurface"><div class="serviceHead"><span></span><span><span>服务</span><span>状态</span></span><span>名称 / 用途</span><span>端口 / 网络</span><span>镜像 / 来源</span><span></span></div><div id="list"></div></article>
           <div id="topology" hidden></div>
-          <p>本机服务仅供查看。托管应用默认受保护，修改前需验证 root 身份。</p>
+          <p class="row">
+            <span>本机服务仅供查看。托管应用默认受保护，修改前需验证 root 身份。</span>
+            <small id="nativeTime"></small>
+          </p>
         </div>
 
         <dialog id="appSheet" aria-labelledby="sheetTitle">
@@ -1101,14 +1091,37 @@ SOFTWARE.
         <div id="shares" hidden>
           <section class="row">
             <div>
-              <small>目录策略　 /　<span id="smbActual">检查共享状态</span></small>
               <h1>存储与共享</h1>
+              <small id="smbActual">检查共享状态</small>
             </div>
             <button id="new" class="primary">
               <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
               新建目录
             </button>
           </section>
+          <article class="policyPanel">
+            <div class="row"><h2>目录策略</h2></div>
+            <div id="policies"></div>
+          </article>
+          <div class="summaryGrid">
+            <div class="box storageSummary">
+              <div class="row">
+                <h2>SSD 缓存预算</h2>
+                <small id="budget"></small>
+              </div>
+              <progress max="32" value="0" id="allocated"></progress>
+              <p>
+                预算仅用于规划，不会预留空间。当前保存为草稿，只有勾选导出并授权的目录才进入 Samba 预览。
+              </p>
+            </div>
+            <div class="box storageSummary" id="fileTasks" hidden>
+              <div class="row"><h2>目录维护</h2>
+                <button id="fileBackup" disabled>手动备份</button>
+              </div>
+              <p id="fileTaskStatus" role="status"></p>
+              <p id="fileMoveStatus"></p>
+            </div>
+          </div>
           <article class="drivePanel" id="drivePanel">
             <div class="row"><h2>外置硬盘</h2><small id="driveStamp">等待读取</small></div>
             <div id="driveList"></div>
@@ -1120,24 +1133,6 @@ SOFTWARE.
               <p id="verifyTip"></p>
             </div>
           </article>
-          <div class="box storageSummary">
-            <div class="row">
-              <h2>SSD 缓存预算</h2>
-              <small id="budget"></small>
-            </div>
-            <progress max="32" value="0" id="allocated"></progress>
-            <p>
-              预算仅用于规划，不会预留空间。当前保存为草稿，只有勾选导出并授权的目录才进入 Samba 预览。
-            </p>
-          </div>
-          <div id="policies"></div>
-          <div class="box storageSummary" id="fileTasks" hidden>
-            <div class="row"><h2>目录维护</h2>
-              <button id="fileBackup" disabled>手动备份</button>
-            </div>
-            <p id="fileTaskStatus" role="status"></p>
-            <p id="fileMoveStatus"></p>
-          </div>
           <details class="legendToggle"><summary>存储策略说明</summary><div class="storageLegend">
             <article>
               <h3>只写入硬盘 / 阵列</h3>
@@ -1166,8 +1161,8 @@ SOFTWARE.
         <div id="usersPage" hidden>
           <section class="row pageTitle">
             <div>
-              <small>身份与访问</small>
-              <h1>用户管理</h1>
+              <h1>用户</h1>
+              <small>管理员与 SMB 访问账号</small>
             </div>
             <button id="addUser" class="primary">＋ 新建 SMB 用户</button>
           </section>
@@ -1194,7 +1189,6 @@ SOFTWARE.
         <div id="preferences" hidden>
           <section class="row pageTitle">
             <div>
-              <small>管理中心</small>
               <h1>设置</h1>
             </div>
             <div class="saveBar">
