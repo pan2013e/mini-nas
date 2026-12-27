@@ -17,7 +17,7 @@
   --strong: #1c2026;
   --on-strong: #fff;
   --strong-hover: #353b44;
-  --accent: #c94a0c;
+  --accent: #b9430a;
   --ok: #13795b;
   --ok-dot: #2bab7c;
   --warn: #96580a;
@@ -30,7 +30,7 @@
   --info-soft: #eaf2f9;
   --meter: #3f4853;
   --track: #e8eaed;
-  --ring: #c94a0c4d;
+  --ring: #b9430a4d;
   --shadow: 0 1px 2px #1018280a;
   --lift: 0 1px 2px #1018280f, 0 1px 3px #1018281a;
   --float: 0 24px 64px -12px #10182840, 0 0 0 1px #1018280d;
@@ -522,7 +522,8 @@ small > .ico {
   border-radius: 9px;
   background: var(--track);
 }
-:is(.serviceScope, .viewSwitch, .hubTabs, #opsTabs) button {
+/* [id=] keeps this at class weight, so narrow screens can adjust it. */
+:is(.serviceScope, .viewSwitch, .hubTabs, [id="opsTabs"]) button {
   flex: none;
   min-height: 30px;
   padding: 4px 13px;
@@ -532,16 +533,16 @@ small > .ico {
   color: var(--muted);
   white-space: nowrap;
 }
-:is(.serviceScope, .viewSwitch, .hubTabs, #opsTabs) button:hover {
+:is(.serviceScope, .viewSwitch, .hubTabs, [id="opsTabs"]) button:hover {
   color: var(--ink);
 }
-:is(.serviceScope, .viewSwitch, .hubTabs, #opsTabs) button[aria-pressed="true"] {
+:is(.serviceScope, .viewSwitch, .hubTabs, [id="opsTabs"]) button[aria-pressed="true"] {
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--lift);
 }
 [data-theme="dark"]
-  :is(.serviceScope, .viewSwitch, .hubTabs, #opsTabs)
+  :is(.serviceScope, .viewSwitch, .hubTabs, [id="opsTabs"])
   button[aria-pressed="true"] {
   background: #434a52;
 }
@@ -2336,7 +2337,7 @@ label.row {
   color: #fff;
 }
 #viewer .tools button[aria-pressed="true"] {
-  background: #c94a0c;
+  background: #b9430a;
   color: #fff;
 }
 #viewer .tools #leave {
@@ -2901,7 +2902,7 @@ label.row {
 }
 #touchDock button:active,
 #touchDock button[aria-pressed="true"] {
-  background: #c94a0c;
+  background: #b9430a;
   color: #fff;
 }
 #touchDock [data-tap="keyboard"] {
@@ -3049,9 +3050,9 @@ label.row {
     justify-self: start;
   }
 }
-/* Beside the sidebar there is room for four columns: the image name goes, it is
-   in the detail dialog, so service names stay readable. */
-@media (min-width: 1024px) and (max-width: 1240px) {
+/* There is room for four columns here: the image name goes, it is in the detail
+   dialog, so service names stay readable. */
+@media (min-width: 861px) and (max-width: 1240px) {
   .serviceHead,
   #list .tile {
     grid-template-columns: 34px minmax(0, 1.7fr) minmax(0, 1.2fr) minmax(0, 0.8fr) 16px;
@@ -3095,7 +3096,9 @@ label.row {
   .meta {
     display: block;
   }
-  .meta > :not(:has(#channel)),
+  /* One status fits: the latency, or that Docker is down. */
+  .meta > :not(:has(#channel, #system.stopped)),
+  .meta:has(#system.stopped) > :has(#channel),
   #stamp {
     display: none;
   }
@@ -3111,8 +3114,9 @@ label.row {
     display: flex;
     gap: 2px;
     overflow-x: auto;
-    padding: 3px 12px 8px;
+    padding: 3px 20px 8px 12px;
     scrollbar-width: none;
+    mask-image: linear-gradient(to left, transparent, #000 28px);
     position: relative;
   }
   .navrow nav button {
@@ -3314,6 +3318,12 @@ label.row {
   #prefForm {
     padding: 20px 16px;
   }
+  .serviceControls {
+    gap: 8px;
+  }
+  .serviceScope button {
+    padding-inline: 9px;
+  }
   .viewSwitch button {
     font-size: 0;
     gap: 0;
@@ -3367,6 +3377,30 @@ label.row {
   select,
   label > :is(input:not([type="checkbox"]), select) {
     font-size: 16px;
+  }
+}
+@media (max-width: 370px) {
+  #themeToggle {
+    font-size: 0;
+    gap: 0;
+  }
+  .sideFoot {
+    gap: 8px;
+  }
+  .meta dd {
+    white-space: nowrap;
+  }
+}
+@media (max-width: 340px) {
+  .serviceControls #search {
+    flex: 1 0 100%;
+  }
+  .viewSwitch {
+    margin-left: 0;
+  }
+  #panel > header:has(#system.stopped) .wordmark {
+    font-size: 0;
+    gap: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
