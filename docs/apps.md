@@ -26,7 +26,7 @@ docker compose up -d --no-deps --no-build --force-recreate broker api web
 
 ## 应用存储
 
-「服务 → Docker 资源 → 卷」将普通本地命名卷按 `AppRuntime/<容器名>/<卷名>` 展示，同时列出容器内目标和 Docker 引擎报告的实际挂载点。后者在 OrbStack 的 Linux 虚拟机内。这里的 AppRuntime 是逻辑分组，不会创建同名 APFS 目录，也不会迁移或复制卷。一个卷被多个容器使用时会分别列出。已有 Compose 项目只读展示，不能用管理中心接管。数据库、Valkey 持久化文件和需要原生 Linux 语义的工作负载建议保留原生卷。
+「服务 → Docker 资源 → 卷」列出每个本地命名卷、使用它的容器、容器内目标和读写权限。这些卷由 OrbStack 管理，实际位置在其 Linux 虚拟机内，不对应 APFS 目录。一个卷被多个容器使用时会分别列出。已有 Compose 项目只读展示，不能用管理中心接管。数据库、Valkey 持久化文件和需要原生 Linux 语义的工作负载建议保留原生卷。
 
 「存储与共享 → 编辑目录 → Docker 访问」决定该目录可授予的上限。默认关闭。需要通过宿主审批后才会出现在容器配置里。
 

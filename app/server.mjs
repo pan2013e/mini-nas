@@ -719,7 +719,7 @@ async function handle(req, res) {
         error:
           e.code === 409
             ? e.message
-            : "部署代理不可用或请求超时，请刷新状态后再操作",
+            : "容器服务不可用或请求超时，请刷新状态后再操作",
       });
     } finally {
       if (mutate) {
@@ -926,7 +926,7 @@ async function handle(req, res) {
       !plan.shares.some((row) => row.replica)
     )
       return send(409, {
-        error: "需要已批准的备份目录、在线卷和本机维护组件。",
+        error: "暂时无法备份，请检查备份目录、硬盘和 Mac 上的后台服务。",
       });
     const path = "/data/files-request.json";
     const now = Math.floor(Date.now() / 1000);
@@ -950,7 +950,7 @@ async function handle(req, res) {
     if (write) editing = true;
     try {
       if (url==="/files/cancel")return send(200,deployment.cancel(data.id));
-      if (url==="/files/apply"&&!webShares)return send(403,{error:"未启用网页应用。"});
+      if (url==="/files/apply"&&!webShares)return send(403,{error:"尚未启用在网页中应用目录策略。"});
       if (url === "/users") return send(200, await broker("/list", {}));
       if (
         url === "/users/save" &&
@@ -985,7 +985,7 @@ async function handle(req, res) {
       const shares=next.shares.filter(r=>r.exportSMB);
       if(shares.length){
         const preview=await broker("/preview",{shares,limit:ui.cacheGiB});
-        if(preview.omitted.length)throw Error("以下目录没有可用的已启用账号，请修改授权或关闭导出。"+preview.omitted.join("、"));
+        if(preview.omitted.length)throw Error("以下目录没有可用账号，请修改授权或关闭共享："+preview.omitted.join("、"));
       }
       if(!active(id,req))return send(401,{});
       return send(200,deployment.enqueue(next));

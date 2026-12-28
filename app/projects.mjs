@@ -1,3 +1,10 @@
+export const restartNames = {
+  always: "始终自动重启",
+  "unless-stopped": "除手动停止外自动重启",
+  "on-failure": "失败时重试",
+  "on-failure:3": "失败时重试 3 次",
+  no: "不自动重启",
+};
 export function byProject(rows, filter = "") {
   const projects = new Map(),
     key = filter.trim().toLowerCase();

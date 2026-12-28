@@ -1458,9 +1458,6 @@ main section.row:first-child small {
 .parentLabels {
   display: none;
 }
-.mapNote {
-  font-size: 12px;
-}
 
 /* ---------- Storage ---------- */
 #shareRollout {
@@ -1480,7 +1477,6 @@ main section.row:first-child small {
 .shareCommands:has(>button[hidden]+button[hidden]) {display:none}
 .shareCommands button {min-height:30px;padding:4px 11px;font-size:12px}
 #shareDiff {flex-basis:100%;min-width:0;font-size:13px;color:var(--muted)}
-#shareDiff summary {cursor:pointer;width:fit-content}
 #shareProposal p {margin:5px 0;overflow-wrap:anywhere}
 #shareEditHelp {line-height:1.55}
 
@@ -1567,7 +1563,7 @@ main section.row:first-child small {
 }
 .smartMetrics {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 14px;
   margin-top: 14px;
 }
@@ -1621,43 +1617,12 @@ main section.row:first-child small {
   color: var(--text);
   font-size: 13px;
 }
+:is(#verifyTip, #opsSummary, #fileMoveStatus, #passHint, #desktopHint, #vaultNote):empty {
+  display: none;
+}
 #verifyTip {
   margin: 8px 0 0;
   font-size: 12px;
-}
-.legendToggle {
-  margin: 20px 0 16px;
-}
-.legendToggle summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-}
-.legendToggle summary::before {
-  content: "";
-  width: 16px;
-  height: 16px;
-  background: var(--chevron) center;
-  transform: rotate(-90deg);
-}
-.legendToggle[open] summary::before {
-  transform: none;
-}
-.legendToggle summary:hover {
-  color: var(--ink);
-}
-.storageLegend {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 16px;
-  margin-top: 12px;
-}
-.storageLegend p {
-  margin: 6px 0 0;
-  font-size: 13px;
 }
 #config {
   margin: 16px 0 0;
@@ -1682,7 +1647,7 @@ main section.row:first-child small {
 }
 #directory .userLine {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 110px 100px auto;
+  grid-template-columns: minmax(0, 1fr) 100px auto;
   padding: 13px 0;
   border-top: 1px solid var(--rule);
   font-size: 13px;
@@ -1709,6 +1674,9 @@ main section.row:first-child small {
 #opsSummary {
   margin: 14px 0;
   font-size: 13px;
+}
+#opsPane {
+  margin-top: 14px;
 }
 .opGraphs {
   display: grid;
@@ -1875,10 +1843,6 @@ main section.row:first-child small {
 }
 #net .row {
   margin-top: 16px;
-}
-.checks {
-  grid-template-columns: 110px minmax(0, 1fr);
-  margin-top: 14px;
 }
 .linkForm {
   display: grid;
@@ -2218,6 +2182,27 @@ label.row {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.composeSource,
+.restoreHelp {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+:is(.composeSource, .restoreHelp, #shareDiff, #deskMetrics) summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+:is(.composeSource, .restoreHelp, #shareDiff, #deskMetrics) summary::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: var(--chevron) center;
+  transform: rotate(-90deg);
+}
+:is(.composeSource, .restoreHelp, #shareDiff, #deskMetrics)[open] summary::before {
+  transform: none;
+}
 .launchNote {
   margin-top: 14px;
   font-size: 12px;
@@ -2249,9 +2234,6 @@ label.row {
   #driveList:has(> :nth-child(4):last-child) {
     grid-template: auto auto / repeat(2, minmax(0, 1fr));
     grid-auto-flow: column;
-  }
-  #driveList:has(> :nth-child(4):last-child) .smartMetrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -2452,13 +2434,13 @@ label.row {
 }
 #streamStats {
   display: block;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--v-rule);
+  margin-top: 6px;
   color: var(--v-muted);
 }
 #deskMetrics {
-  margin-top: 10px;
+  margin-top: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v-rule);
   color: var(--v-muted);
   font-size: 12px;
 }
@@ -3313,9 +3295,6 @@ label.row {
   .summaryGrid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .smartMetrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   .driveHealth {
     padding: 14px;
   }
@@ -3339,9 +3318,6 @@ label.row {
   }
   #directory .userLine {
     grid-template-columns: minmax(0, 1fr) auto auto;
-  }
-  .userLine > small {
-    display: none;
   }
   #prefForm {
     padding: 20px 16px;

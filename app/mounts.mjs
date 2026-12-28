@@ -61,7 +61,7 @@ export function bindings(t,s,views) {
     seen.add(m.slot);
     const slot=slots.find(v=>v.slot===m.slot) ||
        (m.slot!=="data"?{target:"/mnt/"+m.slot}:null);
-    requireMount(slot, "该模板必须使用原生卷");
+    requireMount(slot, "此模板必须使用独立数据卷");
     const matches=views.filter(v=>v.name===m.share);
     requireMount(matches.length===1,"共享未就绪或尚未授权 Docker");
     const view=matches[0];

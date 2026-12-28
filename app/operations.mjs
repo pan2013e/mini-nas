@@ -283,7 +283,7 @@ export class Operations {
       limit("temp", "Mac CPU 温度", m.temp, cfg.temperature, "°C");
       limit("ram", "Mac 内存使用率", m.ram, cfg.memory, "%");
     }
-    this.alert("host", "Mac 采样未更新", !h && cfg.expectedHost);
+    this.alert("host", "Mac 主机状态未更新", !h && cfg.expectedHost);
     this.alert("docker", "Docker 服务无响应", !v.containers);
     const disk =
       v.disks.find((d) => d.kind === "system") ?? v.disks.find((d) => !d.kind);
@@ -301,7 +301,7 @@ export class Operations {
       for (const [slot, volume] of Object.entries(store.slots ?? {})) {
         this.alert(
           mark("volume/" + slot),
-          slot + " 未挂载或卷身份不符",
+          slot + " 未挂载，或不是原来的硬盘",
           !volume.online,
           "critical",
         );

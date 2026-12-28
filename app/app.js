@@ -147,7 +147,7 @@ async function api(path, data = {}, imageSession) {
     const version=routing;
     const password=await stepUp("确认管理操作",({
       "users/save":"保存 Samba 账号和权限变更",
-      save:plan?.apply ? (data.remove?"移除目录策略并取消导出，磁盘文件会保留":"保存目录与权限。需要重载 SMB 时会等待连接空闲") : "修改共享导出、访问权限或删除目录策略",
+      save:data.remove?"移除目录策略并停止共享，磁盘文件会保留":"保存目录与权限"+(plan?.apply?"。如有设备正在访问共享，可能要等其断开后生效":""),
       "files/apply":"重新应用共享策略，空闲时生效",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
@@ -347,7 +347,7 @@ async function unlockKey(local, grant) {
 async function rememberMac(credentials, mediaID, current) {
   const password = await stepUp(
     "授权 Mac 自动登录",
-    "登录信息仅加密存于本浏览器。30 天内仍需有效管理登录，可在设置中撤销。仅在可信设备且没有不受信任的扩展时使用。",
+    "Mac 登录信息会加密保存在此浏览器 30 天，可在设置中撤销。请仅在私人设备上使用。",
   );
   if (!password || !current()) return;
   const random = crypto.getRandomValues(new Uint8Array(32));
@@ -465,15 +465,15 @@ function customize(v) {
   if (v.health) {
     const h = v.health;
     check(
-      "网络与宿主机",
+      "网络与主机",
       h.level === "ok" || h.level === "info",
       h.level === "ok" ? "正常" : h.label + " · " + h.details.length + " 项",
       () => {
         const latest = latestHealth;
-        info("网络与宿主机检查", [
+        info("网络与主机检查", [
           ["状态", latest.label],
           [
-            "采样时间",
+            "检查时间",
             latest.at ? new Date(latest.at).toLocaleString() : "暂无",
           ],
           ["检查结果", latest.details.join("、") || "正常"],
@@ -484,9 +484,7 @@ function customize(v) {
                   latest.probe.failed +
                     " / " +
                     latest.probe.total +
-                    " 异常 · " +
-                    latest.probe.threshold +
-                    " 个触发告警",
+                    " 异常",
                 ],
               ]
             : []),
@@ -500,7 +498,6 @@ function customize(v) {
       info(link.name + " · 服务检查", [
         ["探测结果", link.up ? "在线" : "未响应"],
         ["本机地址", "http://127.0.0.1:" + link.port],
-        ["检查位置", "Mac 宿主机"],
       ]),
     );
   $("checks").hidden = !list.childElementCount;
@@ -533,7 +530,6 @@ const label = (c) =>
           ? "健康"
           : "运行中";
 let nativeRows = null,
-  nativeTime = 0,
   scope = "all";
 let current = [],
   loading = false;
@@ -550,11 +546,6 @@ $("channel").onclick = () =>
   info("连接延迟", [
     ["往返时间", $("channel").textContent],
     ["最近测量", measuredAt],
-    [
-      "测量方法",
-      "浏览器每 10 秒请求一次管理中心，显示最近 3 次 HTTP 往返时间的中位数。后台暂停。",
-    ],
-    ["颜色", "绿色 ≤ 50 ms，橙色 ≤ 150 ms，红色 > 150 ms 或请求失败。"],
     ...addresses.map((h) => [/^100\./.test(h)?"Tailnet 地址":/^\d+\./.test(h)?"本地地址":"域名", "https://" + h]),
   ]);
 function detail(c) {
@@ -641,15 +632,13 @@ const nativeStates = {
 };
 function nativeDetail(r) {
   info(r.name, [
-    ["来源", "macOS · " + r.domain],
     ["状态", nativeStatesProxy(r)],
     ["类型", r.mode],
     ["用途", r.description],
     ["标识", r.source],
-    ...(Number.isInteger(r.last) ? [["上次退出码", String(r.last)]] : []),
-    ["采样时间", new Date(nativeTime * 1000).toLocaleString("zh-CN")],
+    ...(r.last ? [["上次退出码", String(r.last)]] : []),
   ]);
-  const lock = el("small", "本机服务受保护 · 仅可查看", "protected");
+  const lock = el("small", "受保护 · 仅可查看", "protected");
   lock.prepend(icon("lock"));
   $("actions").append(lock);
 }
@@ -747,12 +736,8 @@ function services() {
   if ($("nativeCount")) {
     put("nativeCount", nativeRows?.length ?? "—");
     put("containerCount", current.length);
-    put(
-      "nativeTime",
-      nativeRows
-        ? "本机采样 " + new Date(nativeTime * 1000).toLocaleTimeString("zh-CN")
-        : "本机采样不可用",
-    );
+    put("nativeTime", nativeRows ? "" : "暂时无法读取本机服务状态。");
+    $("nativeTime").hidden = !!nativeRows;
   }
   if (next === previous) return;
   previous = next;
@@ -896,15 +881,10 @@ function machine(v) {
   const h = v.host?.unavailable ? null : v.host;
   put("chip", h ? h.chip + (h.cores ? " · " + h.cores + " 核" : "") : "—");
   put("physical", h ? gi(h.ram) + " GiB" : "—");
-  put(
-    "age",
-    h
-      ? "采样于 " + new Date(h.at * 1000).toLocaleTimeString("zh-CN")
-      : "暂无近期采样",
-  );
+  put("age", h ? "" : "数据未更新");
   const metrics = $("sensors");
   if (!h) {
-    metrics.replaceChildren(el("small", "等待 Mac 端采集器更新"));
+    metrics.replaceChildren(el("small", "暂时收不到 Mac 的状态数据"));
     return;
   }
   const temp = (t) =>
@@ -966,7 +946,7 @@ function charts(v) {
           i
             ? gi(v.memory) + " / " + gi(v.ram) + " GiB"
             : v.cpu == null
-              ? "采样中"
+              ? "等待数据"
               : v.cpu + "%",
         ),
       );
@@ -1022,7 +1002,7 @@ function storage(v) {
       meta.append(
         el(
           "small",
-          d.name === settings.cacheName ? "缓存卷 · 配额" : "系统盘 · 共享空间",
+          d.name === settings.cacheName ? "SSD 缓存" : "系统盘",
         ),
         el("small", "可用 " + gi(d.free) + " / " + gi(d.total) + " GiB"),
       );
@@ -1057,14 +1037,21 @@ let memberRequest = 0;
 function describeDocker(v) {
   return {apps:"应用独立目录",ro:"整目录只读",rw:"整目录可读写"}[v] || "";
 }
+function describeAccess(r) {
+  return [
+    r.exportSMB && r.rw ? "读写 " + r.rw : "",
+    r.exportSMB && r.ro ? "只读 " + r.ro : "",
+    r.dockerAccess ? "Docker " + describeDocker(r.dockerAccess) : "",
+  ].filter(Boolean).join(" · ") || "未共享";
+}
 function accessHint() {
   const value=$("dockerAccess").value;
   $("exportSMB").disabled=value==="apps";
   $("dockerAccess").querySelector('[value="apps"]').disabled=$("exportSMB").checked;
   put("dockerAccessHint",value==="apps"
-    ? "每个容器只看到自己的子目录。应用数据建议使用此项。"
-    : value ? "在服务页逐个授权容器。直接挂载不受 SMB 账号权限限制。"
-    : "与 SMB 导出分别配置。");
+    ? "每个容器只能访问自己的子目录。"
+    : value ? "容器需在服务页单独授权，不受 SMB 账号权限限制。"
+    : "");
   showThreshold();
 }
 $("dockerAccess").onchange=accessHint;
@@ -1092,12 +1079,8 @@ function shareRows(p, compact) {
         el(
           "span",
           targetName(r) +
-            (r.replica ? " · 手动备份" : "") +
-            ((r.exportSMB || r.dockerAccess) && r.mode === "stage" && r.minFreeGiB
-              ? " · 剩余 ≤ " + r.minFreeGiB + " GiB 直写"
-              : "") +
-            (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
-            (r.mode === "stage"
+            (!compact && r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
+            (!compact && r.mode === "stage"
               ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
               : ""),
         ),
@@ -1106,13 +1089,7 @@ function shareRows(p, compact) {
         row.append(
           el(
             "small",
-            (r.dockerAccess ? "Docker · "+describeDocker(r.dockerAccess)+"　·　" : "") +
-            (r.exportSMB
-              ? "导出到 SMB　·　读写 " +
-                  (r.rw || "无") +
-                  "　·　只读 " +
-                  (r.ro || "无")
-              : r.dockerAccess ? "不导出 SMB" : "仅本机 · 不导出"),
+            describeAccess(r),
           ),
         );
       row.append(icon("chevron-right"));
@@ -1165,7 +1142,6 @@ async function refresh(snapshot = null) {
     nativeRows = Array.isArray(v.host?.native)
       ? v.host.native.map((r) => ({ ...r, native: true, manage: false }))
       : null;
-    nativeTime = v.host?.at || 0;
     if (!$("overview").hidden) machine(v);
     put(
       "uptime",
@@ -1174,10 +1150,10 @@ async function refresh(snapshot = null) {
         (Math.floor(v.up / 3600) % 24) + " 小时",
         (Math.floor(v.up / 60) % 60) + " 分钟",
       ]
-        .slice(v.up < 86400 ? 1 : 0)
+        .slice(...(v.up < 86400 ? [1] : [0, 2]))
         .join(" "),
     );
-    put("stamp", "更新于 " + new Date().toLocaleTimeString("zh-CN"));
+    put("stamp", "");
     put(
       "count",
       v.containers
@@ -1194,11 +1170,11 @@ async function refresh(snapshot = null) {
     put("system", v.containers ? "Docker 运行中" : "Docker 未响应");
     $("system").className = v.containers ? "online" : "stopped";
 
-    put("smb", v.smb ? "SMB 端口已监听" : "SMB 未开启");
+    put("smb", v.smb ? "SMB 已开启" : "SMB 未开启");
     put(
       "budgetMini",
       v.plan.unavailable
-        ? "共享策略不可读取，请检查配置"
+        ? "无法读取目录策略"
         : "缓存预算　" + budget(v.plan) + " / " + settings.cacheGiB + " GiB",
     );
     if (!$("overview").hidden) {
@@ -1208,7 +1184,7 @@ async function refresh(snapshot = null) {
         summary.querySelector("progress").value=job.percent;
         summary.querySelector(".percent").textContent=job.percent.toFixed(2)+"%";
         summary.querySelector("p").textContent=[
-          job.phase==="WRITE"?"全盘写入":job.phase==="READ_VERIFY"?"回读比对":"准备中",
+          job.phase==="WRITE"?"写入测试数据":job.phase==="READ_VERIFY"?"回读校验":"准备中",
           Number.isFinite(job.speed)?job.speed.toFixed(1)+" MB/s":null,
           Number.isFinite(job.temperature)?job.temperature+" °C":null
         ].filter(Boolean).join("   ·   ");
@@ -1455,18 +1431,13 @@ $("reload").onclick = () => {
 function drawDrives(host) {
   const info = host?.storage,
     list = $("driveList");
-  put(
-    "driveStamp",
-    info
-      ? new Date(host.at * 1000).toLocaleTimeString("zh-CN") + " 采样"
-      : "暂无快照",
-  );
+  put("driveStamp", "");
   list.replaceChildren();
   if (!info?.disks?.length)
     list.append(
       el(
         "small",
-        info?.disks ? "未检测到外置物理盘" : "暂时无法读取外置盘状态",
+        info?.disks ? "未检测到外置硬盘" : "暂时无法读取硬盘状态",
       ),
     );
   for (const disk of info?.disks || []) {
@@ -1476,38 +1447,33 @@ function drawDrives(host) {
       disk.id + "　" + (disk.size / 1e12).toFixed(2) + " TB",
     );
     name.prepend(icon("hard-drive"));
-    line.append(
-      name,
-      el(
-        "small",
-        disk.layout
-          ? disk.layout + " · " + disk.partitions + " 个分区"
-          : "未识别到分区",
-      ),
-    );
+    line.append(name);
+    if (!disk.layout) line.append(el("small", "未识别到分区"));
     list.append(line);
     const s = disk.smart;
     if (!s) {
-      list.append(el("small", "SMART 暂不可用"));
+      list.append(el("small", "暂时无法读取健康状态"));
       continue;
     }
     const card = el("div", "", "driveHealth");
     card.dataset.level = s.level;
     const metrics = el("div", "", "smartMetrics");
-    for (const [id, label] of [
-      ["194", "盘温"],
-      ["5", "重映射"],
-      ["197", "待处理"],
-      ["198", "不可修复"],
-      ["199", "CRC 错误"],
-      ["9", "通电小时"],
+    for (const [id, label, unit] of [
+      ["194", "温度", " °C"],
+      ["9", "通电时间", " 小时"],
+      ["5", "重映射扇区", ""],
+      ["197", "待处理扇区", ""],
+      ["198", "不可修复扇区", ""],
+      ["199", "传输错误", ""],
     ]) {
+      // Error counters matter only once they are above zero.
+      if (!["194", "9"].includes(id) && !s[id]) continue;
       const cell = el("div", "");
       cell.append(
         el("small", label),
         el(
           "b",
-          s[id] == null ? "—" : String(s[id]) + (id === "194" ? " °C" : ""),
+          s[id] == null ? "—" : s[id] + unit,
         ),
       );
       metrics.append(cell);
@@ -1515,7 +1481,7 @@ function drawDrives(host) {
     const head = el("div", "", "row");
     head.append(
       el("b", s.model.trim()),
-      el("span", s.level === "ok" ? "SMART 正常" : s.issues.join("、")),
+      el("span", s.level === "ok" ? "健康" : s.issues.join("、")),
     );
     card.append(head, metrics);
     if (s.history?.length) {
@@ -1546,20 +1512,11 @@ function drawDrives(host) {
         ctx.fillRect(x - 2, y - 3, 5, 6);
         prev = { at, x, y };
       }
-      const fmt = (at) =>
-        new Date(at * 1000).toLocaleTimeString("zh-CN", {
-          hour: "2-digit",
-          minute: "2-digit",
-        });
       card.append(
         graph,
         el(
           "small",
-          "盘温历史 · 最近 24 小时内　" +
-            fmt(start) +
-            " – " +
-            fmt(s.at) +
-            "　" +
+          "近 24 小时温度 " +
             low +
             "–" +
             high +
@@ -1581,12 +1538,12 @@ function drawDrives(host) {
       el(
         "small",
         slot.online
-          ? "卷身份匹配 · 可用 " +
+          ? "可用 " +
               gi(slot.free) +
               " / " +
               gi(slot.size) +
               " GiB"
-          : "挂载缺失或卷身份不匹配",
+          : "未挂载，或不是原来的硬盘",
       ),
     );
     volumes?.append(row);
@@ -1597,14 +1554,14 @@ function drawDrives(host) {
   const active = job.state === "running";
   const phase = {
     WRITE: "写入测试数据",
-    READ_VERIFY: job.resumed ? "只读续验 · 本机日志" : "逐字节回读校验",
-    PRECHECK: "设备核对",
+    READ_VERIFY: "回读校验",
+    PRECHECK: "准备中",
   }[job.phase];
   const state = {
     stopped: "已停止",
     passed: "全盘校验通过",
     stale: "进度中断，待确认",
-    review: job.reviewed ? "全盘校验记录已复核" : "续验结束，请核对本机日志",
+    review: job.reviewed ? "全盘校验已复核" : "全盘校验待复核",
   }[job.state];
   put(
     "verifyTitle",
@@ -1612,7 +1569,7 @@ function drawDrives(host) {
   );
   if(![job.percent,job.speed,job.seconds,job.done,job.total].every(Number.isFinite)){
     put("verifyPercent","准备中"); $("verifyBar").removeAttribute("value");
-    $("verifyStats").replaceChildren();put("verifyTip","等待校验进程更新");return;
+    $("verifyStats").replaceChildren();put("verifyTip","等待校验进度更新");return;
   }
   put("verifyPercent", job.percent.toFixed(2) + "%");
   $("verifyBar").value = job.percent;
@@ -1624,7 +1581,6 @@ function drawDrives(host) {
       (job.total / 1e9).toFixed(1) +
       " GB",
     "平均 " + job.speed.toFixed(1) + " MB/s",
-    job.temperature == null ? "" : "最近盘温 " + job.temperature + " °C",
     "耗时 " +
       Math.floor(job.seconds / 3600) +
       " 时 " +
@@ -1638,13 +1594,13 @@ function drawDrives(host) {
     "verifyTip",
     job.resumed && job.state === "review"
       ? job.reviewed
-        ? "写入与续验日志和复核记录一致，绑定的数据卷在线。"
-        : "本机续验记录显示回读结束，验收前请核对原始记录和 SMART。"
+        ? ""
+        : "校验已结束。请在 Mac 上核对校验记录和硬盘健康状态后再使用。"
       : active
-        ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
+        ? "校验期间请保持通电，不要拔出或初始化硬盘。"
         : job.state === "passed"
-          ? "测试数据已全部比对。卷的挂载情况请查看上方状态。"
-          : "未确认通过，请先检查任务日志。",
+          ? ""
+          : "校验未完成，请先在 Mac 上检查校验日志。",
   );
 }
 let driveLoading = false, savingShare=false, driveGeneration=0;
@@ -1667,7 +1623,7 @@ async function updateDrives() {
     drawDrives(v.host);
     drawFileTasks(v.host?.storage?.tasks);
   } catch {
-    if(generation===driveGeneration)put("driveStamp","刷新失败 · 保留上次数据");
+    if(generation===driveGeneration)put("driveStamp","刷新失败，显示的是上次数据");
   } finally {
     driveLoading = false;
     if(generation!==driveGeneration&&!savingShare)void updateDrives();
@@ -1685,47 +1641,48 @@ function drawFileTasks(status) {
   $("fileBackup").disabled =
     !approved || !selected.length || plan.apply?.pending || ["pending", "running"].includes(label);
   const note = {
-    pending: "已提交，等待本机处理",
+    pending: "已提交，等待执行",
     running: "备份中",
     done: "上次备份已完成",
-    failed: "备份未完成，请检查连接和后台日志",
-    expired: "本次请求已过期，未执行备份。请重新提交。",
+    failed: "上次备份未完成，请检查硬盘和 SMB 连接",
+    expired: "上次请求已过期，未执行备份，请重试",
     unknown: "上次操作状态未知",
   };
   put(
     "fileTaskStatus",
     !selected.length
-      ? "未启用目录备份。"
+      ? "没有启用备份的目录"
       : !approved
-        ? "请检查策略、磁盘和维护服务。"
+        ? "暂时无法备份，请检查目录策略和硬盘"
         : selected.length +
-          " 个目录可手动备份。" +
-          (note[label] || "仅在主动请求时创建。"),
+          " 个目录可备份" +
+          (note[label] ? " · " + note[label] : ""),
   );
   const moves = approved ? Object.values(status.moved ?? {}) : [];
   const sum = (k) => moves.reduce((s, m) => s + (m[k] || 0), 0);
+  // In use or just modified files are retried on the next run by themselves.
+  const later = sum("busy") + sum("recent") + sum("changed");
+  const blocked = [
+    ["conflict", "同名冲突"],
+    ["unpaired", "附属文件不完整"],
+    ["metadata", "属性不兼容"],
+    ["unsafe", "无法安全移动"],
+    ["unpublished", "目录未就绪"],
+  ].filter(([k]) => sum(k)).map(([k, text]) => text + " " + sum(k));
   put(
     "fileMoveStatus",
     moves.length
-      ? "上次转存 · 已移动 " +
+      ? "上次转存 " +
           sum("moved") +
-          " · 占用 " +
-          sum("busy") +
-          " · 最近修改 " +
-          sum("recent") +
-          " · 变化或冲突 " +
-          (sum("changed") + sum("conflict") + sum("unsafe")) +
-          (sum("pairs") ? " · 含 Mac 配对 " + sum("pairs") : "") +
-          (sum("unpaired") ? " · 待核对配对 " + sum("unpaired") : "") +
-          (sum("metadata") ? " · 属性不兼容 " + sum("metadata") : "") +
-          (sum("directorySidecars") ? " · 保留目录元数据 " + sum("directorySidecars") : "") +
-          (sum("unpublished") ? " · 未发布 " + sum("unpublished") : "")
+          " 个文件" +
+          (later ? " · " + later + " 个使用中，下次再转存" : "") +
+          (blocked.length ? " · 需检查：" + blocked.join("、") : "")
       : "",
   );
 }
 if ($("fileBackup"))
   $("fileBackup").onclick = async () => {
-    const current = await routinePrompt("备份所选目录","备份会暂停共享。请先停止写入并断开 SMB。",true);
+    const current = await routinePrompt("备份所选目录","备份期间共享会暂停。请先停止写入并断开 SMB 连接。",true);
     if (current===null || current==="") return;
     try {
       await api("files/backup", { current, revision: plan.revision });
@@ -1760,22 +1717,22 @@ function drawApplication(){
   panel.hidden=!job;
   $("new").disabled=!!job?.pending;
   for(const b of $("policies").querySelectorAll("button"))b.disabled=!!job?.pending;
-  put("shareHelp",job?"仅共享已导出并授权的目录。":"草稿需本机审批。");
+  $("shareHelp").hidden=!!job;
   if(!job){clearTimeout(shareTimer);return;}
   const phase=job.state;
   const messages={
-    idle:"网页应用已启用",queued:"等待 Mac 接收",checking:"正在核验",
+    idle:"待应用",queued:"排队中",checking:"正在检查",
     waiting:"等待空闲",switching:"正在应用",restoring:"正在恢复",
     interrupted:"等待恢复",cancelled:"已取消",failed:"未能应用",expired:"请求已过期",
     partial:"部分生效",done:"已应用"
   };
   panel.dataset.state=phase;
   put("sharePhase",messages[phase]||"状态未知");
-  let note=job.message||"保存后自动应用。";
-  if(phase==="queued")note="已排队，可离开页面。";
+  let note=job.message||"";
+  if(phase==="queued")note="可以离开此页面。";
   if(job.cancelling)note="正在取消…";
-  if(phase==="done")note="第 "+job.revision+" 版 · "+(job.message || (job.published.length?"已发布 "+job.published.length+" 个 SMB 共享。":"无 SMB 共享"));
-  if(phase==="partial")note+=" 已发布 "+job.published.join("、");
+  if(phase==="done")note=job.published?.length?job.published.length+" 个目录已共享":"没有共享的目录";
+  if(phase==="partial")note+=" 已共享 "+job.published.join("、");
   put("shareProgress",note);
   const cancel=$("withdrawShare"),apply=$("publishShares");
   cancel.hidden=!["queued","checking","waiting"].includes(phase);
@@ -1788,14 +1745,13 @@ function drawApplication(){
   const list=$("shareProposal");
   list.replaceChildren();
   if(job.proposal){
-    if(!job.proposal.length)list.append(el("p","移除全部目录策略并停止 SMB，共享文件会保留。"));
+    if(!job.proposal.length)list.append(el("p","移除全部目录策略并停止共享，文件会保留。"));
     for(const r of job.proposal){
-      const rule=(!r.exportSMB?"不导出 SMB":"读写 "+(r.rw||"无")+" · 只读 "+(r.ro||"无"))+(r.dockerAccess?" · Docker "+describeDocker(r.dockerAccess):"");
       const schedule=r.mode==="stage"?" · 每日 "+String(r.hour).padStart(2,"0")+":00":"";
-      list.append(el("p",r.name+" · "+targetName(r)+" · "+rule+schedule));
+      list.append(el("p",r.name+" · "+targetName(r)+" · "+describeAccess(r)+schedule));
     }
     for(const r of plan.shares){
-      if(!job.proposal.some(x=>x.name===r.name))list.append(el("p","移除策略，保留文件 · "+r.name));
+      if(!job.proposal.some(x=>x.name===r.name))list.append(el("p",r.name+" · 移除策略，文件保留"));
     }
   }
   watchApplication();
@@ -1818,7 +1774,7 @@ function draw() {
   drawFileTasks(null);
   $("config").hidden = true;
   const total = budget(plan);
-  put("budget", "缓存预算已分配 " + total + " / " + settings.cacheGiB + " GiB");
+  put("budget", "已分配 " + total + " / " + settings.cacheGiB + " GiB");
   $("allocated").value = total;
   shareRows(plan, false);
   drawApplication();
@@ -1841,11 +1797,11 @@ function showThreshold() {
       ? "请填写 0 到 " + input.max + " 的整数。"
       : n === 0
         ? "缓存满时写入可能失败。"
-        : "缓存卷剩余 ≤ " +
+        : "缓存剩余不超过 " +
           n +
-          " GiB 时，新文件直写数据盘。回升到 " +
+          " GiB 时，新文件直接写入硬盘，恢复到 " +
           (n + Math.min(n / 4, 1)) +
-          " GiB 后恢复缓存。",
+          " GiB 后再写入缓存。",
   );
 }
 if ($("minFreeGiB")) $("minFreeGiB").oninput = showThreshold;
@@ -1853,10 +1809,9 @@ $("mode").onchange = () => {
   put(
     "modeHint",
     {
-      direct: "不占用 SSD 缓存。",
-      ssd: "只存 SSD，写满后不会切换到硬盘。",
-      stage:
-        "默认静置 10 分钟后可转存。写入中的文件不会换盘。",
+      direct: "适合媒体、归档和备份。",
+      ssd: "适合应用数据。缓存写满后无法继续写入，重要数据请另外备份。",
+      stage: "每天定时移入硬盘，使用中的文件会跳过。",
     }[$("mode").value],
   );
   if ($("targetField"))
@@ -1895,15 +1850,12 @@ function edit(i) {
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
   put("alert", "");
   const integrated=!!plan.apply;
-  if($("shareEditHelp"))$("shareEditHelp").hidden=!integrated;
+  $("shareEditHelp").hidden=!integrated||i<0;
   $("edit").querySelector(".primary").textContent=integrated?"保存并应用":"保存草稿";
-  $("del").textContent=integrated?"移除策略":"删除策略";
+  $("del").textContent="移除策略";
   for(const key of ["name","mode","diskTarget"]){
     if($(key))$(key).disabled=integrated&&i>=0;
   }
-  if($("shareEditHelp")&&integrated)$("shareEditHelp").textContent=i<0
-    ?"保存后自动应用。"
-    :"名称、模式和磁盘已固定。移除策略会保留文件。";
   guardForm($("edit"));
   $("editor").showModal();
   $("dockerAccess").value = r.dockerAccess || "";
@@ -1958,12 +1910,9 @@ $("preview").onclick = async () => {
     const result = await api("preview");
     put(
       "config",
-      "# testparm 校验通过 · 当前策略预览 · 仅包含已勾选导出且有有效授权的目录" +
-        (result.omitted.length
-          ? "\n# 无启用账号，已排除 " + result.omitted.join("、")
-          : "") +
-        "\n" +
-        result.text,
+      (result.omitted.length
+        ? "# 没有可用账号，未包含：" + result.omitted.join("、") + "\n"
+        : "") + result.text,
     );
   } catch (e) {
     put("config", e.message);
