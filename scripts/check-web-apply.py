@@ -131,6 +131,9 @@ if(!answer.apply.pending)throw Error('not queued');
             assert any(x['op']=='create' and x['requested']==7 and x['granted']==5 and
                        x['path'].endswith('~draft.tmp') for x in events)
             assert any(x['op']=='rename' for x in events)
+            assert any(x['op']=='defer' and x['path']=='/concurrent/draft.txt' for x in events)
+            assert any(x['op']=='create' and x['granted']==5 and
+                       (int(x['flags'],16)&2048) for x in events)
             assert all('快速保存.docx' not in x['path'] for x in events)
             print('PASS scoped observation',len(events),'events')
         def smb(tool,*args):
@@ -277,7 +280,29 @@ for form in ('NFD','NFC'):
     finally:
         session.communicate(b'quit\n',timeout=10)
     time.sleep(1)
-    invoke('done')
+    # A mounted client without open files must not veto the change forever.
+    idle=sp.Popen(cmd(),env=env,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT)
+    try:
+        idle.stdin.write(b'ls\n')
+        idle.stdin.flush()
+        for _ in range(50):
+            sessions=json.loads(app.run(ctl,cfg,'exec','-T','files','smbstatus',
+                '-s','/run/samba/verified.conf','--json'))
+            if sessions['tcons'] and not sessions['open_files']:break
+            time.sleep(.1)
+        else:raise AssertionError('idle fixture not connected')
+        assert '无流量' in invoke('waiting')['message']
+        time.sleep(app.IDLE_SECONDS+.2)
+        idle.stdin.write(b'ls\n')
+        idle.stdin.flush()
+        time.sleep(.3)
+        invoke('waiting')
+        assert cid()==before and idle.poll() is None
+        time.sleep(app.IDLE_SECONDS+.2)
+        invoke('done')
+        print('PASS new traffic resets standby and an idle connection permits apply')
+    finally:
+        idle.communicate(b'quit\n',timeout=10)
     assert cid()!=before and ctl.read(ctl.PLAN)['revision']==2
     denied=sp.run(cmd()+['-c','del live'],env=env,stdout=sp.PIPE,stderr=sp.STDOUT,timeout=10)
     assert b'NT_STATUS_ACCESS_DENIED' in denied.stdout and (root/'cache/MiniNAS/Photos/live').read_bytes()==saved

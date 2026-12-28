@@ -101,13 +101,16 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
     uint32_t requested=lease?lease->lease_state:0;
     const char *leaf=strrchr(name->base_name,'/');
     leaf=leaf?leaf+1:name->base_name;
-    size_t len=strlen(leaf);
+
     bool scratch=(attrs&FILE_ATTRIBUTE_TEMPORARY) ||
-        (len>4 && strequal(leaf+len-4,".tmp"));
+        temporary_leaf(leaf);
     if (in_blobs) {
         for (uint32_t i=0;i<in_blobs->num_blobs;i++) {
             const char *tag=in_blobs->blobs[i].tag;
-            if (!strcmp(tag,"AAPL")) h->data=h;
+            if (!strcmp(tag,"AAPL")) {
+                if(h->data && h->data!=h)talloc_free(h->data);
+                h->data=h;
+            }
             if (!strcmp(tag,"DHnQ") || !strcmp(tag,"DH2Q")) durable=true;
             if (!strcmp(tag,"DHnC") || !strcmp(tag,"DH2C")) reconnect=true;
             if (!strcmp(tag,"DH2Q")) {
@@ -116,8 +119,14 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
             }
         }
     }
-    if (lease && req && !reconnect && (!durable || scratch) &&
-        !h->data && get_remote_arch()==RA_VISTA &&
+    // Windows held H on the alternate Unicode spelling for seconds after
+    // unlink of the stored name. Limit the change to fully shared reads.
+    bool alias=lease && req && !reconnect && durable && h->data!=h &&
+        sharing==7 && disposition==FILE_OPEN && access==SEC_RIGHTS_FILE_READ &&
+        !name->stream_name && !(name->flags&SMB_FILENAME_POSIX_PATH) &&
+        get_remote_arch()==RA_VISTA && alternate_read(parent,leaf);
+    if (lease && req && !reconnect && (!durable || scratch || alias) &&
+        h->data!=h && get_remote_arch()==RA_VISTA &&
         CAN_WRITE(h->conn) && !name->stream_name &&
         !(VALID_STAT(name->st) && S_ISDIR(name->st.st_ex_mode)) &&
         !(options & FILE_DIRECTORY_FILE) && !(name->flags & SMB_FILENAME_POSIX_PATH) &&
@@ -127,13 +136,21 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
         lease=&adjusted;
     }
     uint64_t mid=req?req->mid:0;
+    if(!lease && !reconnect && !durable && !name->stream_name &&
+       !(name->flags & SMB_FILENAME_POSIX_PATH) && CAN_WRITE(h->conn) &&
+       defer_probe(h,req,name->base_name,access,sharing,disposition,options)){
+        trace_event(h,"defer",NULL,name->base_name,NULL,NULL,mid,0,access,sharing,0,0,0,0);
+        return NT_STATUS_PENDING;
+    }
     NTSTATUS rc=SMB_VFS_NEXT_CREATE_FILE(h,req,parent,name,access,sharing,disposition,options,
            attrs,oplock,lease,allocation,priv,sd,eas,out,info,in_blobs,out_blobs);
     files_struct *file=NT_STATUS_IS_OK(rc)&&out?*out:NULL;
+    if(file && req && req->smb2req && scratch && !file->fsp_flags.is_directory)
+        mark_save(h,name->base_name,access,sharing,disposition);
     uint32_t granted=(file&&file->lease)?file->lease->lease.lease_state:0;
     trace_event(h,req?"create":"internal",NULL,name->base_name,
                 NULL,NULL,mid,file?file->fnum:0,access,sharing,requested,granted,
-                (disposition&0xff)|(durable?256:0)|(scratch?512:0)|(reconnect?1024:0),
+                (disposition&0xff)|(durable?256:0)|(scratch?512:0)|(reconnect?1024:0)|(alias?2048:0),
                 NT_STATUS_V(rc));
     return rc;
 }
@@ -179,6 +196,7 @@ static int save_rename(vfs_handle_struct *h,files_struct *p,const struct smb_fil
         rc=-1;
         saved=EIO;
     }
+    if(!rc)saved_pair(h,p,a->base_name,q,b->base_name);
     trace_event(h,"rename",trace_parent(p),a->base_name,trace_parent(q),b->base_name,
                 0,0,0,0,0,0,how->flags,rc?saved:0);
     errno=saved;

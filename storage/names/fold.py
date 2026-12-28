@@ -48,9 +48,29 @@ def check():
     print('PASS full Unicode domain against installed Samba upper/lower and NFD')
 
 
+def canonical_han():
+    # Only a fast-path filter. Keep Han characters that can also be written
+    # using canonical singleton aliases on the normal identity-check path.
+    if ud.unidata_version != '16.0.0':
+        raise RuntimeError('use the pinned names-sdk Python Unicode version')
+    slow=set()
+    for cp in range(128,0x110000):
+        text=ud.normalize('NFD',chr(cp))
+        if text!=chr(cp):
+            slow.add(cp)
+            slow.update(map(ord,text))
+    print('static const unsigned char han_aliases[0xa000-0x3400]={')
+    for cp in sorted(slow):
+        if 0x3400<=cp<=0x9fff:
+            print('[0x%x]=1,'%(cp-0x3400))
+    print('};')
+
+
 if __name__=='__main__':
     if sys.argv[1:]==['--check']:
         check()
+    elif sys.argv[1:]==['--han']:
+        canonical_han()
     elif len(sys.argv)==1:
         table()
     else:

@@ -111,13 +111,17 @@ static void expire_aliases(const char *path){
         free(q);
     }
 }
-static int exact_alias(int root,const char *p,const struct stat *st){
-    if(!smb_case || !strcmp(p,"/"))return 0;
-    const char *n=leaf(p);
+static int spelling_hit(int root,const char *n,const struct stat *st){
     uint64_t id=spelling_id(root,st->st_ino),v=id|hash_name(n,2166136261U);
     atomic_uint_fast64_t *set=spellings[id>>50];
     for(unsigned i=0;i<8;i++)
-        if(atomic_load_explicit(set+i,memory_order_relaxed)==v)return 0;
+        if(atomic_load_explicit(set+i,memory_order_relaxed)==v)return 1;
+    return 0;
+}
+static int exact_alias(int root,const char *p,const struct stat *st){
+    if(!smb_case || !strcmp(p,"/"))return 0;
+    const char *n=leaf(p);
+    if(spelling_hit(root,n,st))return 0;
     int parent=parent_fd(root,p,0);
     if(parent<0)return parent;
     int fresh=dirfd_at(parent,".");int e=errno;close(parent);if(fresh<0)return -e;

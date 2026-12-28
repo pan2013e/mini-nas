@@ -309,6 +309,110 @@ for i in range(60):
         assert read(dst)==b'photo'
 print('PASS 120 case-only renames in 60 independent directories')
 
+
+def leased_read(name,alternate):
+    c=SMB2CreateRequestLeaseV2()
+    c['lease_key']=uuid.uuid4().bytes
+    c['lease_state']=7
+    c['parent_lease_key']=bytes(16)
+    c['epoch']=bytes(2)
+    d=SMB2CreateDurableHandleRequestV2()
+    d['create_guid']=uuid.uuid4()
+    d['timeout']=30000
+    f=Open(tree,name)
+    resp=f.create(2,0x120089,0x80,7,1,0x40,create_contexts=[c,d],oplock_level=255)
+    try:
+        leases=[x['lease_state'].get_value() for x in resp if 'lease_state' in x.fields]
+        assert leases==([5] if alternate else [7]),leases
+    finally:f.close()
+
+
+def parent_aliases():
+    for i in range(20):
+        p=root+'\\parent-'+str(i)
+        directory(p,True)
+        raw='Café-Å'
+        a,b=[p+'\\'+unicodedata.normalize(form,raw) for form in ('NFC','NFD')]
+        if i%2:a,b=b,a
+        directory(a,True)
+        src=a+'\\Photo.jpg'
+        dest=b+'\\photo.jpg'
+        put(src,b'body')
+        move(src,dest)
+        assert directory(a)==['photo.jpg'] and directory(b)==['photo.jpg']
+        assert read(dest)==b'body'
+    print('PASS 20 SMB renames with equivalent Unicode parent paths')
+
+
+def overlap():
+    parent=root+'\\concurrent'
+    directory(parent,True)
+    temp=parent+'\\~draft.tmp'
+    dest=parent+'\\draft.txt'
+    put(temp,b'initial')
+    move(temp,dest,True)
+    for delay in (.001,.004,.009):
+        for i in range(20):
+            payload=os.urandom(8192+i)
+            durable_create(temp,payload,True)
+            source=handle(temp,0x110080,sharing=7)
+            probe=Open(tree,dest)
+            msg,recv=probe.create(2,0x100080,0x80,7,1,0x40,send=False)
+            compound=i%2==1
+            if compound:
+                query=SMB2QueryInfoRequest()
+                query['info_type']=1
+                query['file_info_class']=4
+                query['file_id']=bytes([255])*16
+                query['output_buffer_length']=256
+                close,onclose=probe.close(send=False)
+                pending=conn.send_compound([msg,query,close],session.session_id,
+                                           tree.tree_connect_id,related=True)
+            else:
+                pending=conn.send(msg,session.session_id,tree.tree_connect_id)
+            time.sleep(delay)
+            try:
+                replace(source,dest)
+            finally:
+                source.close()
+                if compound:
+                    recv(pending[0])
+                    conn.receive(pending[1],timeout=5)
+                    onclose(pending[2])
+                else:
+                    recv(pending)
+                    probe.close()
+            assert read(dest)==payload
+    # The same attribute open, already granted before the save, is a
+    # real conflicting open. Never change its sharing or close it early.
+    put(temp,b'next')
+    probe=handle(dest,0x100080,sharing=7)
+    try:
+        try:move(temp,dest,True)
+        except SMBResponseException as err:assert err.status in (0xc0000022,0xc0000043),err
+        else:raise AssertionError('completed open was ignored')
+    finally:probe.close()
+    assert read(dest)==payload and read(temp)==b'next'
+    move(temp,dest,True)
+    assert read(dest)==b'next'
+    print('PASS 60 concurrent attribute lookups and a pre-existing attribute conflict')
+
+
+parent_aliases()
+overlap()
+for idx,form in enumerate(('NFC','NFD')):
+    sub=root+'\\durable'+str(idx)
+    directory(sub,True)
+    a,b=[sub+'\\'+unicodedata.normalize(f,'Photo-Café-Å.txt') for f in ('NFC','NFD')]
+    if form=='NFD':a,b=b,a
+    put(a,b'body')
+    leased_read(b,True)
+    leased_read(a,False)
+    delete(a)
+    put(b,b'recreated')
+    assert read(b)==b'recreated'
+print('PASS full-sharing read leases distinguish observed aliases from exact names')
+
 tree.disconnect()
 session.disconnect()
 conn.disconnect()

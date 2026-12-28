@@ -113,7 +113,7 @@ sh storage/tierfs/check.sh
 
 ## 网页审批与应用
 
-在独立测试副本安装 app 依赖，构建上面的 `integration` 和 `runtime-names` 镜像。用 `TEST_RUNTIME=lab-files:names bash scripts/check-share-api.sh` 检查临时管理会话、二次确认、Samba 预览和队列。用 `TEST_RUNTIME=lab-files:names python3 -B scripts/check-web-apply.py` 验证首次发布、保留打开文件、取消等待、空闲后改只读、拒绝离线盘、失败恢复、中断恢复、关闭最后一个导出与保留数据。脚本使用独立卷、合成账号和内部网络，不发布主机端口。物理盘识别由模拟槽位替代。用 `node scripts/check-storage-ui.cjs` 检查不同宽度下的确认、等待与自动刷新。
+在独立测试副本安装 app 依赖，构建上面的 `integration` 和 `runtime-names` 镜像。用 `TEST_RUNTIME=lab-files:names bash scripts/check-share-api.sh` 检查临时管理会话、二次确认、Samba 预览和队列。用 `TEST_RUNTIME=lab-files:names python3 -B scripts/check-web-apply.py` 验证首次发布、保留打开文件、取消等待、目录浏览重置等待、保留空闲挂载后改只读、拒绝离线盘、失败恢复、中断恢复、关闭最后一个导出与保留数据。脚本使用独立卷、合成账号和内部网络，不发布主机端口。物理盘识别由模拟槽位替代。用 `node scripts/check-storage-ui.cjs` 检查不同宽度下的确认、等待与自动刷新。
 
 ### 入队与日常验证
 
@@ -146,3 +146,5 @@ TEST_SAVE_COMPAT=1 python3 -Bu scripts/check-web-apply.py
 
 
 补充的 SMB 3.1.1 回归在同一目录重复使用固定的 ~draft.tmp。客户端发送 DH2Q 及 RWH 租约请求，同时核对普通数据文件仍可得到 H 位。三组各 100 次刷新、关闭、替换，覆盖立即回读和延迟回读。另测禁止删除的两种共享模式、字节锁及相邻字节、WRITE_OWNER 拒绝、双向 NFC/NFD 等价打开后不读正文就关闭、删除及立即独占重建。目录对照分为不枚举、普通枚举和附加精确名称查询。独立的 60 个目录做 120 次大小写往返。还在临时 APFS 映射上检查使用不同等价父目录拼写的改名，并确认诊断事件限于测试范围。
+
+补充回归还覆盖 20 次 NFC/NFD 父路径交叉拼写的 SMB 大小写改名、60 次并发属性查询与覆盖（含复合请求）、已存在的句柄冲突和别名读取的租约位。检查延后事件及实际改名，普通精确拼写仍应能获取 H。Windows 真机请另做枚举前后等价打开及删除重建两组对照。

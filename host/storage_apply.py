@@ -134,16 +134,52 @@ def running(ctl,cfg):
     return (ctl.RUN/'files.json').exists() and bool(run(ctl,cfg,'ps','-q','files'))
 
 
+IDLE_SECONDS=10
+
+
+def traffic(text):
+    # Only the file-service network namespace, including local SMB clients.
+    # Discard counters unrelated to traffic and never read packet contents.
+    devices={}
+    for line in text.splitlines():
+        if ':' not in line:continue
+        name,raw=line.split(':',1)
+        values=raw.split()
+        if len(values)!=16 or not all(s.isdecimal() for s in values):
+            raise ValueError('invalid network counters')
+        devices[name.strip()]=[values[i] for i in (0,1,8,9)]
+    if not devices or 'lo' not in devices:raise ValueError('no file-service counters')
+    return devices
+
+
 def busy_reason(ctl,cfg):
     status=json.loads(run(ctl,cfg,'exec','-T','files','smbstatus',
                           '-s','/run/samba/verified.conf','--json',timeout=12))
+    stamp=ctl.RUN/'smb-idle.json'
     if any(type(status.get(k)) is not dict for k in ('sessions','open_files','tcons')):
+        stamp.unlink(missing_ok=True)
         return '暂时无法确认 SMB 占用情况，稍后自动重试。'
     sessions,files,trees=(len(status[k]) for k in ('sessions','open_files','tcons'))
     if not (sessions or files or trees):
+        stamp.unlink(missing_ok=True)
         return ''
-    return (f'SMB 仍有 {sessions} 个会话、{trees} 个共享连接、{files} 个打开的文件。'
-            '客户端断开后自动应用，原权限暂时有效。')
+    if files:
+        stamp.unlink(missing_ok=True)
+        return f'SMB 仍有 {sessions} 个会话、{trees} 个共享连接、{files} 个打开的文件。文件关闭后自动复核。'
+    try:
+        net=traffic(run(ctl,cfg,'exec','-T','files','cat','/proc/net/dev',timeout=5))
+        sample=digest(json.dumps([status['sessions'],status['tcons'],net],sort_keys=True).encode())
+        last=request(stamp)
+        now=time.time()
+        if last.get('sample')!=sample or not 0<=now-last.get('last',0)<=90:
+            last={'sample':sample,'since':now}
+        last['last']=now
+        atomic(stamp,last)
+        if now-last['since']>=IDLE_SECONDS:return ''
+    except (ValueError,KeyError,TypeError,subprocess.SubprocessError,OSError):
+        stamp.unlink(missing_ok=True)
+        return '暂时无法核实 SMB 活动，保持原服务。'
+    return f'SMB 有 {sessions} 个会话，没有打开的文件。连续 {IDLE_SECONDS} 秒无流量后自动复核，应用时连接将短暂断开。'
 
 
 def occupied(ctl,cfg):

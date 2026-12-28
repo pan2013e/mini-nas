@@ -455,9 +455,12 @@ def cli():
         require(any(r.get('replica') and (not name or r['name']==name) for r in rows),
                 'no approved backup selection')
         if running:
-            status=json.loads(run('exec','-T','files','smbstatus','--json',capture=True))
-            require(status.get('sessions')=={} and status.get('open_files')=={},
-                    'close SMB sessions before a manual backup')
+            from storage_apply import busy_reason, IDLE_SECONDS
+            reason=busy_reason(ctl,cfg)
+            if reason and (RUN/'smb-idle.json').exists():
+                time.sleep(IDLE_SECONDS)
+                reason=busy_reason(ctl,cfg)
+            require(not reason, reason)
             run('stop','files')
         if published:stop_views(ctl,cfg)
         try:

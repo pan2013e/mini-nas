@@ -124,6 +124,16 @@ static DIR *trace_enum(vfs_handle_struct *h,files_struct *fsp,const char *mask,u
 static int trace_openat(vfs_handle_struct *h,const files_struct *dir,
         const struct smb_filename *name,files_struct *file,const struct vfs_open_how *how)
 {
+    if ((how->flags & O_PATH) && !file->fsp_flags.is_pathref &&
+        !(name->flags & SMB_FILENAME_POSIX_PATH) && !h->conn->case_sensitive &&
+        possible_alias(name->base_name)){
+        char actual[256]={0};
+        if ((how->resolve & VFS_OPEN_HOW_RESOLVE_NO_SYMLINKS) ||
+            directory_alias_at(dir,name->base_name,actual)){
+            errno=ENOENT;
+            return -1;
+        }
+    }
     int rc=SMB_VFS_NEXT_OPENAT(h,dir,name,file,how);
     if (rc<0) {
         const char *parent=strchr(name->base_name,'/')?NULL:trace_parent(dir);

@@ -4,12 +4,17 @@
 #include "smbd/smbd.h"
 #include "system/filesys.h"
 #include "name-query.h"
+#include "directories.h"
 
 static NTSTATUS real_name(struct vfs_handle_struct *handle,
                           struct files_struct *parent,const char *name,
                           TALLOC_CTX *ctx,char **found)
 {
     char request[256]={0};
+    if(directory_alias_at(parent,name,request)){
+        *found=talloc_strdup(ctx,request);
+        return *found?NT_STATUS_OK:NT_STATUS_NO_MEMORY;
+    }
     size_t len=strlen(name);
     if(len && len<sizeof request && !strpbrk(name,"~/:*?\\<>|\"") &&
        name[len-1]!='.' && name[len-1]!=' '){
@@ -25,6 +30,7 @@ static NTSTATUS real_name(struct vfs_handle_struct *handle,
 }
 
 #include "observe.h"
+#include "cadence.h"
 #include "save.h"
 static struct vfs_fn_pointers functions={
     .get_real_filename_at_fn=real_name,

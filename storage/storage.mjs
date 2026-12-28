@@ -172,7 +172,7 @@ export function compile(
         "  path = " +
         paths.get(name).path +
         (nameHints && paths.get(name).path.startsWith("/run/samba/tier-")
-          ? "\n  vfs objects = tiernames" : "") +
+          ? "\n  vfs objects = tiernames\n  smbd:sharedelay = 18000" : "") +
         "\n  force group = users\n  force create mode = 0660\n  force directory mode = 0770",
     );
   return { config, published: active.map(r=>r.name), signature: JSON.stringify([[...fingerprints], [...paths]]) };

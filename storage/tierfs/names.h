@@ -60,10 +60,54 @@ static int hint_scan(int fd){
     return ok;
 }
 
+// Confirm a spelling with the backing FS. Never use the folded hint
+// projection to equate paths. A split directory must agree on both layers.
+static int confirmed_alias(Dir *d,char *name,int file){
+    if(!strcmp(name,".")||!strcmp(name,"..")||!strncasecmp(name,".tierfs-",8))return 0;
+    char spelling[256]={0};
+    for(int i=0;i<2;i++){
+        int parent=d->branch[i];
+        if(parent<0)continue;
+        struct stat src;
+        if(fstatat(parent,name,&src,AT_SYMLINK_NOFOLLOW)){
+            if(errno==ENOENT)continue;
+            return 0;
+        }
+        if(file ? (!S_ISREG(src.st_mode)||src.st_nlink!=1) : !S_ISDIR(src.st_mode))return 0;
+        // Only skip work on a positive hint. The actual decision to
+        // redirect still needs an enumerated, verified lower-layer entry.
+        if(spelling_hit(i?cold:hot,name,&src))return 0;
+        int fd=dirfd_at(parent,".");
+        if(fd<0)return 0;
+        DIR *scan=fdopendir(fd);
+        if(!scan){close(fd);return 0;}
+        int ok=0;
+        struct dirent *ent;
+        while((ent=readdir(scan))){
+            if(ent->d_ino!=src.st_ino)continue;
+            const char *n=ent->d_name;
+            struct stat dst;
+            if(!strcmp(n,name)||!strcmp(n,".")||!strcmp(n,"..")||
+               !strncasecmp(n,".tierfs-",8)||strlen(n)>=sizeof spelling||
+               (spelling[0]&&strcmp(n,spelling))||
+               fstatat(parent,n,&dst,AT_SYMLINK_NOFOLLOW)||
+               (file?!S_ISREG(dst.st_mode):!S_ISDIR(dst.st_mode))||dst.st_dev!=src.st_dev||dst.st_ino!=src.st_ino)
+                break;
+            memcpy(spelling,n,strlen(n)+1);ok=1;break;
+        }
+        closedir(scan);
+        if(!ok)return 0;
+    }
+    if(!spelling[0])return 0;
+    if(file)return TN_FILE_MATCH;
+    memcpy(name,spelling,sizeof spelling);
+    return TN_DIRECTORY_ALIAS;
+}
+
 static int name_query(const char *p,int cmd,void *arg,struct fuse_file_info *fi,
                       unsigned flags,void *data){
     (void)arg;(void)p;
-    if(!name_queries||(unsigned)cmd!=TN_MISSING||flags!=FUSE_IOCTL_DIR||
+    if(!name_queries||((unsigned)cmd!=TN_MISSING&&(unsigned)cmd!=TN_DIRECTORY&&(unsigned)cmd!=TN_FILE_ALIAS)||flags!=FUSE_IOCTL_DIR||
        !fi||!fi->fh||!data||!memchr(data,0,256)||!*(char*)data||strchr(data,'/'))
         return -ENOTTY;
     LIVE();
@@ -73,6 +117,10 @@ static int name_query(const char *p,int cmd,void *arg,struct fuse_file_info *fi,
     READ_LOCK();
     // Only a newly opened handle can prove the complete set of branches.
     if(!atomic_load(&blocked)&&d->rev==atomic_load(&epoch)&&strlen(d->name)<sizeof hints.path){
+        if((unsigned)cmd!=TN_MISSING){
+            answer=confirmed_alias(d,data,(unsigned)cmd==TN_FILE_ALIAS);
+            goto done;
+        }
         pthread_mutex_lock(&hint_lock);
         if(tick()>=hints.until||strcmp(hints.path,d->name)){
             memset(hints.bits,0,sizeof hints.bits);
@@ -83,6 +131,7 @@ static int name_query(const char *p,int cmd,void *arg,struct fuse_file_info *fi,
         if(hints.usable&&!hint_bits(data,0)&&!atomic_load(&blocked))answer=TN_ABSENT;
         pthread_mutex_unlock(&hint_lock);
     }
+done:
     UNLOCK();
     pthread_mutex_unlock(&d->lock);
     return answer;
