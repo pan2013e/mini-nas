@@ -131,6 +131,13 @@ if(!answer.apply.pending)throw Error('not queued');
             assert any(x['op']=='create' and x['requested']==7 and x['granted']==5 and
                        x['path'].endswith('~draft.tmp') for x in events)
             assert any(x['op']=='rename' for x in events)
+            # The independent non-durable pipeline still needs scheduling.
+            durable=[x for x in events if x['path'].startswith('/durable-probe/')]
+            assert any(x['op']=='create' and x['access']=='110080' and
+                       int(x['flags'],16)&256 and x['status']=='0' for x in durable)
+            assert any(x['op']=='create' and x['access']=='100080' and
+                       x['path'].endswith('/draft.txt') and x['status']=='0' for x in durable)
+            assert not any(x['op']=='defer' for x in durable)
             assert any(x['op']=='defer' and x['path']=='/concurrent/draft.txt' for x in events)
             assert any(x['op']=='create' and x['granted']==5 and
                        (int(x['flags'],16)&2048) for x in events)

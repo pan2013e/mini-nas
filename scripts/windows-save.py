@@ -344,6 +344,32 @@ def parent_aliases():
     print('PASS 20 SMB renames with equivalent Unicode parent paths')
 
 
+def durable_rename_probe():
+    # A Windows redirector can request durability even on the metadata-only
+    # source reopen. The next target probe may need to complete before the
+    # redirector can issue SET_INFO. It must not be put on the delay queue.
+    folder=root+'\\durable-probe'
+    directory(folder,True)
+    src=folder+'\\~draft.tmp'
+    dst=folder+'\\draft.txt'
+    put(src,b'old')
+    move(src,dst,True)
+    durable_create(src,b'new',True)
+    ctx=SMB2CreateDurableHandleRequestV2()
+    ctx['create_guid']=uuid.uuid4()
+    ctx['timeout']=30000
+    source=Open(tree,src)
+    source.create(2,0x110080,0x80,7,1,0x40,create_contexts=[ctx])
+    try:
+        probe=handle(dst,0x100080,sharing=7)
+        probe.close()
+        replace(source,dst)
+    finally:
+        source.close()
+    assert read(dst)==b'new' and directory(folder)==['draft.txt']
+    print('PASS durable source reopen, target attributes and replace')
+
+
 def overlap():
     parent=root+'\\concurrent'
     directory(parent,True)
@@ -399,6 +425,7 @@ def overlap():
 
 
 parent_aliases()
+durable_rename_probe()
 overlap()
 for idx,form in enumerate(('NFC','NFD')):
     sub=root+'\\durable'+str(idx)

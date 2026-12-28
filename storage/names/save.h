@@ -146,7 +146,7 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
            attrs,oplock,lease,allocation,priv,sd,eas,out,info,in_blobs,out_blobs);
     files_struct *file=NT_STATUS_IS_OK(rc)&&out?*out:NULL;
     if(file && req && req->smb2req && scratch && !file->fsp_flags.is_directory)
-        mark_save(h,name->base_name,access,sharing,disposition);
+        mark_save(h,name->base_name,access,sharing,disposition,durable || reconnect);
     uint32_t granted=(file&&file->lease)?file->lease->lease.lease_state:0;
     trace_event(h,req?"create":"internal",NULL,name->base_name,
                 NULL,NULL,mid,file?file->fnum:0,access,sharing,requested,granted,

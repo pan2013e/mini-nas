@@ -59,12 +59,16 @@ static bool defer_probe(vfs_handle_struct *h,struct smb_request *req,
     return defer_smb1_sharing_violation(req);
 }
 static void mark_save(vfs_handle_struct *h,const char *path,uint32_t access,
-                      uint32_t sharing,uint32_t disposition)
+                      uint32_t sharing,uint32_t disposition,bool durable)
 {
     if(!h->data || h->data==h || sharing!=7 || disposition!=FILE_OPEN ||
        access!=(SEC_STD_SYNCHRONIZE|SEC_FILE_READ_ATTRIBUTE|SEC_STD_DELETE))return;
     struct save_pair *pair=h->data;
+    if(strcmp(path,pair->source))return;
+    // A Windows durable reopen can be followed by a target probe that
+    // completes *before* the redirector issues SET_INFO. Delaying that
+    // probe extends the overlap. Retire any older hint for the same path.
+    // Do not alter the granted handle, share mode or rename checks.
     uint64_t now=save_time();
-    if(now && now<=pair->until && !strcmp(path,pair->source))
-        pair->pending=now+20000;
+    pair->pending=(!durable && now && now<=pair->until)?now+20000:0;
 }
