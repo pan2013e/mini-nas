@@ -148,10 +148,10 @@ async function api(path, data = {}, imageSession) {
     const password=await stepUp("确认管理操作",({
       "users/save":"保存 Samba 账号和权限变更",
       save:plan?.apply ? (data.remove?"移除目录策略并取消导出，磁盘文件会保留":"保存并应用目录及访问权限，SMB 有连接时等待空闲") : "修改共享导出、访问权限或删除目录策略",
-      "files/apply":"重新核验并应用共享策略，文件服务将在空闲时切换",
+      "files/apply":"重新应用共享策略，空闲时生效",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
-      "settings/save":"更改访问权限或服务检测目标",
+      "settings/save":data.skipRoutineReauth!==settings.skipRoutineReauth?"更改二次验证设置":"更改权限或服务检查",
     })[path]||"请再次输入管理员密码");
     if(!password||version!==routing)throw Error("操作已取消");
     return api(path,{...data,confirmation:password});
@@ -402,9 +402,15 @@ async function storedMac(grant) {
     return null;
   }
 }
-const ops = operations({ $, el, api, put, navigate, stepUp });
+// null cancels. Undefined omits the password entirely on routine requests.
+async function routinePrompt(title,details,confirmAction=false){
+  if(!settings.skipRoutineReauth)return stepUp(title,details);
+  if(confirmAction&&!await window.miniConfirm(title+" · "+details))return null;
+  return undefined;
+}
+const ops = operations({ $, el, api, put, navigate, stepUp:routinePrompt });
 const tools = admin({
-  stepUp,
+  stepUp,routinePrompt,
   eraseMac,
   $,
   put,
@@ -586,6 +592,7 @@ function detail(c) {
     btn.onclick = async () => {
       if (busy)
         return;
+      if(settings.skipRoutineReauth&&a!=="start"&&!await window.miniConfirm((a==="stop"?"停止":"重启")+" "+c.name+"？"))return;
       busy = true;
       btn.disabled = true;
       btn.textContent = "处理中…";
@@ -607,7 +614,7 @@ const launcher = serviceTools({
   el,
   api,
   icon,
-  stepUp,
+  stepUp:routinePrompt,
   refresh,
   getContainers: () => current,
   item,
@@ -1641,7 +1648,7 @@ async function updateDrives() {
     const v = await api("status");
     if(generation!==driveGeneration)return;
     if ($("smbActual"))
-      put("smbActual", v.smb ? "已检测到 SMB 端口" : "SMB 端口未监听");
+      put("smbActual", v.smb ? "SMB 可用" : "SMB 未就绪");
     drawDrives(v.host);
     drawFileTasks(v.host?.storage?.tasks);
   } catch {
@@ -1673,9 +1680,9 @@ function drawFileTasks(status) {
   put(
     "fileTaskStatus",
     !selected.length
-      ? "未选择需要备份的目录。"
+      ? "未启用目录备份。"
       : !approved
-        ? "尚未就绪。请核对策略审批、目标卷和本机维护组件。"
+        ? "请检查策略、磁盘和维护服务。"
         : selected.length +
           " 个目录可手动备份。" +
           (note[label] || "仅在主动请求时创建。"),
@@ -1685,7 +1692,7 @@ function drawFileTasks(status) {
   put(
     "fileMoveStatus",
     moves.length
-      ? "上次在线转存 · 已移动 " +
+      ? "上次转存 · 已移动 " +
           sum("moved") +
           " · 占用 " +
           sum("busy") +
@@ -1699,11 +1706,8 @@ function drawFileTasks(status) {
 }
 if ($("fileBackup"))
   $("fileBackup").onclick = async () => {
-    const current = await stepUp(
-      "手动备份已选目录",
-      "只执行一次。请先停止写入并断开 SMB 会话。主机将在下一轮检查，备份期间共享会暂停。",
-    );
-    if (!current) return;
+    const current = await routinePrompt("备份所选目录","备份会暂停共享。请先停止写入并断开 SMB。",true);
+    if (current===null || current==="") return;
     try {
       await api("files/backup", { current, revision: plan.revision });
       backupQueuedUntil = Date.now() + 30000;
@@ -1737,7 +1741,7 @@ function drawApplication(){
   panel.hidden=!job;
   $("new").disabled=!!job?.pending;
   for(const b of $("policies").querySelectorAll("button"))b.disabled=!!job?.pending;
-  put("shareHelp",job?"只有勾选导出并授权的目录才可通过 SMB 访问。":"当前仅保存草稿，需在本机审批后生效。");
+  put("shareHelp",job?"仅共享已导出并授权的目录。":"草稿需本机审批。");
   if(!job){clearTimeout(shareTimer);return;}
   const phase=job.state;
   const messages={
@@ -1748,10 +1752,10 @@ function drawApplication(){
   };
   panel.dataset.state=phase;
   put("sharePhase",messages[phase]||"状态未知");
-  let note=job.message||"保存后自动核验并应用，无需执行终端命令。";
-  if(phase==="queued")note="已提交，正在等待本机处理。可离开页面，任务会继续。";
-  if(job.cancelling)note="正在请求取消，已进入切换的任务将继续完成。";
-  if(phase==="done")note="第 "+job.revision+" 版 · "+(job.published.length?"上次发布了 "+job.published.length+" 个 SMB 共享。":"没有导出到 SMB 的目录。");
+  let note=job.message||"保存后自动应用。";
+  if(phase==="queued")note="已排队，可离开页面。";
+  if(job.cancelling)note="正在取消…";
+  if(phase==="done")note="第 "+job.revision+" 版 · "+(job.published.length?"已发布 "+job.published.length+" 个 SMB 共享。":"无 SMB 共享");
   if(phase==="partial")note+=" 已发布 "+job.published.join("、");
   put("shareProgress",note);
   const cancel=$("withdrawShare"),apply=$("publishShares");
@@ -1817,12 +1821,12 @@ function showThreshold() {
     !input.validity.valid
       ? "请填写 0 到 " + input.max + " 的整数。"
       : n === 0
-        ? "已关闭低空间直写。缓存满时，新写入可能失败。"
+        ? "缓存满时写入可能失败。"
         : "缓存卷剩余 ≤ " +
           n +
           " GiB 时，新文件直写数据盘。回升到 " +
           (n + Math.min(n / 4, 1)) +
-          " GiB 后恢复缓存。按整个缓存卷的剩余空间判断。",
+          " GiB 后恢复缓存。",
   );
 }
 if ($("minFreeGiB")) $("minFreeGiB").oninput = showThreshold;
@@ -1830,10 +1834,10 @@ $("mode").onchange = () => {
   put(
     "modeHint",
     {
-      direct: "直接放在硬盘或阵列上，不占缓存。",
-      ssd: "只保留在 SSD，满时不自动溢出。请另做备份。",
+      direct: "不占用 SSD 缓存。",
+      ssd: "只存 SSD，写满后不会切换到硬盘。",
       stage:
-        "仅 SMB 导出支持按剩余空间切换。文件创建后固定位置，单个大文件仍可能写满缓存。默认静置 10 分钟后转存。TierFS 支持编辑器用临时文件覆盖保存。旧版兼容驱动跨层覆盖仍可能失败。",
+        "默认静置 10 分钟后可转存。写入中的文件不会换盘。",
     }[$("mode").value],
   );
   if ($("targetField"))
@@ -1879,15 +1883,16 @@ function edit(i) {
     if($(key))$(key).disabled=integrated&&i>=0;
   }
   if($("shareEditHelp")&&integrated)$("shareEditHelp").textContent=i<0
-    ?"保存后由 Mac 核验并应用。仅已勾选导出的目录将通过 SMB 提供访问。"
-    :"目录名、存储模式和磁盘已固定。可修改导出、权限及转存设置。移除策略会取消导出，保留磁盘文件。";
+    ?"保存后自动应用。"
+    :"名称、模式和磁盘已固定。移除策略会保留文件。";
   guardForm($("edit"));
   $("editor").showModal();
   $("exportSMB").checked = r.exportSMB === true;
   toggleExport(r);
 }
 $("cancel").onclick = () => $("editor").close();
-$("del").onclick = () => {
+$("del").onclick = async () => {
+  if(settings.skipRoutineReauth&&!await window.miniConfirm("移除目录策略？磁盘文件会保留。"))return;
   save(true);
 };
 $("edit").onsubmit = (e) => {

@@ -81,6 +81,7 @@ export function defaults(base) {
     icons,
     shortcuts,
     autoConsoleBackup: false,
+    skipRoutineReauth: false,
     revision: 0,
     locked: [],
     sessionHours: 8,
@@ -172,7 +173,10 @@ export function options(base, source, used = 0) {
   );
   check(shortcuts.every(x=>base.shortcuts.some(s=>s.port===x.port &&
     (s.healthPath||"")===(x.healthPath||""))),"仅可使用宿主机批准的服务端口和检查路径。");
+  check(source.skipRoutineReauth === undefined || typeof source.skipRoutineReauth === "boolean",
+        "二次验证设置无效。");
   const result = {
+    skipRoutineReauth: source.skipRoutineReauth === true,
     autoConsoleBackup: source.autoConsoleBackup === true,
     name: name.trim(),
     desktop,

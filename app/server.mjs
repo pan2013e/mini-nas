@@ -234,10 +234,10 @@ function sample() {
   samples.push([cpu, Math.round((1 - os.freemem() / os.totalmem()) * 100)]);
   if (samples.length > 60) samples.shift();
 }
-const probe = (port) =>
+const probe = (port,host="host.docker.internal") =>
   new Promise((resolve) => {
     const c = net.createConnection({
-      host: "host.docker.internal",
+      host,
       port,
       timeout: 1000,
     });
@@ -269,6 +269,18 @@ function broker(path, body = undefined, vault = false) {
     path === "/list" ? (body || vault ? 9500 : 2400) : vault ? 36000 : query ? 6500 : path === "/apps" ? 57000 : 36000;
   return ipc(socket, path, body, deadline);
 }
+async function smbReady(){
+  // A listener restricted to private host addresses need not answer on
+  // the VM's gateway address. Use only the deployment's configured endpoints.
+  try{
+    const f="/settings/storage.json";
+    if(!fs.existsSync(f))return probe(445);
+    const ips=readJson(f).addresses;
+    if(!Array.isArray(ips)||!ips.length)return probe(445);
+    if(!ips.every(ip=>net.isIPv4(ip)&&/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|127\.)/.test(ip)))return false;
+    return (await Promise.all(ips.map(ip=>probe(445,ip.startsWith("127.")?"host.docker.internal":ip)))).every(Boolean);
+  }catch{return false;}
+}
 let checkUntil = 0,
   checks;
 function localChecks() {
@@ -276,7 +288,7 @@ function localChecks() {
   if (!checks || Date.now() >= checkUntil) {
     checkUntil = Date.now() + 15000;
     checks = Promise.all([
-      probe(445),
+      smbReady(),
       Promise.all(
         ui.shortcuts.map(async ({ name, icon, port, healthPath }) => {
           const up = healthPath
@@ -640,7 +652,10 @@ async function handle(req, res) {
   const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
   const webShares=(url==="/save"||url==="/files/apply") && deployment.enabled();
-  const elevated = url==="/manage" || url==="/users/save" ||
+  const routineAllowed=ui.skipRoutineReauth===true && root.initial===false;
+  const changeReauth=url==="/settings/save" && data.skipRoutineReauth!==undefined &&
+    data.skipRoutineReauth!==ui.skipRoutineReauth;
+  const elevated = changeReauth || url==="/manage" || url==="/users/save" ||
     url==="/files/apply" || url==="/files/cancel" ||
     (url==="/save" && (webShares || data.exportSMB || data.remove || load().shares[data.index]?.exportSMB)) ||
     (url==="/settings/save" && ((!ui.desktop && data.desktop) ||
@@ -649,8 +664,10 @@ async function handle(req, res) {
       JSON.stringify(ui.shortcuts.map(s=>[s.port,s.healthPath||""]))!==JSON.stringify(data.shortcuts?.map?.(s=>[s.port,s.healthPath||""]))));
   if(elevated){
     if(root.initial)return send(403,{error:"请先修改初始管理密码。"});
-    if(!data.confirmation)return send(428,{error:"请再次确认此管理操作。"});
-    if(!(await verifyRoot(req,id,data.confirmation)))return send(403,{error:"管理员密码不正确或会话已失效。"});
+    if(changeReauth||!routineAllowed){
+      if(!data.confirmation)return send(428,{error:"请验证 root 密码。"});
+      if(!(await verifyRoot(req,id,data.confirmation)))return send(403,{error:"密码错误或登录已过期。"});
+    }
     delete data.confirmation;
   }
   if (url === "/docker/apps") {
@@ -686,7 +703,7 @@ async function handle(req, res) {
       if (
         root.initial ||
         ui.locked.includes(data.project) ||
-        !(await verifyRoot(req, id, current))
+        (!routineAllowed && !(await verifyRoot(req, id, current)))
       )
         return send(403, {
           error: "请核对 root 密码、初始密码状态与服务保护设置",
@@ -737,7 +754,7 @@ async function handle(req, res) {
     if (
       url === "/docker/logs" &&
       (ui.locked.includes(data.name) ||
-        !(await verifyRoot(req, id, data.current)))
+        (!routineAllowed && !(await verifyRoot(req, id, data.current))))
     )
       return send(403, { error: "仅可查看已授权容器，需验证 root 密码。" });
     try {
@@ -795,7 +812,7 @@ async function handle(req, res) {
       )
     )
       return send(400, {});
-    if (!(await verifyRoot(req, id, data.current)))
+    if ((name==="console.key" || !routineAllowed) && !(await verifyRoot(req, id, data.current)))
       return send(403, { error: "密码不正确或尝试过于频繁，请稍后再试。" });
     return serveDownload(req, res, id, name, send);
   }
@@ -874,7 +891,7 @@ async function handle(req, res) {
       const used = drafts.reduce((n, r) => n + r.size, 0);
       const next = options(
         settings,
-        { ...data, revision: ui.revision + 1 },
+        { skipRoutineReauth:ui.skipRoutineReauth, ...data, revision: ui.revision + 1 },
         used,
       );
       next.monitoring = rules(data.monitoring ?? ui.monitoring);
@@ -898,7 +915,7 @@ async function handle(req, res) {
   }
   if (url === "/files/backup") {
     if(deployment.application()?.pending)return send(409,{error:"请等待目录策略应用完成。"});
-    if (!(await verifyRoot(req, id, data.current)))
+    if (!routineAllowed && !(await verifyRoot(req, id, data.current)))
       return send(403, { error: "请重新验证 root 密码。" });
     const plan = load(),
       status = hostMetrics()?.storage?.tasks;

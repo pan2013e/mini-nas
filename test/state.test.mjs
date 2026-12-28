@@ -55,3 +55,13 @@ test("console snapshots are opt-in including pre-option settings", () => {
   );
   assert.throws(() => options(base, { ...ui, autoConsoleBackup: "false" }));
 });
+
+test("routine reauthentication remains on unless explicitly disabled", () => {
+  const ui=defaults(base);
+  assert.equal(ui.skipRoutineReauth,false);
+  delete ui.skipRoutineReauth;
+  assert.equal(options(base,ui).skipRoutineReauth,false);
+  assert.equal(options(base,{...ui,skipRoutineReauth:true}).skipRoutineReauth,true);
+  for(const invalid of [1,"true",null,{},[]])
+    assert.throws(()=>options(base,{...ui,skipRoutineReauth:invalid}));
+});

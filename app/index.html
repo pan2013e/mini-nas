@@ -1168,7 +1168,7 @@ SOFTWARE.
           </div>
           </details><button id="preview">
             <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg>
-            用 Samba 校验并预览策略
+            校验并预览
           </button>
           <pre class="box" id="config" hidden></pre>
         </div>
@@ -1183,7 +1183,7 @@ SOFTWARE.
           <article class="account row">
             <div>
               <h2>root <small class="tag">管理中心</small></h2>
-              <p>唯一的控制台管理员。不能用此账号访问 SMB 文件。</p>
+              <p>仅用于管理中心，不能访问 SMB。</p>
             </div>
             <button id="changeRoot">修改密码</button>
           </article>
@@ -1192,10 +1192,7 @@ SOFTWARE.
               <h2>SMB 用户 <small id="numUsers"></small></h2>
               <small class="tag">仅供 SMB 使用</small>
             </div>
-            <p>
-              密码保存在 Samba 账号库。用户只能用于共享授权，无法登录管理中心或
-              macOS。
-            </p>
+            <p>SMB 账号不能登录管理中心或 macOS。</p>
             <div id="directory"></div>
             <div id="accountNote" role="status"></div>
           </article>
@@ -1269,9 +1266,17 @@ SOFTWARE.
                   </div>
                   <button id="prefPassword">修改密码</button>
                 </div>
+                <div class="line row">
+                  <div>
+                    <b>日常操作免二次验证</b>
+                    <p>所有已登录会话可直接管理用户、共享、容器和备份。</p>
+                    <small>改密码、下载恢复密钥、授权 Mac 自动登录或更改此项仍需 root 密码。</small>
+                  </div>
+                  <input id="skipRoutineReauth" type="checkbox" aria-label="日常操作免二次验证" />
+                </div>
                 <div class="line">
                   <h3>受信任的浏览器</h3>
-                  <p>画面、收听与麦克风分别授权 30 天。仍需登录管理中心和 Mac。撤销会断开对应浏览器的桌面。</p>
+                  <p>每项授权有效 30 天。撤销会断开该浏览器的桌面。</p>
                   <div id="trustedRows" aria-live="polite"></div>
                 </div>
               </section>
@@ -1298,11 +1303,11 @@ SOFTWARE.
                     <dt>SMB 账号库</dt>
                     <dd id="dbStatus"></dd>
                     <dt>文件共享</dt>
-                    <dd>见「存储与共享」的端口状态</dd>
+                    <dd>见「存储与共享」</dd>
                     <dt>缓存转存</dt>
-                    <dd>按已应用的目录策略和本机维护任务执行</dd>
+                    <dd>按目录策略定时执行</dd>
                     <dt>文件权限</dt>
-                    <dd>可规划和检查。启用后由 Samba 和磁盘文件系统执行。</dd>
+                    <dd>由 Samba 和文件系统执行</dd>
                   </dl>
                 </div>
                 <button id="planShares">编辑目录策略</button>
@@ -1313,24 +1318,23 @@ SOFTWARE.
                   <button id="addLink">＋ 添加</button>
                 </div>
                 <p>
-                  仅检查 Mac 本机端口。健康路径请使用无副作用的 HTTP GET
-                  接口，留空时只检查端口。
+                  只检查本机。留空时检测端口，填写路径后发送 GET 请求。
                 </p>
                 <div id="linkRows"></div>
               </section>
               <section id="appearance" hidden>
                 <h2>Docker 与权限</h2>
                 <p>
-                  选择容器来设置显示名、图标和颜色。可将已授权的容器改为只读。部署层保护的服务始终锁定。
+                  可修改名称、图标和只读状态。受保护服务始终锁定。
                 </p>
                 <div id="dockerPrefs"></div>
               </section>
               <section id="monitoring" hidden>
                 <h2>监控与告警</h2>
-                <p>提示记录普通变化，警告用于局部异常，严重用于需要优先处理的故障。恢复后保留原级别和事件记录。</p>
+                <p>配置告警阈值和优先级。</p>
                 <div id="alarmLimits"></div>
                 <div class="line"><h3>检查项级别</h3><div class="fields" id="alarmLevels"></div></div>
-                <div class="line"><h3>单项例外</h3><p>可为当前容器、外部健康检查分别指定级别，未指定时沿用上方规则。</p>
+                <div class="line"><h3>单项例外</h3><p>未指定的项目沿用默认级别。</p>
                 <div id="alarmOverrides"></div>
                 <button id="addException" type="button">＋ 添加例外</button>
                 <datalist id="alarmSuggestions"></datalist></div>
@@ -1341,20 +1345,19 @@ SOFTWARE.
               </section>
               <section id="backup" hidden>
                 <div class="row"><h2>备份与恢复</h2><button id="exportKey">下载恢复密钥</button><button class="primary" id="makeBackup" disabled>立即备份</button></div>
-                <p>加密保存管理中心配置、登录凭据、目录策略和 Samba 账号库。默认仅在点击「立即备份」时创建。最多保留 366 份，满后暂停新增。</p>
+                <p>加密保存配置、登录凭据、目录策略和 Samba 账号。满 366 份后暂停。</p>
                 <label class="exportToggle"><input type="checkbox" id="autoConsoleBackup" />自动备份管理中心配置</label>
-                <small>勾选并保存后每小时检查一次，距上次备份满 24 小时才创建。关闭不会删除已有备份，也不影响共享文件的手动备份。</small>
+                <small>每小时检查，间隔至少 24 小时。关闭后保留已有备份。</small>
                 <div class="line"><h3 id="vaultSummary">检查备份组件…</h3><p id="vaultNote" role="status"></p><div id="vaultRows"></div></div>
                 <div class="line"><h3>恢复到新目录</h3>
-                <p>在 Mac 上用独立密钥恢复到空白环境，先核对数据再切换。网页不能覆盖运行中的服务。</p>
+                <p>在 Mac 恢复到新目录，核对后再切换。</p>
                 <p>默认目录为 ~/Library/Application Support/Mini NAS/。请将 Archives 里的备份和 Recovery 里的密钥分别另存。未包含照片、共享文件、其他应用卷和签名私钥。</p>
                 <code id="restoreExample"></code></div>
               </section>
               <section id="net" hidden>
                 <h2>网络与部署</h2>
                 <p>
-                  当前入口由宿主机和反向代理控制。下方可制作部署配置，下载后由本机管理员应用。网页不会自行开放端口、替换证书或扩大
-                  Docker 权限。
+                  此处只生成配置草案，下载后需在 Mac 上应用。
                 </p>
                 <div class="fields">
                   <label
@@ -1477,7 +1480,7 @@ SOFTWARE.
             <option value="disk2">数据盘 2</option>
             <option value="auto">首次分配到剩余空间较大的盘</option>
           </select>
-          <small>数据盘按卷身份绑定，与 macOS 临时盘号无关。修改策略不会搬迁文件。</small>
+          <small>首次分配后固定磁盘。</small>
         </label>
         <label id="cap"
           >缓存预算（GiB）<input
@@ -1499,18 +1502,18 @@ SOFTWARE.
           >每天在线转存时间（<span id="zone"></span>）<select id="hour"></select
         ></label>
         <small id="modeHint"></small>
-        <label class="exportToggle"><input type="checkbox" id="replica" />允许手动备份此目录到另一块数据盘</label>
-        <small>默认关闭。勾选后仍需主动执行，不会随转存自动备份。目标盘可同时存放普通文件，备份仓库不通过 SMB 导出。</small>
+        <label class="exportToggle"><input type="checkbox" id="replica" />允许手动备份到另一块盘</label>
+        <small>需手动执行。备份仓库不对外共享。</small>
         <label class="exportToggle"
           ><input type="checkbox" id="exportSMB" />导出到 SMB</label
         >
-        <small>不勾选则仅保存在本机。导出时需要指定有权限的用户。</small>
+        <small>未勾选时仅本机可用。</small>
         <div id="accessMembers">
           <h3 class="memberTitle">用户权限</h3>
           <div id="members"></div>
         </div>
         <input type="hidden" id="rw" /><input type="hidden" id="ro" />
-        <small id="shareEditHelp" hidden>保存后由 Mac 核验并应用。已有 SMB 连接时会等待空闲，删除策略只取消管理和导出，保留磁盘文件。</small>
+        <small id="shareEditHelp" hidden>保存后自动应用。</small>
         <p id="alert" role="alert"></p>
         <div class="row">
           <button type="button" id="del">

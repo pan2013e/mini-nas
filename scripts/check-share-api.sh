@@ -6,7 +6,7 @@ docker run --network none --rm --init --pull never -i --tmpfs /data --tmpfs /set
   --tmpfs /stats --tmpfs /ipc --tmpfs /ipc-api --tmpfs /var/lib/samba \
   -v "$PWD/app:/app:ro" -v "$PWD/console.example.json:/template.json:ro" \
   -v "$PWD/accounts/accounts.mjs:/fixture.mjs:ro" -v "$PWD/accounts/smb.conf:/etc/samba/smb.conf:ro" \
-  -w /app -e LAN_IP=127.0.0.1 -e CONSOLE_HOSTS=console.test \
+  -w /app -e LAN_IP=127.0.0.1 -e CONSOLE_HOSTS=console.test -e CONSOLE_VAULT=1 \
   "${TEST_RUNTIME:-mini-nas-storage:runtime-names}" sh -ec '
   ln -s /ipc /users
   mkdir -p /tmp/identity /data/share-apply /stats/host
@@ -59,5 +59,27 @@ try {
  assert.equal((await post("/files/apply",{revision:0,retry:q.id,confirmation:secret})).code,200);
  assert.notEqual(JSON.parse(fs.readFileSync("/data/share-apply/request.json")).id,q.id);
  console.log("PASS root recheck, Samba preview, queue without credentials, duplicate, cancel and retry");
+ const first=await post("/settings");
+ assert.equal(first.ui.skipRoutineReauth,false);
+ const enable={...first.ui,skipRoutineReauth:true};
+ assert.equal((await post("/settings/save",enable)).code,428);
+ assert.equal((await post("/settings/save",{...enable,confirmation:"wrong"})).code,403);
+ const changed=await post("/settings/save",{...enable,confirmation:secret});
+ assert.equal(changed.code,200,changed.error);
+ assert.equal(changed.ui.skipRoutineReauth,true);
+ assert.equal(JSON.parse(fs.readFileSync("/data/settings.json")).skipRoutineReauth,true);
+ const active=JSON.parse(fs.readFileSync("/data/share-apply/request.json"));
+ assert.equal((await post("/files/cancel",{id:active.id})).code,200);
+ persist("/stats/host/share-apply.json",{id:active.id,state:"cancelled"});
+ assert.equal((await post("/users/save",{login:"editor",enabled:true,label:"Editor",create:false})).code,200);
+ assert.equal((await post("/save",row)).code,200);
+ assert.equal((await post("/backup/download",{name:"console.key"})).code,403);
+ assert.equal((await post("/password",{password:"example-only-2"})).code,400);
+ assert.equal((await post("/desktop/enroll",{})).code,403);
+ const disable={...changed.ui,skipRoutineReauth:false};
+ assert.equal((await post("/settings/save",disable)).code,428);
+ assert.equal((await post("/settings/save",{...disable,confirmation:secret})).code,200);
+ assert.equal((await post("/save",{...row,skipRoutineReauth:true})).code,428);
+ console.log("PASS optional routine approval, protected toggle, password and key, restore defaults");
 }finally{for(const agent of agents)agent.kill()}
 JS

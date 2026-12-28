@@ -1,6 +1,6 @@
 // The browser edits application settings only. Host bindings and the broker's
 // maximum permissions remain deployment decisions.
-export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
+export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, eraseMac }) {
   const sessionStorage={
     getItem(k){try{return window.sessionStorage.getItem(k)}catch{return null}},
     setItem(k,v){try{window.sessionStorage.setItem(k,v)}catch{}},
@@ -125,7 +125,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       $("directory").append(
         el(
           "div",
-          "还没有 SMB 用户。请先创建账号，再到存储与共享分配权限。",
+          "新建账号后，在「存储与共享」分配权限。",
           "empty",
         ),
       );
@@ -346,13 +346,13 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
   }
   async function download(name) {
     const key = name === "console.key";
-    const current = await stepUp(
+    const current = await (key?stepUp:routinePrompt)(
       key ? "下载恢复密钥" : "下载加密备份",
       key
         ? "该密钥能解密所有本机备份。请单独保管，勿存放在同步目录或共享电脑上。"
         : "核对管理员身份后下载 " + name,
     );
-    if (!current) return;
+    if (current===null || current==="") return;
     try {
       const blob = await api("backup/download", { name, current });
       if (!(blob instanceof Blob) || !blob.size || (key && blob.size !== 32))
@@ -511,20 +511,22 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
     ])
       $(k).value = ui[k];
     $("desktopOn").checked = ui.desktop;
+    $("skipRoutineReauth").checked=ui.skipRoutineReauth===true;
+    $("skipRoutineReauth").disabled=model.initial;
     if ($("autoConsoleBackup"))
       $("autoConsoleBackup").checked = ui.autoConsoleBackup === true;
     $("desktopOn").disabled = !model.desktopAllowed;
     put(
       "desktopHint",
       model.desktopAllowed
-        ? "关闭会断开所有网页桌面，不影响 Mac 自带的屏幕共享。"
+        ? "关闭会断开所有网页桌面。"
         : "部署层已关闭远程桌面。",
     );
     put(
       "passHint",
       model.initial
         ? "仍在使用初始管理口令。"
-        : "密码已设置，仅用于登录管理中心。",
+        : "仅用于管理中心。",
     );
     $("cacheGiB").max = cap;
     put(
@@ -626,6 +628,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       readMonitors(ui.monitoring);
       ui.name = $("machineName").value.trim();
       ui.desktop = $("desktopOn").checked;
+      ui.skipRoutineReauth=$("skipRoutineReauth").checked;
       if ($("autoConsoleBackup"))
         ui.autoConsoleBackup = $("autoConsoleBackup").checked;
       for (const k of ["timeZone", "cacheName"]) ui[k] = $(k).value.trim();
@@ -642,7 +645,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, eraseMac }) {
       model = { ...model, ...(await api("settings/save", ui)) };
       populate();
       applied(model.ui);
-      message("prefResult", "已保存 · 会话期限对下次登录生效");
+      message("prefResult", "设置已保存");
     } catch (e) {
       message("prefResult", e.message, true);
     } finally {

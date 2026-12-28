@@ -115,9 +115,21 @@ const path = require("node:path");
         if (u.origin !== "https://storage.test") return r.abort();
         const key = u.pathname.slice(1);
         if (r.request().method() === "POST") {
+          if (key==="settings" || key==="settings/save"){
+            if (key==="settings/save"){
+              const body=r.request().postDataJSON();
+              if(!body.confirmation)return r.fulfill({status:428,json:{}});
+              assert.equal(body.confirmation,"fixture-root");
+              status.ui.skipRoutineReauth=body.skipRoutineReauth;
+            }
+            return r.fulfill({json:{containers:[],uid:501,cachePath:"/example",cap:32,
+              desktopAllowed:true,initial:false,network:status.network,
+              ui:{sessionHours:8,cacheName:"NAS-Cache",locked:[],shortcuts:[],icons:{},...status.ui}}});
+          }
+          if(key==="trust/list")return r.fulfill({json:{browsers:[]}});
           if (key==="save" && plan.apply) {
             const proposal=r.request().postDataJSON();
-            if(!proposal.confirmation)return r.fulfill({status:428,json:{}});
+            if(!status.ui.skipRoutineReauth&&!proposal.confirmation)return r.fulfill({status:428,json:{}});
             plan.apply={id:"fixture",pending:true,state:"waiting",message:"仍有 SMB 连接，空闲后自动应用。",
               revision:plan.revision+1,proposal:[...plan.shares,proposal]};
             return r.fulfill({json:plan});
@@ -289,6 +301,28 @@ const path = require("node:path");
       plan.revision=2;
       await page.waitForFunction(()=>document.querySelector("#sharePhase").textContent==="已应用");
       assert(await page.isEnabled("#new"));
+      await page.click("#settingsTab");
+      await page.waitForSelector("#skipRoutineReauth");
+      assert(!await page.isChecked("#skipRoutineReauth"));
+      await page.check("#skipRoutineReauth");
+      await page.click("#apply");
+      await page.click("#stepPassword");
+      await page.fill("#stepPassword","fixture-root");
+      await page.click("#stepUp .primary");
+      await page.waitForFunction(()=>document.querySelector("#prefResult").textContent.includes("已保存"));
+      assert.equal(status.ui.skipRoutineReauth,true);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(process.env.CAPTURE_DIR)
+        await page.screenshot({path:path.join(process.env.CAPTURE_DIR,"settings-"+width+".png"),fullPage:true});
+      await page.click("#shareTab");
+      await page.click("#new");
+      await page.click("#name");
+      await page.fill("#name","无需再验证");
+      await page.click("#edit .primary");
+      await page.waitForSelector("#withdrawShare");
+      assert(!await page.isVisible("#stepUp"));
+      await page.click("#withdrawShare");
+      await page.waitForFunction(()=>document.querySelector("#sharePhase").textContent==="已取消");
       if (width === 1280 && process.env.CAPTURE_DIR) {
         const gb=2**30;
         Object.assign(host,{ram:16*gb,used:6.1*gb,cpu:.15,gpu:.08,watts:8.4,fan:1720,

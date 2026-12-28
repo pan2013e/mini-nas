@@ -361,7 +361,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
             "查看容器日志",
             "将读取最近 100 行，可能包含敏感内容。",
           );
-          if (!current) return;
+          if (current===null || current==="") return;
           log.hidden = false;
           log.textContent = "加载中…";
           try {

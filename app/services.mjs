@@ -404,9 +404,10 @@ export function serviceTools({
     };
     const current = await stepUp(
       moods[op],
-      subject + " · " + (info[op] || "请再次验证管理中心 root 密码。"),
+      subject + " · " + (info[op] || "确认应用变更。"),
+      ["remove","unlock","rollback","restore"].includes(op),
     );
-    if (!current || !sheet.open) return;
+    if (current===null || current==="" || !sheet.open) return;
     processing = true;
     notice.className = "";
     notice.textContent = "正在" + moods[op] + "…";

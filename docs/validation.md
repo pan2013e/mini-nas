@@ -110,3 +110,7 @@ sh storage/tierfs/check.sh
 ## 网页审批与应用
 
 在独立测试副本安装 app 依赖，构建上面的 `integration` 和 `runtime-names` 镜像。用 `TEST_RUNTIME=lab-files:names bash scripts/check-share-api.sh` 检查临时管理会话、二次确认、Samba 预览和队列。用 `TEST_RUNTIME=lab-files:names python3 -B scripts/check-web-apply.py` 验证首次发布、保留打开文件、取消等待、空闲后改只读、拒绝离线盘、失败恢复、中断恢复、关闭最后一个导出与保留数据。脚本使用独立卷、合成账号和内部网络，不发布主机端口。物理盘识别由模拟槽位替代。用 `node scripts/check-storage-ui.cjs` 检查不同宽度下的确认、等待与自动刷新。
+
+### 入队与日常验证
+
+运行 `python3 -B scripts/check-requests.py` 验证定时任务实际命令行和子进程可领取请求。使用已构建的存储运行镜像运行 `bash scripts/check-share-api.sh`，验证初始默认值、修改开关的密码复核、日常操作放行及恢复密钥和改密保护。用 `python3 -B scripts/check-startup.py` 检查端口未发布、通配绑定和受控测试网络的区别。网页应用集成测试还要验证只读检查容器拒绝错误卷标记和同名目录。
