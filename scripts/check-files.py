@@ -120,6 +120,7 @@ def check(tmp,cache_lab=None,disk_lab=None):
              'mini-nas-storage:integration','smbclient','//127.0.0.1/'+share,'-U','editor',
              '-p','445','-m','SMB3','-c',cmd],timeout=15,env=dict(os.environ,PASSWD=password),stdout=sp.PIPE)
         assert proc.returncode==0 and b'NT_STATUS_' not in proc.stdout,proc.stdout
+        return proc.stdout.decode('utf-8','replace')
     run('docker','volume','create',accounts)
     try:
         run('docker','run','--rm','--network','none','-i','-v',accounts+':/var/lib/samba',
@@ -227,7 +228,16 @@ assert sum((d/'metrics.json').is_file() for d in dirs)>=32
                 'rename Lookup/Name.Bin Lookup/Updated.BIN;get Lookup/updated.bin /tmp/renamed;'
                 'put /etc/hosts Lookup/中文.txt;get Lookup/中文.TXT /tmp/unicode;'
                 'get Lookup/UPDATED.bin /tmp/again;del Lookup/Updated.BIN;del Lookup/中文.txt;rmdir Lookup')
-            print('PASS SMB alias after create and rename, Unicode fallback',flush=True)
+            listing=smb('mkdir Mixed;put /etc/hosts Mixed/相册-A.JPG;put /etc/hosts Mixed/照片📷.txt;'
+                        'put /etc/hosts Mixed/照片🧩.txt;get Mixed/相册-a.jpg /tmp/chinese;'
+                        'rename Mixed/相册-A.JPG Mixed/旅行-B.JPG;get Mixed/旅行-b.jpg /tmp/renamed;'
+                        'setmode Mixed/旅行-B.JPG +h;ls Mixed/*')
+            assert listing.count('照片📷.txt')==1 and listing.count('照片🧩.txt')==1
+            assert '相册-' not in listing
+            assert any('H' in line.split()[1] for line in listing.splitlines() if '旅行-B.JPG' in line)
+            smb('setmode Mixed/旅行-B.JPG -h;del Mixed/旅行-B.JPG;del Mixed/照片📷.txt;'
+                'get Mixed/照片🧩.txt /tmp/kept;del Mixed/照片🧩.txt;rmdir Mixed')
+            print('PASS SMB case, Chinese rename, colliding name hints and hidden attribute',flush=True)
         smb('put /etc/hosts test')
         src=Path(cfg['bindings']['cache']['mount'])/'MiniNAS/Team/test'
         dst=disk1/'MiniNAS/Team/test'

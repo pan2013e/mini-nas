@@ -14,6 +14,9 @@ def run(cold, cache, start, stop, cid, signal, password, runtime, select):
     print('LAB',cold,cache,flush=True)
     script=Path(__file__).with_name('metadata_probe.py').read_bytes()
     args=list(map(str,sizes))
+    mixed=os.getenv('TIER_META_MIXED')=='1'
+    variants=[runtime]+os.getenv('TIER_META_COMPARE','').split()
+    assert len(variants)<=5
     # All lower writes occur before the service starts. No lower mutation while mounted.
     env=dict(os.environ,PYTHONUNBUFFERED='1',PASSWD=password)
     # Use split directories from the start. Host processes can receive
@@ -25,7 +28,18 @@ def run(cold, cache, start, stop, cid, signal, password, runtime, select):
             check=True,timeout=60)
     prepare(cold)
     prepare(cache)
-    subprocess.run(['python3','-B','-','host',str(cold/'Team'),*args],input=script,check=True,timeout=900)
+    if mixed:
+        payload=hashlib.shake_256(b'mini-nas-meta').digest(4096)
+        for i in range(len(variants)):
+            for layer in ('tier','smb'):
+                batch=cold/'Team'/f'Batch-{layer}-{i}'
+                batch.mkdir()
+                batch.chmod(0o770)
+                for j in range(512):
+                    f=batch/f'删除-{j:04d}.dat'
+                    with f.open('xb') as stream:assert stream.write(payload)==len(payload)
+                    f.chmod(0o660)
+    subprocess.run(['python3','-B','-','host',str(cold/'Team'),str(int(mixed)),str(0),*args],input=script,check=True,timeout=900)
     done=threading.Event()
     def pump():
         while not done.wait(10):
@@ -33,8 +47,6 @@ def run(cold, cache, start, stop, cid, signal, password, runtime, select):
     t=threading.Thread(target=pump,daemon=True)
     t.start()
     try:
-        variants=[runtime]+os.getenv('TIER_META_COMPARE','').split()
-        assert len(variants)<=5
         for i,image in enumerate(variants):
             select(image)
             print('VARIANT',image,flush=True)
@@ -53,7 +65,7 @@ def run(cold, cache, start, stop, cid, signal, password, runtime, select):
                          'mini-nas-storage:integration']
                 else:
                     cmd=['docker','exec','-i',c]
-                subprocess.run(cmd+['python3','-Bu','-',layer,base,*args],input=script,check=True,timeout=900,
+                subprocess.run(cmd+['python3','-Bu','-',layer,base,str(int(mixed)),str(i),*args],input=script,check=True,timeout=900,
                                env=env if layer=='smb' else None)
             if not i:execute('orb','/volumes/disk1/Team')
             execute('tier','/run/samba/tier-'+hashlib.sha256(b'Team').hexdigest())
@@ -70,6 +82,9 @@ print(json.dumps([int((p/'cpu.stat').read_text().split()[1]),int((p/'memory.peak
                 folder='N'+str(size)
                 assert len(os.listdir(cold/'Team'/folder))==size
                 assert not os.listdir(cache/'Team'/folder)
+            if mixed:
+                for layer in ('tier','smb'):
+                    assert not os.listdir(cold/'Team'/f'Batch-{layer}-{i}')
             stop()
         print('PASS metadata workload',flush=True)
     finally:

@@ -22,6 +22,7 @@
 #include <signal.h>
 
 static int meta_fd(const char *,struct fuse_file_info *,int);
+static int meta_open(const char *,int);
 static int companion(int,const char *,struct fuse_file_info *);
 static int hot=-1,cold=-1,statefd=-1,latch=-1;
 static int pages,multi,vector_read,vector_write,metadata;
@@ -604,7 +605,48 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     close(src);close(dst);return rc;
 }
 static int rename_cb(const char*a,const char*b,unsigned flags){WR(rename_path(a,b,flags));}
+// Keep the inspected parent for unlinkat. For nested paths, opening a
+// directory twice through the lower mount was expensive on bulk deletes.
+// openat2 still verifies every component including the leaf (NO_XDEV).
+static int unlink_probe(int root,const char *p,const char *name,int *parent){
+    char prefix[PATH_MAX];
+    size_t n=(size_t)(name-p)-1;
+    memcpy(prefix,p,n);prefix[n]=0;
+    int fd=fast_fd(root,prefix,O_DIRECTORY|O_PATH,0);
+    if(fallback(fd))fd=parent_fd(root,p,0);
+    if(fd<0)return fd;
+    *parent=fd;
+    struct stat st;
+    int child=fast_fd(fd,name-1,O_PATH,0);
+    if(child>=0){
+        int rc=fstat(child,&st)?-errno:0;
+        close(child);
+        if(rc)return rc;
+    }else if(!fallback(child))return child;
+    else if(fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW))return -errno;
+    if(!S_ISREG(st.st_mode)&&!S_ISDIR(st.st_mode))return -EACCES;
+    return 0;
+}
+
+static int unlink_nested(const char *p){
+    if(!valid_path(p))return -EACCES;
+    const char *name=leaf(p);
+    int first=-1,second=-1;
+    int a=unlink_probe(hot,p,name,&first);
+    int b=unlink_probe(cold,p,name,&second);
+    int rc=0;
+    if(a&&a!=-ENOENT)rc=a;
+    else if(b&&b!=-ENOENT)rc=b;
+    else if(a&&b)rc=-ENOENT;
+    else if(!a&&!b)rc=-EISDIR;
+    else if(unlinkat(a?second:first,name,0))rc=-errno;
+    if(first>=0)close(first);
+    if(second>=0)close(second);
+    return rc;
+}
+
 static int remove_path(const char*p,int directory){
+    if(!directory&&strchr(p+1,'/'))return unlink_nested(p);
     if(directory)hint_reset();
     struct stat a,b;
     int h=inspect(hot,p,&a),c=inspect(cold,p,&b);
@@ -652,7 +694,9 @@ static int meta_fd(const char *p,struct fuse_file_info *fi,int wr){
         int fd=dup(original);return fd<0?-errno:fd;
     }
     if(!p)return -EBADF;
-    int flags=wr?O_WRONLY:O_RDONLY;
+    return meta_open(p,wr?O_WRONLY:O_RDONLY);
+}
+static int meta_open(const char *p,int flags){
     int f=file_at(hot,p,flags,0,0);
     if(f==-ENOENT)f=file_at(cold,p,flags,0,0);
     if(f<0)return f;

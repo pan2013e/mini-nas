@@ -313,7 +313,7 @@ def test_name_query():
     def ask(parent,part):
         fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY)
         try:
-            return fcntl.ioctl(fd,0x4100b741,bytearray(part.encode().ljust(256,b'\0')))
+            return fcntl.ioctl(fd,0x4100b741,bytearray(os.fsencode(part).ljust(256,b'\0')))
         finally:os.close(fd)
     def absent(part):
         return ask(folder,part)==0x544e
@@ -330,11 +330,27 @@ def test_name_query():
     item.write_bytes(b'recreated')
     assert not absent('WINTER')
     item.unlink()
-    # Poisoning by Unicode must switch the search back to Samba.
-    item=folder/'中文'
-    item.touch()
-    assert not absent('unknown') and not absent('中文')
-    item.unlink()
+    # Query only proves absence. Even a spelling that projects onto
+    # another key (composed, decomposed or ignored symbols) must fall back.
+    pairs=[('中文','中文'),('相册-A.JPG','相册-a.jpg'),('旅行📷1','旅行📷1'),
+           ('文档-Café','文档-CAFE\u0301'),('A\u030A','Å'),('豈','豈'),
+           ('emoji📷','emoji🧩'),('𠮷野家','𠮷野家'),('长'*83+'.TXT','长'*83+'.txt')]
+    for n,alias in pairs:
+        item=folder/n
+        item.write_bytes(b'unchanged')
+        assert not absent(n) and not absent(alias),(n,alias)
+        assert item.read_bytes()==b'unchanged'
+    assert absent('unknown') and absent('不存在-019')
+    assert not absent('📷') and not absent('🧩')
+    assert move(name+'/相册-A.JPG').returncode==0
+    assert not absent('相册-a.jpg')
+    for n,_ in pairs:(folder/n).unlink()
+    for invalid in [b'\xc0\x80',b'\xe4\xb8',b'\xed\xa0\x80',b'\xf4\x90\x80\x80',b'\x80',b'\xff']:
+        assert not absent(invalid)
+    raw=os.fsencode(folder)+b'/bad-\xff'
+    os.close(os.open(raw,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600))
+    assert not absent('otherwise-missing')
+    os.unlink(raw)
     folder.rmdir()
     folder.mkdir()
     assert absent('other')
@@ -348,7 +364,7 @@ def test_name_query():
     folder.rmdir()
     folder.mkdir()
     def race(i):
-        name='Mix'+str(i)
+        name='混合Mix'+str(i)
         p=folder/name
         p.write_bytes(str(i).encode())
         assert not absent(name.lower())
@@ -358,7 +374,7 @@ def test_name_query():
     with ThreadPoolExecutor(4) as pool:list(pool.map(race,range(240)))
     folder.rmdir()
     stop(proc)
-    print('NATIVE negative lookup, aliases, Unicode fallback, generation and concurrent writes PASS')
+    print('NATIVE negative lookup, aliases, Unicode projection and fallback, generation and concurrent writes PASS')
 test_name_query()
 
 def wide_rewind():
@@ -386,3 +402,32 @@ def wide_rewind():
         (base/big).rmdir()
     print('NATIVE wide listing, split layers, rewind and cache invalidation PASS')
 wide_rewind()
+
+def nested_deletes():
+    proc=start()
+    folder=mount/'parent'/'child'
+    folder.mkdir(parents=True)
+    for i in range(16):
+        f=folder/('删除'+str(i))
+        f.write_bytes(str(i).encode())
+        if i%2:assert move(str(f.relative_to(mount))).returncode==0
+        v=b'flags-'+str(i).encode()
+        os.setxattr(f,'user.DOSATTRIB',v)
+        assert os.getxattr(f,'user.DOSATTRIB')==v
+        os.setxattr(f,'user.DOSATTRIB',b'changed')
+        assert os.getxattr(f,'user.DOSATTRIB')==b'changed'
+        os.removexattr(f,'user.DOSATTRIB')
+        try:os.getxattr(f,'user.DOSATTRIB')
+        except OSError as err:assert err.errno==errno.ENODATA
+        else:raise AssertionError('stale DOS attributes')
+        with f.open('rb') as kept:
+            f.unlink()
+            f.write_bytes(b'new')
+            assert f.read_bytes()==b'new' and kept.read()==str(i).encode()
+        f.unlink()
+    assert not list(folder.iterdir())
+    folder.rmdir()
+    folder.parent.rmdir()
+    stop(proc)
+    print('NATIVE nested delete, old handles, same-name recreation and DOS attribute updates PASS')
+nested_deletes()

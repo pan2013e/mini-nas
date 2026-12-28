@@ -1,7 +1,6 @@
 // A bounded, advisory filter for one directory on an exclusively managed view.
 // No persistent state, names, inode data, permission or file contents in bits.
-// A miss is meaningful only for simple ASCII directories. Even one non-ASCII
-// entry requires the caller's own Unicode comparison rules.
+#include "fold.h"
 #include "name-query.h"
 static int name_queries;
 static struct {
@@ -14,12 +13,17 @@ static pthread_mutex_t hint_lock=PTHREAD_MUTEX_INITIALIZER;
 
 static int hint_bits(const char *s,int insert){
     unsigned a=2166136261U,b=5381;
-    for(const unsigned char *p=(const unsigned char *)s;*p;p++){
-        unsigned c=*p;
-        if(c>=128)return -1;
-        if(c>='a'&&c<='z')c-=32;
+    const unsigned char *p=(const unsigned char *)s;
+    int used=0;
+    while(*p){
+        int cp=hint_next(&p);
+        if(cp<0)return -1;
+        unsigned c=hint_key((unsigned)cp);
+        if(!c)continue;
+        used=1;
         a=(a^c)*16777619U;b=b*33+c;
     }
+    if(!used&&!insert)return -1;
     for(int i=0;i<4;i++,a+=b|1){
         unsigned bit=a&((sizeof hints.bits)*8-1);
         unsigned char *slot=hints.bits+(bit>>3),mask=1U<<(bit&7);

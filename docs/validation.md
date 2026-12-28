@@ -87,3 +87,16 @@ python3 -Bu scripts/check-files.py
 - `LIST` 是读完目录的毫秒数，编号 0 为这一层首次枚举，1、2 为重复枚举。每次校验完整集合和数量。宿主和其他层可能已预热页缓存，测试不会清除宿主缓存。SMB 客户端使用一个持续连接。目录返回包含协议和属性处理，各层时间不能直接相减。
 - `META` 记录随机属性查询、重复查询、不存在的路径、随机读、创建、改名、回读和删除。每个操作单独统计吞吐及 P50、P95、P99 微秒数。小文件创建包含 4 KiB 写入和关闭，不逐文件强制同步。测试读回逐字节比较。OrbStack 映射层仅作只读对照。通过 SMB 和 TierFS 新建的文件会走缓存优先路径。多客户端负载另用 `TIER_EXERCISE=1` 检查。
 - `SERVER` 记录 SMB 阶段服务容器累计 CPU 秒和容器生命周期内存峰值，含页缓存。成员数、盘况、缓存、客户端和网络都会影响绝对值。至少交替测量两版，保留异常样本，单独报告冷启动和后台负载。
+
+### 中文混排与机械盘删除
+
+在实盘元数据测试的环境变量中增加 `TIER_META_MIXED=1`。名称包含简体中文、英文、数字及 emoji。测试在每个版本启动前预留两组各 512 个 4 KiB 文件。它们位于独占测试目录的机械盘分支中。两组分别经 TierFS 和 SMB 列出、抽样读取、逐项删除并验证目录为空。结果中的 `bulk-hdd` 对应此操作，`delete` 是每轮新建、改名、读回后删除缓存文件的对照项。批量删除仍然让服务端逐个执行用户操作，不会绕过 Samba 文件锁或直接修改底层树。短时数据含缓存，不能代表长期机械盘持续吞吐。
+
+`storage/names/fold.py` 用 Unicode 16.0 的规范分解生成 `storage/tierfs/fold-table.h`。可在项目根目录复核生成物。构建 `runtime-names` 时还会用 Samba 库核对实际 C 映射。
+
+```sh
+docker build --target names-sdk -t lab-files:sdk storage
+docker run --rm -i --network none lab-files:sdk python3 - < storage/names/fold.py | cmp - storage/tierfs/fold-table.h
+docker build --target runtime-names -t lab-files:names storage
+sh storage/tierfs/check.sh
+```

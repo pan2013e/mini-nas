@@ -37,18 +37,37 @@ static int get_user(const char*p,const char*k,char*b,size_t n){
         }
         pthread_mutex_unlock(&xlock);
     }
-    int fd=meta_fd(p,NULL,0);
-    if(fd<0)return fd;
     char temp[sizeof x->value];
     char *dest=small&&!n?temp:b;
     size_t room=small&&!n?sizeof temp:n;
-    int r=names?flistxattr(fd,dest,room):fgetxattr(fd,k,dest,room);
+    int r;
+    // The common SMB directory query asks for a DOS attribute on every
+    // child. A checked O_PATH pins the inode without opening its payload.
+    // No cached negative beyond the existing namespace epoch/expiry.
+    if(small&&room&&!strcmp(k,"user.DOSATTRIB")){
+        int ref=meta_open(p,O_PATH);
+        if(ref>=0){
+            char link[64];
+            snprintf(link,sizeof link,"/proc/self/fd/%d",ref);
+            r=getxattr(link,k,dest,room);
+            int saved=errno;
+            close(ref);
+            if(r>=0||saved==ENODATA){
+                if(r<0)r=-saved;
+                goto remember;
+            }
+        }
+    }
+    int fd=meta_fd(p,NULL,0);
+    if(fd<0)return fd;
+    r=names?flistxattr(fd,dest,room):fgetxattr(fd,k,dest,room);
     if(small&&!n&&r<0&&errno==ERANGE){
         room=0;
         r=names?flistxattr(fd,NULL,0):fgetxattr(fd,k,NULL,0);
     }
     if(r<0)r=-errno;
     close(fd);
+remember:
     if(small&&(r==-ENODATA||(r>=0&&(size_t)r<=room&&(size_t)r<=sizeof x->value))){
         pthread_mutex_lock(&xlock);
         x->rev=rev;x->until=now+200000000;

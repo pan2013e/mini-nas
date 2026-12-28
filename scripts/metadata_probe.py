@@ -2,7 +2,10 @@
 import os,sys,time,random,statistics,json,resource,hashlib
 from pathlib import Path
 
-layer,base,*sizes=sys.argv[1:]
+layer,base,mixed,index,*sizes=sys.argv[1:]
+assert mixed in ('0','1') and index in '01234' and len(index)==1
+mixed=mixed=='1'
+prefix_cn='测试' if mixed else ''
 if not __debug__ or sys.argv[0]!='-':
     raise RuntimeError('run through scripts/check-files.py with assertions enabled')
 assert layer in ('host','orb','tier','smb')
@@ -11,7 +14,8 @@ if layer=='orb':assert base=='/volumes/disk1/Team'
 assert sizes in (['1000'],['1000','10000','100000'])
 payload=hashlib.shake_256(b'mini-nas-meta').digest(4096)
 def key(i):
-    return 'f%06d.bin'%i
+    if not mixed:return 'f%06d.bin'%i
+    return ('照片','文档','IMG','家庭记录','笔记','视频','素材','工作','旅行','相册📷')[i%10]+'-%06d.bin'%i
 
 def check(ret):
     if ret<0:
@@ -115,11 +119,20 @@ for size in map(int,sizes):
     files=[prefix+key(i) for i in random.Random(17).sample(range(size),256)]
     measure('stat',getstat,files)
     measure('repeat',getstat,files)
-    measure('missing',missing,[prefix+'missing'+str(i) for i in range(256)])
+    measure('missing',missing,[prefix+prefix_cn+'missing'+str(i) for i in range(256)])
     measure('read',read,files[:128])
     if layer=='orb':continue
-    paths=[prefix+'new'+str(i) for i in range(128)]
+    paths=[prefix+prefix_cn+'new'+str(i) for i in range(128)]
     measure('create',create,paths)
     measure('rename',lambda p:rename(p,p+'r'),paths)
     measure('reread',read,[p+'r' for p in paths])
     measure('delete',unlink,[p+'r' for p in paths])
+
+if mixed and layer in ('tier','smb'):
+    size=512
+    root=base+'/Batch-'+layer+'-'+index
+    items=[f'删除-{i:04d}.dat' for i in range(size)]
+    assert sorted(listing(root))==items
+    for item in items[::32]:read(root+'/'+item)
+    measure('bulk-hdd',unlink,[root+'/'+item for item in items])
+    assert not listing(root)

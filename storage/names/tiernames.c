@@ -12,8 +12,8 @@ static NTSTATUS real_name(struct vfs_handle_struct *handle,
 {
     char request[256]={0};
     size_t len=strlen(name);
-    if(len && len<sizeof request && !strpbrk(name,"~/:*?\\") &&
-       strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_ ")==len){
+    if(len && len<sizeof request && !strpbrk(name,"~/:*?\\<>|\"") &&
+       name[len-1]!='.' && name[len-1]!=' '){
         int fd=openat(fsp_get_pathref_fd(parent),".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
         if(fd>=0){
             memcpy(request,name,len);

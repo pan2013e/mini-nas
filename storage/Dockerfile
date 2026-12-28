@@ -33,6 +33,8 @@ WORKDIR /storage/samba-4.23.15
 COPY names/configure /tmp/configure
 RUN sh /tmp/configure
 FROM names-sdk AS names-build
+COPY names/check.c names/fold.py tierfs/fold.h tierfs/fold-table.h /tmp/
+RUN cc -O2 -fPIC -shared /tmp/check.c -o /tmp/fold-check.so && python3 /tmp/fold.py --check
 COPY names/compile names/tiernames.c tierfs/name-query.h /tmp/
 RUN sh /tmp/compile
 FROM runtime AS runtime-names
