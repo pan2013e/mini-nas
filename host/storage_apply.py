@@ -138,18 +138,27 @@ IDLE_SECONDS=10
 
 
 def traffic(text):
-    # Only the file-service network namespace, including local SMB clients.
-    # Discard counters unrelated to traffic and never read packet contents.
-    devices={}
-    for line in text.splitlines():
-        if ':' not in line:continue
-        name,raw=line.split(':',1)
-        values=raw.split()
-        if len(values)!=16 or not all(s.isdecimal() for s in values):
-            raise ValueError('invalid network counters')
-        devices[name.strip()]=[values[i] for i in (0,1,8,9)]
-    if not devices or 'lo' not in devices:raise ValueError('no file-service counters')
-    return devices
+    # smbd replies to file operations. Count TCP segments containing new
+    # data in its dedicated namespace. ARP and TCP keepalives never count.
+    lines=text.splitlines()
+    tcp=[line.split() for line in lines if line.startswith('TcpExt:')]
+    if len(tcp)!=2 or len(tcp[0])!=len(tcp[1]):
+        raise ValueError('invalid TCP counters')
+    count=int(tcp[1][tcp[0].index('TCPOrigDataSent')])
+    sockets=[]
+    listening=False
+    for line in lines:
+        if 'local_address' in line or not line.lstrip()[:1].isdigit():continue
+        fields=line.split()
+        if len(fields)<10:raise ValueError('invalid socket status')
+        if not fields[1].endswith(':01BD'):continue  # SMB port 445
+        if fields[3]=='0A':
+            listening=True
+        # Refuse to switch with data queued, even on a stable connection.
+        if fields[4]!='00000000:00000000':return None
+        sockets.append((fields[3],int(fields[9])))
+    if count<0 or not listening:raise ValueError('missing SMB counters')
+    return count,sorted(sockets)
 
 
 def busy_reason(ctl,cfg):
@@ -167,7 +176,11 @@ def busy_reason(ctl,cfg):
         stamp.unlink(missing_ok=True)
         return f'SMB 仍有 {sessions} 个会话、{trees} 个共享连接、{files} 个打开的文件。文件关闭后自动复核。'
     try:
-        net=traffic(run(ctl,cfg,'exec','-T','files','cat','/proc/net/dev',timeout=5))
+        net=traffic(run(ctl,cfg,'exec','-T','files','cat','/proc/net/netstat',
+                        '/proc/net/tcp','/proc/net/tcp6',timeout=5))
+        if net is None:
+            stamp.unlink(missing_ok=True)
+            return 'SMB 仍有待收发的数据，稍后自动复核。'
         sample=digest(json.dumps([status['sessions'],status['tcons'],net],sort_keys=True).encode())
         last=request(stamp)
         now=time.time()
@@ -179,7 +192,7 @@ def busy_reason(ctl,cfg):
     except (ValueError,KeyError,TypeError,subprocess.SubprocessError,OSError):
         stamp.unlink(missing_ok=True)
         return '暂时无法核实 SMB 活动，保持原服务。'
-    return f'SMB 有 {sessions} 个会话，没有打开的文件。连续 {IDLE_SECONDS} 秒无流量后自动复核，应用时连接将短暂断开。'
+    return f'SMB 有 {sessions} 个会话，没有打开的文件。连续 {IDLE_SECONDS} 秒无数据传输后自动复核，应用时连接将短暂断开。'
 
 
 def occupied(ctl,cfg):

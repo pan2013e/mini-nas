@@ -291,7 +291,7 @@ for form in ('NFD','NFC'):
             if sessions['tcons'] and not sessions['open_files']:break
             time.sleep(.1)
         else:raise AssertionError('idle fixture not connected')
-        assert '无流量' in invoke('waiting')['message']
+        assert '无数据传输' in invoke('waiting')['message']
         time.sleep(app.IDLE_SECONDS+.2)
         idle.stdin.write(b'ls\n')
         idle.stdin.flush()
