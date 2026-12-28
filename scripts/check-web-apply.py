@@ -119,10 +119,20 @@ if(!answer.apply.pending)throw Error('not queued');
         queue(item)
         invoke('done')
         if os.getenv('TEST_WIN_CLIENT'):
+            def trace(*args):
+                return docker('exec',cid(),'python3','-B','/storage/save_trace.py',*args).decode()
+            directory=trace('arm','--share','Photos').split()[0]
             sp.run(
                 ['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
-                 '-e','SAVE_FIXTURE=disposable',os.environ['TEST_WIN_CLIENT'],'python3','-Bu','-'],
+                 '-e','SAVE_FIXTURE=disposable','-e','SAVE_DIRECTORY='+directory,os.environ['TEST_WIN_CLIENT'],'python3','-Bu','-'],
                 input=(repo/'scripts/windows-save.py').read_bytes(),env=env,timeout=150,check=True)
+            events=[json.loads(s) for s in trace('report').splitlines()]
+            trace('clear')
+            assert any(x['op']=='create' and x['requested']==7 and x['granted']==5 and
+                       x['path'].endswith('~draft.tmp') for x in events)
+            assert any(x['op']=='rename' for x in events)
+            assert all('快速保存.docx' not in x['path'] for x in events)
+            print('PASS scoped observation',len(events),'events')
         def smb(tool,*args):
             r=sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
                       client,tool,'//127.0.0.1/Photos',*args,'-U','editor'],
@@ -145,6 +155,29 @@ if(!answer.apply.pending)throw Error('not queued');
             assert 'NT_STATUS_' not in nested and 'getting file' in nested,nested
             assert 'nested' in os.listdir(folder) and '中文-a.jpg' in os.listdir(folder/'nested')
             print('PASS nested Unicode and directory spelling')
+            # On a normalization-insensitive APFS lab, the parent spellings
+            # differ in bytes but refer to the same physical directory.
+            view='/run/samba/tier-'+hashlib.sha256(b'Photos').hexdigest()
+            docker('exec',cid(),'python3','-B','-c',"""
+import os,sys,unicodedata as ud
+from pathlib import Path
+base=Path(sys.argv[1])
+for form in ('NFD','NFC'):
+    label='Folder-Café-Å-'+form
+    parent=base/ud.normalize(form,label)
+    alias=base/ud.normalize('NFC' if form=='NFD' else 'NFD',label)
+    parent.mkdir()
+    if not alias.is_dir():continue
+    assert os.listdir(alias)==[]
+    a=parent/'Photo.jpg'
+    a.write_bytes(b'content')
+    a.rename(alias/'photo.jpg')
+    assert os.listdir(parent)==['photo.jpg'] and (parent/'photo.jpg').read_bytes()==b'content'
+""",view)
+            for d in folder.iterdir():
+                if d.name.startswith('Folder-Café-Å-') or d.name.startswith('Folder-Cafe'):
+                    if list(d.iterdir()):assert os.listdir(d)==['photo.jpg']
+            print('PASS mixed parent spelling and APFS case transaction')
         acl=smb('smbcacls','draft.tmp','--numeric','-x')
         print(acl)
         entries=','.join(x for x in acl.splitlines() if x.startswith('ACL:'))

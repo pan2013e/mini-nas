@@ -24,12 +24,18 @@ static NTSTATUS real_name(struct vfs_handle_struct *handle,
     return SMB_VFS_NEXT_GET_REAL_FILENAME_AT(handle,parent,name,ctx,found);
 }
 
+#include "observe.h"
 #include "save.h"
 static struct vfs_fn_pointers functions={
     .get_real_filename_at_fn=real_name,
     .fget_nt_acl_fn=save_get_acl,
     .fset_nt_acl_fn=save_set_acl,
     .create_file_fn=save_open,
+    .openat_fn=trace_openat,
+    .close_fn=trace_close,
+    .fdopendir_fn=trace_enum,
+    .renameat_fn=save_rename,
+    .unlinkat_fn=trace_unlink,
 };
 static_decl_vfs;
 NTSTATUS samba_init_module(TALLOC_CTX *ctx)

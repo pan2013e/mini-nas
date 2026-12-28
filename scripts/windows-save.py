@@ -141,6 +141,174 @@ assert old.read(0,old.end_of_file)==payload
 old.close()
 assert read(target+'.hold')==b'kept'
 print('PASS real open conflict retained both versions',flush=True)
+
+# Regression for a Windows editor reusing a single temp path. For a
+# non-persistent DH2Q request on a transient file, keep R/W but not H.
+from smbprotocol.create_contexts import SMB2CreateDurableHandleRequestV2
+from smbprotocol.file_info import FileDispositionInformation
+from smbprotocol.header import Commands
+from smbprotocol.structure import BytesField, Structure
+import struct
+import unicodedata
+
+
+def directory(path, create=False, pattern='*'):
+    f=Open(tree,path)
+    f.create(2,0x100081,0x10,7,2 if create else 1,1)
+    try:
+        if not create:
+            return [item['file_name'].get_value().decode('utf-16-le')
+                    for item in f.query_directory(pattern,12,flags=1)
+                    if item['file_name'].get_value().decode('utf-16-le') not in ('.','..')]
+    finally:f.close()
+
+
+def delete(name):
+    f=handle(name,0x10000)
+    try:
+        msg=SMB2SetInfoRequest()
+        msg['info_type']=1
+        msg['file_info_class']=13
+        disp=FileDispositionInformation()
+        disp['delete_pending']=True
+        msg['buffer']=disp.pack()
+        send(msg,f)
+    finally:f.close()
+
+
+def durable_create(name,body,temp):
+    f=Open(tree,name)
+    c=SMB2CreateRequestLeaseV2()
+    c['lease_key']=uuid.uuid4().bytes
+    c['lease_state']=7
+    c['parent_lease_key']=bytes(16)
+    c['epoch']=bytes(2)
+    d=SMB2CreateDurableHandleRequestV2()
+    d['create_guid']=uuid.uuid4()
+    d['timeout']=30000
+    resp=f.create(2,0xc0000000,0x80,3,2,0x40,create_contexts=[c,d],oplock_level=255)
+    try:
+        leases=[x['lease_state'].get_value() for x in resp if 'lease_state' in x.fields]
+        assert leases==([5] if temp else [7]),leases
+        assert f.write(body)==len(body)
+        f.flush()
+    finally:f.close()
+
+
+def move(name,dest,overwrite=False):
+    f=handle(name,0x10000)
+    try:
+        req=FileRenameInformation()
+        req['replace_if_exists']=overwrite
+        req['file_name']=dest
+        set_info(f,req.pack())
+    finally:f.close()
+
+
+def recreate(parent,form,enum):
+    directory(parent,True)
+    a,b=[parent+'\\'+unicodedata.normalize(norm,'Photo-Café-Å.txt') for norm in ('NFC','NFD')]
+    if form=='NFD':a,b=b,a
+    put(a,b'one')
+    if enum:directory(parent)
+    if enum==2:
+        for path in (a,b):assert directory(parent,pattern=path.split('\\')[-1])
+    # An actual READ can hide the stale alias. Deliberately OPEN and CLOSE only.
+    handle(b).close()
+    delete(a)
+    put(b,b'two')
+    assert read(b)==b'two' and len(directory(parent))==1
+
+
+class ByteLock(Structure):
+    COMMAND=Commands.SMB2_LOCK
+    def __init__(self,f,flags):
+        self.fields={'payload':BytesField(size=48)}
+        super().__init__()
+        self['payload']=struct.pack('<HHI16sQQII',48,1,0,f.file_id,0,1,flags,0)
+
+
+def byte_lock(f,flags):
+    req=conn.send(ByteLock(f,flags),session.session_id,tree.tree_connect_id)
+    conn.receive(req,timeout=5)
+
+
+def ensure_locking(root):
+    a=root+'\\lock.dat'
+    b=root+'\\lock.tmp'
+    put(a,b'old')
+    put(b,b'new')
+    for sharing in (0,3):
+        f=handle(a,sharing=sharing)
+        try:
+            try:move(b,a,True)
+            except SMBResponseException as err:assert err.status in (0xc0000022,0xc0000043),err
+            else:raise AssertionError('real conflict ignored')
+            assert f.read(0,3)==b'old'
+        finally:f.close()
+        assert read(b)==b'new'
+    f=handle(a,0xc0000000)
+    other=handle(a,0xc0000000)
+    try:
+        byte_lock(f,0x12)
+        try:other.write(b'X',0)
+        except SMBResponseException as err:assert err.status in (0xc0000054,0xc0000055),err
+        else:raise AssertionError('byte lock ignored')
+        assert other.write(b'Z',1)==1
+        byte_lock(f,4)
+        assert other.write(b'Y',0)==1
+    finally:
+        f.close()
+        other.close()
+    assert read(a)==b'YZd'
+    move(b,a,True)
+    assert read(a)==b'new'
+    try:handle(a,0x80000)
+    except SMBResponseException as err:assert err.status==0xc0000022,err
+    else:raise AssertionError('WRITE_OWNER should be denied')
+
+
+root='Windows-Test'
+directory(root,True)
+root=os.environ['SAVE_DIRECTORY'].replace('/','\\')
+directory(root,True)
+ensure_locking(root)
+print('PASS deny-delete modes 0/3, byte lock, adjacent write, unlock and WRITE_OWNER')
+durable_create(root+'\\normal.dat',b'normal',False)
+for folder,suffix,back in [('docx','docx',True),('txt','txt',True),('delayed','txt',False)]:
+    parent=root+'\\'+folder
+    directory(parent,True)
+    current=parent+'\\document.'+suffix
+    tmp=parent+'\\~draft.tmp'
+    put(current,b'seed')
+    for i in range(100):
+        body=os.urandom(8192+i)
+        durable_create(tmp,body,True)
+        move(tmp,current,True)
+        if back:assert read(current)==body
+    assert read(current)==body
+    assert directory(parent)==['document.'+suffix]
+    print('PASS 100 fixed temp saves',folder)
+
+for form in ('NFC','NFD'):
+    for enum in (0,1,2):
+        for i in range(5):
+            recreate(root+'\\'+form+str(enum)+'-'+str(i),form,enum)
+print('PASS 30 NFC/NFD alias opens, deletes and immediate exclusive recreates')
+
+for i in range(60):
+    p=root+'\\case-'+str(i)
+    directory(p,True)
+    old,new=('Photo.jpg','photo.jpg') if i%2 else ('photo.jpg','Photo.jpg')
+    a=p+'\\'+old
+    b=p+'\\'+new
+    put(a,b'photo')
+    for src,dst,expected in [(a,b,new),(b,a,old)]:
+        move(src,dst)
+        assert directory(p)==[expected]
+        assert read(dst)==b'photo'
+print('PASS 120 case-only renames in 60 independent directories')
+
 tree.disconnect()
 session.disconnect()
 conn.disconnect()

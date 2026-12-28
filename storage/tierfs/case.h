@@ -89,13 +89,37 @@ static int replay_case(int fd){
        (r.inode[0]&&r.inode[1]&&r.kind!=S_IFDIR))return -ESTALE;
     return case_apply(&r,1);
 }
+// Different byte spellings of a parent may still designate the same
+// APFS directory. Verify identity on *every* populated layer before
+// choosing a same-directory transaction. Never infer it by folding text.
+static int equivalent_parents(const char *a,const char *b,int has_hot,int has_cold){
+    if(same_parent(a,b))return 1;
+    for(int i=0;i<2;i++){
+        if(!(i?has_cold:has_hot))continue;
+        int root=i?cold:hot;
+        int x=parent_fd(root,a,0);
+        if(x<0)return x;
+        int y=parent_fd(root,b,0);
+        if(y<0){close(x);return y==-ENOENT?0:y;}
+        struct stat s,t;
+        int rc=(fstat(x,&s)||fstat(y,&t))?-errno:
+            (s.st_dev==t.st_dev&&s.st_ino==t.st_ino);
+        close(x);close(y);
+        if(rc!=1)return rc;
+    }
+    return 1;
+}
 static int change_case(const char *a,const char *b,const struct stat *left,const struct stat *right){
     struct spelling_intent r={.magic=SPELL_MAGIC};
     const struct stat *src[2]={left,right};
     uint64_t nonce;
     if(getrandom(&nonce,sizeof nonce,0)!=sizeof nonce)return -EIO;
     snprintf(r.temp,sizeof r.temp,".tierfs-case-%016llx",(unsigned long long)nonce);
-    strcpy(r.id,binding);strcpy(r.src,a);strcpy(r.dest,b);
+    strcpy(r.id,binding);strcpy(r.src,a);
+    // case_diff guarantees equal-length leaves. Store one parent spelling
+    // so recovery cannot be redirected by a different ancestor spelling.
+    strcpy(r.dest,a);
+    strcpy(r.dest+(leaf(a)-a),leaf(b));
     for(int i=0;i<2;i++){
         int root=i?cold:hot;
         struct stat s;

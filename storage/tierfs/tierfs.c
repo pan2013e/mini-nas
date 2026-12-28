@@ -624,9 +624,17 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     int ha=inspect(hot,a,&s),ca=inspect(cold,a,&t);
     if((!ha&&S_ISDIR(s.st_mode))||(!ca&&S_ISDIR(t.st_mode)))hint_reset();
     else hint_add(b);
-    if(smb_case&&(!ha||!ca)&&same_parent(a,b)&&case_diff(leaf(a),leaf(b))){
+    if(smb_case&&(!ha||!ca)&&case_diff(leaf(a),leaf(b))){
         if((ha&&ha!=-ENOENT)||(ca&&ca!=-ENOENT))return -EIO;
-        return change_case(a,b,ha?NULL:&s,ca?NULL:&t);
+        int same=equivalent_parents(a,b,!ha,!ca);
+        if(same<0)return same;
+        if(same)return change_case(a,b,ha?NULL:&s,ca?NULL:&t);
+        // Even when not all branches agree, never report success from
+        // a lower-layer no-op for a second alias of the source inode.
+        struct stat dest;
+        if((!ha&&!inspect(hot,b,&dest)&&dest.st_ino==s.st_ino&&dest.st_dev==s.st_dev)||
+           (!ca&&!inspect(cold,b,&dest)&&dest.st_ino==t.st_ino&&dest.st_dev==t.st_dev))
+            return -ESTALE;
     }
     if(path_depth(b)>path_depth(a)){
         int rc;
@@ -674,7 +682,13 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     pthread_rwlock_unlock(guard);
     return rc;
 }
-static int rename_cb(const char*a,const char*b,unsigned flags){WR(rename_path(a,b,flags));}
+static int rename_cb(const char*a,const char*b,unsigned flags){
+    heartbeat_check();WRITE_LOCK();
+    int rc=atomic_load(&blocked)?-EIO:rename_path(a,b,flags);
+    invalidate();UNLOCK();
+    if(!rc){expire_aliases(a);expire_aliases(b);}
+    return rc;
+}
 // Keep the inspected parent for unlinkat. For nested paths, opening a
 // directory twice through the lower mount was expensive on bulk deletes.
 // openat2 still verifies every component including the leaf (NO_XDEV).
@@ -754,9 +768,17 @@ static int remove_path(const char*p,int directory){
 static int unlink_cb(const char*p){
     LIVE();READ_LOCK();
     int rc=atomic_load(&blocked)?-EIO:remove_path(p,0);
-    invalidate();UNLOCK();return rc;
+    invalidate();UNLOCK();
+    if(!rc)expire_aliases(p);
+    return rc;
 }
-static int rmdir_cb(const char*p){WR(remove_path(p,1));}
+static int rmdir_cb(const char*p){
+    heartbeat_check();WRITE_LOCK();
+    int rc=atomic_load(&blocked)?-EIO:remove_path(p,1);
+    invalidate();UNLOCK();
+    if(!rc)expire_aliases(p);
+    return rc;
+}
 
 static int meta_fd(const char *p,struct fuse_file_info *fi,int wr){
     if(fi&&fi->fh){
@@ -1119,6 +1141,7 @@ int main(int argc,char **argv){
     char *daemon_args[]={argv[0],"-o",options,argv[4],NULL};
     int result=bg?fuse_main(4,daemon_args,&ops,NULL):fuse_main(5,args,&ops,NULL);
     if(lease>=0)close(lease);
+    clear_aliases();
     unlink(control_path);close(listenfd);
     close(hot);close(cold);close(statefd);free(log_path);
     return result;

@@ -55,3 +55,18 @@ docker compose -p "$project" -f storage-runtime/files.json logs --tail 100 files
 ```
 
 **不要清理状态卷来解决日志占用。** `binding`、`publish`、`replace`、`rename`、`incomplete-*` 等用于绑定身份、恢复事务和拦截不完整写入，有些包含相对路径。它们必须与数据一起保护。普通服务日志、任务结果和审计文件也可能含有路径、目录名或账号名，分享前先脱敏。
+
+
+## 保存诊断窗口
+
+此诊断与常规 TierFS 计数独立，默认关闭。仅供本机管理员在已有授权的、可丢弃的测试路径下关联 SMB VFS 事件。需要 tiernames 模块。用实际的共享名替换示例中的 Test，操作前核实文件服务容器名称。
+
+```sh
+docker exec nas-files-1 python3 /storage/save_trace.py arm --share Test --folder Windows-Test
+docker exec nas-files-1 python3 /storage/save_trace.py report
+docker exec nas-files-1 python3 /storage/save_trace.py clear
+```
+
+- arm 生成随机相对路径，既不创建共享文件也不修改 SMB 授权。返回的时间为 UTC。24 小时内首次命中该精确路径开始记录，最多 20 分钟且不超过约 16 MiB。测试路径及下面的文件必须只含合成内容。配置及记录位于容器内 /run/samba 的临时文件系统，清除或重建容器后消失。窗口结束会停止追加，已有数据保留到清除或重建。
+- report 输出逐行 JSON，含 UTC 微秒、进程、事件类型、可获得的 MID、句柄号、访问掩码、共享模式、租约、状态和测试目录相对名称，保留 Unicode 拼写。访问掩码、共享模式、状态和 flags 用十六进制表示。create/internal 的状态是 NTSTATUS，其他事件为 errno。create 的 flags 低字节为创建方式，0x100 代表申请持久句柄，0x200 代表临时文件，0x400 代表重连或特殊持久化请求。请求和授予的租约位 R/H/W 分别是 1、2、4。
+- 只记录指定测试子树的 VFS 元数据，不读取文件正文或凭据。fdclose 是底层文件描述符关闭，不一定等于客户端发出的 SMB CLOSE。Samba 可能在调用 renameat 前拒绝操作。查找回退时也可能短暂出现 ENOENT。日志非阻塞且有长度和容量上限，可能丢弃事件。日志缺失本身不能证明请求从未上网。需要结合客户端原始 BOOL、LastError、时间、SMB 命令及返回状态。

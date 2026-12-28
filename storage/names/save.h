@@ -94,18 +94,30 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
         struct smb2_create_blobs *out_blobs)
 {
     struct smb2_lease adjusted;
-    // Preserve durable handle requests, directory leases and native client
-    // behavior. The AAPL negotiation can precede a later lease on this tree.
-    bool durable=false;
+    // A new lease on a transient save file must not follow the old
+    // temporary name after rename. Never modify an actual reconnect or
+    // persistent-handle request, or the durable policy of ordinary data.
+    bool durable=false,reconnect=false;
+    uint32_t requested=lease?lease->lease_state:0;
+    const char *leaf=strrchr(name->base_name,'/');
+    leaf=leaf?leaf+1:name->base_name;
+    size_t len=strlen(leaf);
+    bool scratch=(attrs&FILE_ATTRIBUTE_TEMPORARY) ||
+        (len>4 && strequal(leaf+len-4,".tmp"));
     if (in_blobs) {
         for (uint32_t i=0;i<in_blobs->num_blobs;i++) {
             const char *tag=in_blobs->blobs[i].tag;
             if (!strcmp(tag,"AAPL")) h->data=h;
-            if (!strcmp(tag,"DHnQ") || !strcmp(tag,"DHnC") ||
-                !strcmp(tag,"DH2Q") || !strcmp(tag,"DH2C")) durable=true;
+            if (!strcmp(tag,"DHnQ") || !strcmp(tag,"DH2Q")) durable=true;
+            if (!strcmp(tag,"DHnC") || !strcmp(tag,"DH2C")) reconnect=true;
+            if (!strcmp(tag,"DH2Q")) {
+                const DATA_BLOB *blob=&in_blobs->blobs[i].data;
+                if (blob->length<8 || IVAL(blob->data,4)!=0) reconnect=true;
+            }
         }
     }
-    if (lease && req && !durable && !h->data && get_remote_arch()==RA_VISTA &&
+    if (lease && req && !reconnect && (!durable || scratch) &&
+        !h->data && get_remote_arch()==RA_VISTA &&
         CAN_WRITE(h->conn) && !name->stream_name &&
         !(VALID_STAT(name->st) && S_ISDIR(name->st.st_ex_mode)) &&
         !(options & FILE_DIRECTORY_FILE) && !(name->flags & SMB_FILENAME_POSIX_PATH) &&
@@ -114,6 +126,61 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
         adjusted.lease_state &= ~SMB2_LEASE_HANDLE;
         lease=&adjusted;
     }
-    return SMB_VFS_NEXT_CREATE_FILE(h,req,parent,name,access,sharing,disposition,options,
+    uint64_t mid=req?req->mid:0;
+    NTSTATUS rc=SMB_VFS_NEXT_CREATE_FILE(h,req,parent,name,access,sharing,disposition,options,
            attrs,oplock,lease,allocation,priv,sd,eas,out,info,in_blobs,out_blobs);
+    files_struct *file=NT_STATUS_IS_OK(rc)&&out?*out:NULL;
+    uint32_t granted=(file&&file->lease)?file->lease->lease.lease_state:0;
+    trace_event(h,req?"create":"internal",NULL,name->base_name,
+                NULL,NULL,mid,file?file->fnum:0,access,sharing,requested,granted,
+                (disposition&0xff)|(durable?256:0)|(scratch?512:0)|(reconnect?1024:0),
+                NT_STATUS_V(rc));
+    return rc;
+}
+
+// A successful kernel rename between two aliases need not reach FUSE.
+// Detect a confirmed unchanged entry without issuing a second mutation.
+// Only case-only leaf renames pay for this independent enumeration.
+static bool case_noop(files_struct *parent, const struct smb_filename *from,
+                      files_struct *target, const struct smb_filename *to)
+{
+    const char *a=from->base_name,*b=to->base_name;
+    if (!a || !b || !strcmp(a,b) || !strequal(a,b) ||
+        strchr(a,'/') || strchr(b,'/') || from->stream_name || to->stream_name)
+        return false;
+    int oldfd=fsp_get_pathref_fd(parent),newfd=fsp_get_pathref_fd(target);
+    struct stat x,y;
+    if (fstat(oldfd,&x) || fstat(newfd,&y) ||
+        x.st_ino!=y.st_ino || x.st_dev!=y.st_dev) return false;
+    int fd=openat(newfd,".",O_DIRECTORY|O_NOFOLLOW|O_RDONLY|O_CLOEXEC);
+    if(fd<0)return false;
+    DIR *dir=fdopendir(fd);
+    if(!dir){close(fd);return false;}
+    bool old=false,found=false;
+    for (;;) {
+        errno=0;
+        struct dirent *e=readdir(dir);
+        if(!e){if(errno)old=false;break;}
+        if(!strcmp(e->d_name,b)){found=true;break;}
+        if(!strcmp(e->d_name,a))old=true;
+    }
+    closedir(dir);
+    return old && !found && VALID_STAT(from->st) &&
+        !fstatat(oldfd,a,&x,AT_SYMLINK_NOFOLLOW) &&
+        x.st_dev==from->st.st_ex_dev && x.st_ino==from->st.st_ex_ino;
+}
+
+static int save_rename(vfs_handle_struct *h,files_struct *p,const struct smb_filename *a,
+                       files_struct *q,const struct smb_filename *b,const struct vfs_rename_how *how)
+{
+    int rc=SMB_VFS_NEXT_RENAMEAT(h,p,a,q,b,how);
+    int saved=errno;
+    if(!rc && case_noop(p,a,q,b)){
+        rc=-1;
+        saved=EIO;
+    }
+    trace_event(h,"rename",trace_parent(p),a->base_name,trace_parent(q),b->base_name,
+                0,0,0,0,0,0,how->flags,rc?saved:0);
+    errno=saved;
+    return rc;
 }
