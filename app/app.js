@@ -1580,7 +1580,7 @@ function drawDrives(host) {
     stopped: "已停止",
     passed: "全盘校验通过",
     stale: "进度中断，待确认",
-    review: "续验结束，请核对本机日志",
+    review: job.reviewed ? "全盘校验记录已复核" : "续验结束，请核对本机日志",
   }[job.state];
   put(
     "verifyTitle",
@@ -1613,11 +1613,13 @@ function drawDrives(host) {
   put(
     "verifyTip",
     job.resumed && job.state === "review"
-      ? "本机续验记录显示回读结束，验收前请核对原始记录和 SMART。"
+      ? job.reviewed
+        ? "写入与续验日志和复核记录一致，绑定的数据卷在线。"
+        : "本机续验记录显示回读结束，验收前请核对原始记录和 SMART。"
       : active
         ? "验盘期间请保持通电，勿拔盘或初始化。写完后自动回读，总进度各占一半。"
         : job.state === "passed"
-          ? "测试数据已全部比对。尚未初始化文件系统。"
+          ? "测试数据已全部比对。卷的挂载情况请查看上方状态。"
           : "未确认通过，请先检查任务日志。",
   );
 }

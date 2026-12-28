@@ -128,7 +128,11 @@ def health(disks, config, root=ROOT):
         if not current:
             continue
         recent = store.get('current',{}).get(disk,{})
-        if current != recent.get('registry') or not 0 <= now-recent.get('at',0)<300:
+        # Retry one missing SMART sample on the next normal host tick.
+        # Persist the retry budget so unsupported bridges stay on the slow cadence.
+        same = current == recent.get('registry')
+        retry = same and recent.get('retry') is True
+        if not same or not 0 <= now-recent.get('at',0)<(30 if retry else 300):
             changed = True
             recent = dict(at=now,registry=current)
             try:
@@ -140,7 +144,7 @@ def health(disks, config, root=ROOT):
                     samples = store.setdefault('history',{}).setdefault(key,[])
                     samples.append([now, point['194']])
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                pass
+                recent['retry'] = not retry
             store.setdefault('current',{})[disk] = recent
         if 'smart' in recent:
             smart = recent['smart']

@@ -59,6 +59,13 @@ def check(tmp,cache_lab=None,disk_lab=None):
     assert driver in ('tierfs','unionfs')
     runtime=os.getenv('TEST_RUNTIME','mini-nas-storage:runtime')
     bindings=dict(stageDriver=driver,settleSeconds=2,tierTelemetry=True,volumes=tokens,uuids=ids,planHash=digest,timeZone='UTC',approvedRevision=1,cacheGiB=32)
+    if extra:
+        rate=int(os.environ.get('TIER_LAB_MOVE_MIB','64'))
+        if not 1<=rate<=1024:raise ValueError('invalid fixture rate')
+        if os.getenv('TIER_MIXED_IO')=='1' and (driver!='tierfs' or not 64<=rate<=128):
+            raise ValueError('mixed comparison requires TierFS at 64 to 128 MiB/s')
+        bindings['moveMiB']=rate
+        print('TEST transfer rate MiB/s',rate,flush=True)
     row=dict(name='Team',target='disk1',mode='stage',hour=0,size=4,minFreeGiB=4,exportSMB=True,ro='',rw='editor',replica=True,secondary='disk2')
     daily=dict(row,mode='direct',name='Daily',target='disk2',replica=False)
     daily.pop('secondary')
@@ -318,6 +325,35 @@ console.log('PASS TDB read barrier, encrypted restore and pdbedit during live di
             assert (src.parent/'History/a.jpg').read_bytes()==expected
             assert not (src.parent/'History/save.tmp').exists() and not (dst.parent/'History/a.jpg').exists()
             print('PASS mixed-directory SMB editor replacement',flush=True)
+        if physical and driver=="tierfs":
+            # Use the exact live mount, never the two backing paths, for edits.
+            # Drive a case-variant parent lookup after one side was created.
+            smb('mkdir CaseStudy;put /etc/hosts CaseStudy/first')
+            case=src.parent/'CaseStudy/first'
+            view='/run/samba/tier-'+hashlib.sha256(b'Team').hexdigest()+'/CaseStudy'
+            python(f"import os;os.setxattr('{view}/first','user.test',b'file')")
+            wait_idle('CaseStudy/first')
+            signal(True)
+            report=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))
+            assert not case.exists() and (dst.parent/'CaseStudy/first').is_file(),report
+            smb('put /etc/hosts casestudy/second;get CASESTUDY/first /tmp/case')
+            for d in [src.parent,dst.parent]:
+                assert [p.name for p in d.iterdir() if p.name.casefold()=='casestudy']==['CaseStudy']
+            python(f"""
+import os
+view='{view}'
+assert sorted(os.listdir(view))==['first','second']
+assert os.getxattr(view+'/first','user.test')==b'file'
+os.setxattr(view,'user.test',b'directory')
+os.chmod(view,0o770)
+os.utime(view,(1600000000,1600000000))
+for root in ('cache','disk1'):
+    d='/volumes/'+root+'/Team/CaseStudy'
+    assert os.getxattr(d,'user.test')==b'directory'
+    assert os.stat(d).st_mode&0o777==0o770
+    assert int(os.stat(d).st_mtime)==1600000000
+""")
+            print('PASS APFS case-insensitive SMB reopen, spelling, xattrs, mode and timestamps',flush=True)
         if extra:
             from tier_exercise import exercise
             exercise(container,password,signal,disk1/'MiniNAS',cache/'MiniNAS')

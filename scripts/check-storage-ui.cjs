@@ -156,6 +156,11 @@ const path = require("node:path");
         true,
       );
       assert.match(await page.innerText("#driveList"), /26–32/);
+      Object.assign(check, { phase: "PASS", resumed: true, state: "review", reviewed: true, percent: 100, done: check.total });
+      await page.reload();
+      await page.waitForSelector("#verifyPanel");
+      assert.equal(await page.textContent("#verifyTitle"), "全盘校验记录已复核");
+      assert.match(await page.textContent("#verifyTip"), /复核记录一致/);
       await page.click("#new");
       await page.check("#replica");
       await page.selectOption("#diskTarget", "auto");

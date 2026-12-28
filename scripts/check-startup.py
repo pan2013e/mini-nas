@@ -39,6 +39,47 @@ class Boot(unittest.TestCase):
         f.chmod(0o666)
         self.assertEqual(continued(initial,f,121),initial)
 
+    def test_review_annotation(self):
+        from storage_snapshot import reviewed, log_digest
+        import io
+        cfg=dict(self.cfg,verificationJob='job',verificationResume='job')
+        hashes=[log_digest(io.BytesIO(b'original')),log_digest(io.BytesIO(b'resume'))]
+        job=dict(at=120,total=100,state='review')
+        self.assertFalse(reviewed(job,cfg,self.probe,hashes))
+        note=dict(slot='disk1',uuid='disk1',job='job',completedAt=120,bytes=100,sha256=hashes)
+        cfg['verificationReview']=note
+        self.assertTrue(reviewed(job,cfg,self.probe,hashes))
+        for change in [dict(uuid='changed'),dict(job='old'),dict(bytes=1),dict(slot='cache'),
+                       dict(completedAt=119),dict(sha256=hashes[::-1])]:
+            self.assertFalse(reviewed(job,dict(cfg,verificationReview=dict(note,**change)),self.probe,hashes))
+        self.assertFalse(reviewed(job,cfg,self.probe,[None,None]))
+        self.assertFalse(reviewed(dict(job,state='stopped'),cfg,self.probe,hashes))
+        self.probe['disk1']['online']=False
+        self.assertFalse(reviewed(job,cfg,self.probe,hashes))
+        self.assertEqual(job['state'],'review')
+
+    def test_smart_refresh(self):
+        from drive_state import health
+        import json, plistlib, subprocess
+        helper=self.base/'bin/drive-smart'
+        helper.parent.mkdir()
+        helper.touch()
+        calls=[]
+        def output(cmd,**kw):
+            if cmd[0]=='/usr/sbin/ioreg':
+                return plistlib.dumps([{'BSD Name':'disk1','IORegistryEntryID':42}])
+            calls.append(cmd)
+            if len(calls)<=2:raise subprocess.CalledProcessError(1,cmd)
+            return json.dumps(dict(key='id',model='test',failing=True))
+        with patch('drive_state.subprocess.check_output',side_effect=output):
+            for at,count in [(100,1),(120,1),(130,2),(160,2),(429,2),(430,3),(460,3)]:
+                d=dict(id='disk1')
+                with patch('drive_state.time.time',return_value=at):
+                    health([d],{},self.base)
+                self.assertEqual(len(calls),count)
+                if count==3:self.assertEqual(d['smart']['level'],'critical')
+                else:self.assertNotIn('smart',d)
+
     def test_lease(self):
         self.guard()
         for opts in ({'at':0},{'at':110},{'at':None},{'planHash':'old'},{'volumes':{'cache':'cache','disk1':'other'}}):

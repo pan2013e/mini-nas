@@ -50,6 +50,26 @@ print(json.dumps([int((p/'cpu.stat').read_text().split()[1]),int((p/'memory.curr
         assert report['moved']>=1 and not t0.exists() and hashlib.sha256(d0.read_bytes()).digest()==expected,report
         print('MOVE',report,'s',round(dt,3),'MB/s',round(report['bytes']/dt/1e6,2),flush=True)
         start_client('verify')
+        if os.getenv('TIER_MIXED_IO')=='1':
+            start_client('prepare')
+            time.sleep(2.4)
+            signal(True)
+            t=time.monotonic()
+            with sp.Popen(['docker','exec',container,'python3','-B','/storage/online.py','now'],stdout=sp.PIPE) as proc:
+                while not any(d0.parent.glob('.tierfs-*')):
+                    assert proc.poll() is None and time.monotonic()-t<10,'move not observed'
+                    time.sleep(.01)
+                start_client('busy')
+                overlap=proc.poll() is None
+                report=json.loads(proc.communicate(timeout=150)[0])['Team']
+                assert proc.returncode==0 and report['moved']==4,report
+            dt=time.monotonic()-t
+            for i in range(4):
+                name='batch'+str(i)
+                assert not (t0.parent/name).exists()
+                assert hashlib.sha256((d0.parent/name).read_bytes()).digest()==expected
+            print('MIXED',report,'s',round(dt,3),'MB/s',round(report['bytes']/dt/1e6,2),
+                  'foreground finished inside move',overlap,flush=True)
         cpu,mem,peak,n=stats()
         dt=time.monotonic()-started
         print('SERVER',json.dumps(dict(seconds=round(dt,2),cpu_seconds=round((cpu-cpu0)/1e6,2),
@@ -86,6 +106,20 @@ tiny=Path('/tmp/tiny')
 tiny.write_bytes(payload[:8192])
 out=Path('/tmp/received')
 name='文档-'+('长'*55)+'.txt'
+if sys.argv[1]=='prepare':
+    smb('Team',';'.join('put /tmp/payload batch'+str(i) for i in range(4)))
+    sys.exit(0)
+if sys.argv[1]=='busy':
+    def probe(i):
+        t=time.monotonic()
+        dst='/tmp/read'+str(i)
+        smb('Disk',f'put /tmp/tiny concurrent{i};get concurrent{i} {dst};del concurrent{i}')
+        assert Path(dst).read_bytes()==tiny.read_bytes()
+        return (time.monotonic()-t)*1000
+    with ThreadPoolExecutor(4) as pool: times=sorted(pool.map(probe,range(40)))
+    print('FOREGROUND Disk 40 write/read/delete batches, 4 clients p50/p95 ms',
+          round(statistics.median(times),1),round(times[37],1))
+    sys.exit(0)
 if sys.argv[1]=='verify':
     measure('Team-after-move-read',lambda:smb('Team','get payload /tmp/received','reader'),len(payload))
     assert out.read_bytes()==payload

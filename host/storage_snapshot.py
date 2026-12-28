@@ -1,5 +1,6 @@
 """Read-only physical disk inventory and optional local verification telemetry."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import stat
@@ -33,7 +34,27 @@ def progress(text, now):
                 temperature=int(temps[-1]) if temps else None)
 
 
-def continued(original, path, now):
+def log_digest(stream):
+    # Bound work in the sampler. Larger logs remain visible without a review badge.
+    stream.seek(0)
+    raw = stream.read(1024*1024+1)
+    return hashlib.sha256(raw).hexdigest() if len(raw)<=1024*1024 else None
+
+
+def reviewed(check, cfg, slots, hashes):
+    """Local operator annotation only. Never changes the verifier's state."""
+    note = cfg.get('verificationReview')
+    if not isinstance(note,dict) or not check or check.get('state')!='review':
+        return False
+    slot = note.get('slot')
+    return (slot in ('disk1','disk2') and slots.get(slot,{}).get('online') is True
+            and note.get('uuid') == cfg['bindings'][slot]['uuid']
+            and note.get('job') == cfg.get('verificationJob') == cfg.get('verificationResume')
+            and note.get('completedAt') == check['at'] and note.get('bytes') == check['total']
+            and len(hashes)==2 and all(hashes) and note.get('sha256')==hashes)
+
+
+def continued(original, path, now, hashes=None):
     """Display-only telemetry. Never treat a user log as a trusted PASS."""
     if not original or original['state'] != 'stopped' or original['phase'] != 'READ_VERIFY':
         return original
@@ -46,7 +67,9 @@ def continued(original, path, now):
         if 'SENTINELS_OK start/checkpoint/end' not in head:
             return original
         stream.seek(max(0, st.st_size-32768))
-        sample = progress(stream.read().decode('ascii','replace'), now)
+        sample = progress(stream.read(32768).decode('ascii','replace'), now)
+        if hashes is not None:
+            hashes.append(log_digest(stream))
     if (not sample or sample['at'] <= original['at'] or sample['total'] != original['total']
             or sample['phase'] not in ('READ_VERIFY','PASS')
             or sample['done'] < original['done']-2**30):
@@ -74,6 +97,7 @@ def snapshot():
     except (OSError, ValueError, KeyError, plistlib.InvalidFileException, subprocess.SubprocessError):
         pass
     cfg = {}
+    hashes = []
     try:
         cfg = json.loads((ROOT / 'local/storage.json').read_text())
         job = cfg.get('verificationJob', '')
@@ -83,8 +107,10 @@ def snapshot():
                 with log.open('rb') as src:
                     src.seek(max(0, log.stat().st_size - 32768))
                     result['check'] = progress(src.read().decode('ascii', 'replace'), time.time())
+                    if cfg.get('verificationReview'):
+                        hashes.append(log_digest(src))
                 if cfg.get('verificationResume') == job:
-                    result['check'] = continued(result['check'], ROOT/'storage-runtime'/(job+'.read.log'), time.time())
+                    result['check'] = continued(result['check'], ROOT/'storage-runtime'/(job+'.read.log'), time.time(), hashes if hashes else None)
     except (OSError, ValueError, AttributeError, TypeError):
         pass
     try:
@@ -97,9 +123,10 @@ def snapshot():
                 k: volumes[k]['uuid'] for k,v in slots.items() if v['online']}}
             plan = ROOT/'data/shares.json'
             if plan.exists():
-                import hashlib
                 guard['planHash'] = hashlib.sha256(plan.read_bytes()).hexdigest()
             atomic(ROOT / 'stats/guard/check.json', guard)
+        if reviewed(result['check'], cfg, slots, hashes):
+            result['check']['reviewed'] = True
         if result['disks']:
             health(result['disks'], cfg)
         if volumes:

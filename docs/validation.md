@@ -63,3 +63,7 @@ INTERNAL_APFS_LAB="$CACHE_MOUNT" CACHE_LAB_UUID="$CACHE_UUID" \
 EXTERNAL_APFS_LAB="$DISK_MOUNT" DISK_LAB_UUID="$DISK_UUID" \
 python3 -B scripts/check-files.py
 ```
+
+实盘 TierFS 用例还会在一个目录被拆到两层后，验证 SMB 使用不同大小写重新打开、目录的实际拼写、合并枚举和扩展属性、权限、时间戳。后面三类元数据检查从容器内的 FUSE 挂载点调用，不能替代 Finder 的资源叉测试。
+
+可以给上述负载测试设置 `TIER_LAB_MOVE_MIB=96 TIER_MIXED_IO=1`。测试先写四个 32 MiB 文件，确认出现转存临时文件后，再用四个 SMB 客户端对直接写盘的共享执行 40 组写入、读取和删除。分别记录转存净速率和前台批次延迟。仅在前台批次都在转存期间结束、内容复核通过时比较不同限速。此选项限定为 TierFS 和 64 至 128 MiB/s。复制和回读复核都消耗限速额度。
