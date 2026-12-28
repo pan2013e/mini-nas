@@ -90,6 +90,23 @@ def inventory():
             if not d.get('OSInternal') and re.fullmatch(r'disk\d+', d['DeviceIdentifier'])]
 
 
+def refresh_guard(root, volumes, slots):
+    # Serialize the hash read with the write, including a concurrent sampler
+    # that began before a policy switch. Never accept a hash from the browser.
+    import fcntl
+    from drive_state import atomic
+    folder=root/'stats/guard'
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with (folder/'sample.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        guard={'at':int(time.time()),'volumes':{
+            k:volumes[k]['uuid'] for k,v in slots.items() if v['online']}}
+        plan=root/'data/shares.json'
+        if plan.exists():guard['planHash']=hashlib.sha256(plan.read_bytes()).hexdigest()
+        atomic(folder/'check.json',guard)
+        return guard
+
+
 def snapshot():
     result = {'disks': None, 'check': None}
     try:
@@ -114,17 +131,12 @@ def snapshot():
     except (OSError, ValueError, AttributeError, TypeError):
         pass
     try:
-        from drive_state import bound, health, atomic
+        from drive_state import bound, health
         volumes = cfg.get('bindings', {})
         slots = bound(volumes)
         result['slots'] = slots
         if volumes:
-            guard = {'at': int(time.time()), 'volumes': {
-                k: volumes[k]['uuid'] for k,v in slots.items() if v['online']}}
-            plan = ROOT/'data/shares.json'
-            if plan.exists():
-                guard['planHash'] = hashlib.sha256(plan.read_bytes()).hexdigest()
-            atomic(ROOT / 'stats/guard/check.json', guard)
+            guard=refresh_guard(ROOT,volumes,slots)
         if reviewed(result['check'], cfg, slots, hashes):
             result['check']['reviewed'] = True
         if result['disks']:

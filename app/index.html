@@ -1101,6 +1101,20 @@ SOFTWARE.
           </section>
           <article class="policyPanel">
             <div class="row"><h2>目录策略</h2></div>
+            <section id="shareRollout" hidden>
+              <div class="sharePhase" role="status" aria-live="polite">
+                <b id="sharePhase"></b>
+                <span id="shareProgress"></span>
+              </div>
+              <div class="shareCommands">
+                <button id="withdrawShare" hidden>取消等待</button>
+                <button id="publishShares" hidden>应用当前策略</button>
+              </div>
+              <details id="shareDiff" hidden>
+                <summary>查看本次申请</summary>
+                <div id="shareProposal"></div>
+              </details>
+            </section>
             <div id="policies"></div>
           </article>
           <div class="summaryGrid">
@@ -1111,7 +1125,7 @@ SOFTWARE.
               </div>
               <progress max="32" value="0" id="allocated"></progress>
               <p>
-                预算仅用于规划，不会预留空间。当前保存为草稿，只有勾选导出并授权的目录才进入 Samba 预览。
+                预算仅用于规划，不预留空间。<span id="shareHelp">当前保存为草稿，仅导出已授权的目录。</span>
               </p>
             </div>
             <div class="box storageSummary" id="fileTasks" hidden>
@@ -1286,7 +1300,7 @@ SOFTWARE.
                     <dt>文件共享</dt>
                     <dd>见「存储与共享」的端口状态</dd>
                     <dt>缓存转存</dt>
-                    <dd>需要单独批准和启用维护任务</dd>
+                    <dd>按已应用的目录策略和本机维护任务执行</dd>
                     <dt>文件权限</dt>
                     <dd>可规划和检查。启用后由 Samba 和磁盘文件系统执行。</dd>
                   </dl>
@@ -1457,7 +1471,7 @@ SOFTWARE.
             <option value="stage">优先写入缓存，定时移入硬盘</option>
           </select></label
         >
-        <label id="targetField" hidden>目标数据盘（规划）
+        <label id="targetField" hidden>目标数据盘
           <select id="diskTarget">
             <option value="disk1">数据盘 1</option>
             <option value="disk2">数据盘 2</option>
@@ -1496,6 +1510,7 @@ SOFTWARE.
           <div id="members"></div>
         </div>
         <input type="hidden" id="rw" /><input type="hidden" id="ro" />
+        <small id="shareEditHelp" hidden>保存后由 Mac 核验并应用。已有 SMB 连接时会等待空闲，删除策略只取消管理和导出，保留磁盘文件。</small>
         <p id="alert" role="alert"></p>
         <div class="row">
           <button type="button" id="del">

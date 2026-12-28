@@ -147,7 +147,9 @@ async function api(path, data = {}, imageSession) {
     const version=routing;
     const password=await stepUp("确认管理操作",({
       "users/save":"保存 Samba 账号和权限变更",
-      save:"修改共享导出、访问权限或删除目录策略",
+      save:plan?.apply ? (data.remove?"移除目录策略并取消导出，磁盘文件会保留":"保存并应用目录及访问权限，SMB 有连接时等待空闲") : "修改共享导出、访问权限或删除目录策略",
+      "files/apply":"重新核验并应用共享策略，文件服务将在空闲时切换",
+      "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
       "settings/save":"更改访问权限或服务检测目标",
     })[path]||"请再次输入管理员密码");
@@ -1659,7 +1661,7 @@ function drawFileTasks(status) {
   const approved = status?.revision === plan.revision && status?.ready;
   const label = Date.now() < backupQueuedUntil ? "pending" : status?.backup;
   $("fileBackup").disabled =
-    !approved || !selected.length || ["pending", "running"].includes(label);
+    !approved || !selected.length || plan.apply?.pending || ["pending", "running"].includes(label);
   const note = {
     pending: "已提交，等待本机处理",
     running: "备份中",
@@ -1711,6 +1713,84 @@ if ($("fileBackup"))
       put("fileTaskStatus", e.message);
     }
   };
+let shareTimer, sharePosting=false;
+function watchApplication(){
+  clearTimeout(shareTimer);
+  if(!plan?.apply?.pending||$("shares").hidden||!session)return;
+  const gen=routing, id=plan.apply.id;
+  shareTimer=setTimeout(async()=>{
+    if(gen!==routing||$("shares").hidden||!session)return;
+    try{
+      const next=await api("shares");
+      if(gen!==routing||plan?.apply?.id!==id||sharePosting)return;
+      plan=next;
+      if(next.apply?.pending)drawApplication();
+      else {draw();void updateDrives();}
+    }catch{
+      if(gen===routing)put("shareProgress","暂时无法获取进度，正在重试。");
+    }finally{if(gen===routing)watchApplication();}
+  },plan.apply.state==="waiting"?4000:1400);
+}
+function drawApplication(){
+  const panel=$("shareRollout"),job=plan?.apply;
+  if(!panel)return;
+  panel.hidden=!job;
+  $("new").disabled=!!job?.pending;
+  for(const b of $("policies").querySelectorAll("button"))b.disabled=!!job?.pending;
+  put("shareHelp",job?"只有勾选导出并授权的目录才可通过 SMB 访问。":"当前仅保存草稿，需在本机审批后生效。");
+  if(!job){clearTimeout(shareTimer);return;}
+  const phase=job.state;
+  const messages={
+    idle:"网页应用已启用",queued:"等待 Mac 接收",checking:"正在核验",
+    waiting:"等待空闲",switching:"正在应用",restoring:"正在恢复",
+    interrupted:"等待恢复",cancelled:"已取消",failed:"未能应用",expired:"请求已过期",
+    partial:"部分生效",done:"已应用"
+  };
+  panel.dataset.state=phase;
+  put("sharePhase",messages[phase]||"状态未知");
+  let note=job.message||"保存后自动核验并应用，无需执行终端命令。";
+  if(phase==="queued")note="已提交，正在等待本机处理。可离开页面，任务会继续。";
+  if(job.cancelling)note="正在请求取消，已进入切换的任务将继续完成。";
+  if(phase==="done")note="第 "+job.revision+" 版 · "+(job.published.length?"上次发布了 "+job.published.length+" 个 SMB 共享。":"没有导出到 SMB 的目录。");
+  if(phase==="partial")note+=" 已发布 "+job.published.join("、");
+  put("shareProgress",note);
+  const cancel=$("withdrawShare"),apply=$("publishShares");
+  cancel.hidden=!["queued","checking","waiting"].includes(phase);
+  cancel.disabled=sharePosting||!!job.cancelling;
+  const retry=["failed","expired"].includes(phase);
+  apply.hidden=!!job.pending||(!plan.shares.length&&!retry);
+  apply.disabled=sharePosting;
+  apply.textContent=retry?"重试应用":phase==="idle"?"应用并启动":"重新应用";
+  $("shareDiff").hidden=!job.proposal;
+  const list=$("shareProposal");
+  list.replaceChildren();
+  if(job.proposal){
+    if(!job.proposal.length)list.append(el("p","移除全部目录策略并停止 SMB，共享文件会保留。"));
+    for(const r of job.proposal){
+      const rule=!r.exportSMB?"仅本机":"读写 "+(r.rw||"无")+" · 只读 "+(r.ro||"无");
+      const schedule=r.mode==="stage"?" · 每日 "+String(r.hour).padStart(2,"0")+":00":"";
+      list.append(el("p",r.name+" · "+targetName(r)+" · "+rule+schedule));
+    }
+    for(const r of plan.shares){
+      if(!job.proposal.some(x=>x.name===r.name))list.append(el("p","移除策略，保留文件 · "+r.name));
+    }
+  }
+  watchApplication();
+}
+async function submitApplication(cancel){
+  if(sharePosting||savingShare||!plan?.apply)return;
+  const gen=routing,job=plan.apply;
+  sharePosting=true;drawApplication();
+  try{
+    const retry=["expired","failed"].includes(job.state);
+    const next=await api(cancel?"files/cancel":"files/apply",
+      cancel?{id:job.id}:{revision:plan.revision,retry:retry?job.id:undefined});
+    if(gen===routing){plan=next;draw();}
+  }catch(e){if(gen===routing)notify(e.message);}
+  finally{sharePosting=false;if(gen===routing)drawApplication();}
+}
+if($("publishShares"))$("publishShares").onclick=()=>submitApplication(false);
+if($("withdrawShare"))$("withdrawShare").onclick=()=>submitApplication(true);
 function draw() {
   drawFileTasks(null);
   $("config").hidden = true;
@@ -1718,6 +1798,7 @@ function draw() {
   put("budget", "缓存预算已分配 " + total + " / " + settings.cacheGiB + " GiB");
   $("allocated").value = total;
   shareRows(plan, false);
+  drawApplication();
 }
 $("new").onclick = () => edit(-1);
 for (let n = 0; n < 24; n++)
@@ -1762,6 +1843,7 @@ $("mode").onchange = () => {
   showThreshold();
 };
 function edit(i) {
+  if(plan?.apply?.pending)return notify("正在等待应用。可以先取消等待再修改。");
   index = i;
   const r = plan.shares[i] || {};
   for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
@@ -1789,6 +1871,16 @@ function edit(i) {
   $("del").hidden = i < 0;
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
   put("alert", "");
+  const integrated=!!plan.apply;
+  if($("shareEditHelp"))$("shareEditHelp").hidden=!integrated;
+  $("edit").querySelector(".primary").textContent=integrated?"保存并应用":"保存草稿";
+  $("del").textContent=integrated?"移除策略":"删除策略";
+  for(const key of ["name","mode","diskTarget"]){
+    if($(key))$(key).disabled=integrated&&i>=0;
+  }
+  if($("shareEditHelp")&&integrated)$("shareEditHelp").textContent=i<0
+    ?"保存后由 Mac 核验并应用。仅已勾选导出的目录将通过 SMB 提供访问。"
+    :"目录名、存储模式和磁盘已固定。可修改导出、权限及转存设置。移除策略会取消导出，保留磁盘文件。";
   guardForm($("edit"));
   $("editor").showModal();
   $("exportSMB").checked = r.exportSMB === true;
@@ -1840,7 +1932,7 @@ $("preview").onclick = async () => {
     const result = await api("preview");
     put(
       "config",
-      "# testparm 校验通过 · 未启用 · 仅包含已勾选导出且有有效授权的目录" +
+      "# testparm 校验通过 · 当前策略预览 · 仅包含已勾选导出且有有效授权的目录" +
         (result.omitted.length
           ? "\n# 无启用账号，已排除 " + result.omitted.join("、")
           : "") +

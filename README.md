@@ -17,7 +17,7 @@
 
 [代码审查指南](docs/review.md) 说明设计意图、权限边界和故障预期。[验证清单](docs/validation.md) 列出可在隔离环境中重现的检查。
 
-准备提供文件服务时，先阅读[绑定、审批和首次启动](docs/storage.md)以及[日志与本地统计](docs/observability.md)。管理页保存的是草稿，SMB 由独立服务执行已批准的策略。
+准备提供文件服务时，先阅读[绑定、审批和首次启动](docs/storage.md)以及[日志与本地统计](docs/observability.md)。基础部署只保存草稿。启用[网页应用共享策略](docs/storage.md#网页应用共享策略)后，root 在网页确认即可由 Mac 审批并按需启动独立的 Samba 服务。
 
 ## 配置化安装
 
@@ -240,6 +240,8 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 ### 存储与共享
 
 ![目录导出示例](docs/folders.png)
+
+启用网页应用的站点可在「存储与共享」新建或编辑目录，勾选 SMB 导出并选择账号后点击「保存并应用」，再次输入管理中心 root 密码。有人连接时原权限继续有效，网页显示「等待空闲」，可取消。待连接断开后自动切换。以页面的应用结果和已发布目录为准。移除策略不会删除磁盘文件。
 
 详见[SMB 客户端行为与验收](docs/smb-contract.md)。共享内的文件保持统一路径，普通用户无需选择缓存或硬盘。
 

@@ -115,6 +115,17 @@ const path = require("node:path");
         if (u.origin !== "https://storage.test") return r.abort();
         const key = u.pathname.slice(1);
         if (r.request().method() === "POST") {
+          if (key==="save" && plan.apply) {
+            const proposal=r.request().postDataJSON();
+            if(!proposal.confirmation)return r.fulfill({status:428,json:{}});
+            plan.apply={id:"fixture",pending:true,state:"waiting",message:"仍有 SMB 连接，空闲后自动应用。",
+              revision:plan.revision+1,proposal:[...plan.shares,proposal]};
+            return r.fulfill({json:plan});
+          }
+          if(key==="files/cancel"){
+            plan.apply={state:"cancelled",pending:false,message:"已取消"};
+            return r.fulfill({json:plan});
+          }
           if (key === "save") {
             const item = r.request().postDataJSON();
             item.size = Number(item.size);
@@ -249,6 +260,35 @@ const path = require("node:path");
       await page.goto("https://storage.test/storage");
       await page.waitForSelector("#fileTaskStatus");
       assert.match(await page.innerText("#fileTaskStatus"), /已过期，未执行/);
+      plan.apply={state:"idle",pending:false};
+      await page.reload();
+      await page.waitForSelector("#shareRollout");
+      await page.click("#new");
+      assert.equal(await page.innerText("#edit .primary"),"保存并应用");
+      await page.click("#name");
+      await page.fill("#name","收件箱");
+      await page.click("#edit .primary");
+      await page.click("#stepPassword");
+      await page.fill("#stepPassword","example-only");
+      await page.click("#stepUp .primary");
+      await page.waitForSelector("#withdrawShare");
+      assert.equal(await page.innerText("#sharePhase"),"等待空闲");
+      assert(await page.isDisabled("#new"));
+      await page.click("#shareDiff summary");
+      assert.match(await page.innerText("#shareProposal"),/收件箱/);
+      assert.equal(await page.locator("#policies .shareRow").count(),1);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(process.env.CAPTURE_DIR)await page.screenshot({path:path.join(process.env.CAPTURE_DIR,"waiting-"+width+".png")});
+      await page.click("#withdrawShare");
+      await page.waitForFunction(()=>document.querySelector("#sharePhase").textContent==="已取消");
+      assert(await page.isEnabled("#new"));
+      plan.apply={id:"fixture2",state:"switching",pending:true};
+      await page.reload();
+      await page.waitForSelector("#shareRollout");
+      plan.apply={id:"fixture2",state:"done",revision:2,pending:false,published:["家庭照片"]};
+      plan.revision=2;
+      await page.waitForFunction(()=>document.querySelector("#sharePhase").textContent==="已应用");
+      assert(await page.isEnabled("#new"));
       if (width === 1280 && process.env.CAPTURE_DIR) {
         const gb=2**30;
         Object.assign(host,{ram:16*gb,used:6.1*gb,cpu:.15,gpu:.08,watts:8.4,fan:1720,
@@ -265,6 +305,7 @@ const path = require("node:path");
           samples:Array.from({length:60},(_,i)=>[12+4*Math.sin(i*.8)+19*Math.pow(Math.sin(i*.17),8),30+4*Math.sin(i*.21)])});
         status.containers=["console","photos","library"].flatMap(project=>
           ["web","worker","db"].map(service=>({...status.containers[0],name:project+"-"+service+"-1",project,service})));
+        plan.apply.published=["家庭照片","影片"];
         plan.shares=[
           {name:"家庭照片",mode:"stage",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:16,minFreeGiB:4,hour:2},
           {name:"影片",mode:"direct",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:0},

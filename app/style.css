@@ -1456,6 +1456,27 @@ main section.row:first-child small {
 }
 
 /* ---------- Storage ---------- */
+#shareRollout {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 20px;
+  padding:12px 0; border-bottom:1px solid var(--rule);
+}
+.sharePhase {flex:1 1 300px;min-width:0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.sharePhase b {color:var(--ink);display:inline-block;margin-right:10px}
+.sharePhase b::before {
+  content:"";display:inline-block;width:7px;height:7px;border-radius:50%;
+  background:currentColor;margin-right:7px;vertical-align:2px
+}
+#shareRollout[data-state="done"] b {color:var(--ok)}
+#shareRollout:is([data-state="waiting"],[data-state="partial"]) b {color:var(--warn)}
+#shareRollout:is([data-state="expired"],[data-state="failed"],[data-state="interrupted"]) b {color:var(--danger)}
+.shareCommands {display:flex;flex-wrap:wrap;gap:6px}
+.shareCommands:has(>button[hidden]+button[hidden]) {display:none}
+.shareCommands button {min-height:30px;padding:4px 11px;font-size:12px}
+#shareDiff {flex-basis:100%;min-width:0;font-size:13px;color:var(--muted)}
+#shareDiff summary {cursor:pointer;width:fit-content}
+#shareProposal p {margin:5px 0;overflow-wrap:anywhere}
+#shareEditHelp {line-height:1.55}
+
 .policyPanel,
 .drivePanel {
   margin-bottom: 16px;

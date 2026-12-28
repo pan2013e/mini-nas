@@ -183,8 +183,7 @@ def state_ref(project, fresh=False):
     return hashlib.sha256(json.dumps([name,meta['CreatedAt'],label]).encode()).hexdigest()
 
 
-def approve(cfg, revision):
-    raw=PLAN.read_bytes()
+def build_approval(cfg, revision, raw, *, web=False):
     plan=json.loads(raw)
     require(plan['revision']==revision,'policy changed')
     ids=cfg['bindings']
@@ -199,10 +198,15 @@ def approve(cfg, revision):
     else:
         require(not (RUN/'files.json').exists() and not (POLICY/'shares.json').exists(),
                 'missing prior approval')
+    # Preserve the identity and placement of directories initialized by an
+    # unsuccessful web change. A retry must not adopt an unrelated folder.
+    reserved=read(RUN/'web-reserved.json') if (RUN/'web-reserved.json').exists() else {}
+    for key,pin in reserved.get('pins',{}).items():
+        pins.setdefault(key,pin)
     known=set(pins)
     plan['shares']=place(plan['shares'],current,pins)
-    require(plan['shares'],'empty plan')
-    slots=set()
+    require(plan['shares'] or (web and previous),'empty plan')
+    slots=set() if plan['shares'] else set(previous['uuids'])
     for r in plan['shares']:
         slots.add(r['target'])
         if r['mode']=='stage': slots.add('cache')
@@ -221,6 +225,7 @@ def approve(cfg, revision):
     ZoneInfo(settings['timeZone'])
     cap=settings['cacheGiB']
     require(type(cap) is int and 0<cap<=read(ROOT/'local/console.json')['cacheGiB'],'invalid cache limit')
+    require(sum(row['size'] for row in plan['shares'])<=cap,'invalid cache limit')
     binding=dict(approvedRevision=revision,pins=pins,planHash=hashlib.sha256(raw).hexdigest(),
                  cacheGiB=cap,timeZone=settings['timeZone'],volumes={k:ids[k]['token'] for k in slots},
                  uuids={k:ids[k]['uuid'] for k in slots})
@@ -240,13 +245,23 @@ def approve(cfg, revision):
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
                 KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
     spec=manifest(dict(cfg,_viewCount=sum(bool(r['exportSMB']) for r in plan['shares'])),slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
-    ref=state_ref(cfg['project'],fresh=not previous)
-    require(previous.get('stateRef',ref)==ref,'state volume replaced')
+    ref=state_ref(cfg['project'],fresh=not previous and not reserved)
+    require(previous.get('stateRef',ref)==ref and reserved.get('stateRef',ref)==ref,
+            'state volume replaced')
     binding['stateRef']=ref
+    return plan,binding,spec
+
+
+def publish(plan,binding,spec):
     remember(RUN, False)
     atomic(POLICY/'shares.json',plan)
     atomic(POLICY/'bindings.json',binding)
     atomic(RUN/'files.json',spec)
+
+
+def approve(cfg, revision):
+    plan,binding,spec=build_approval(cfg,revision,PLAN.read_bytes())
+    publish(plan,binding,spec)
     print('Approved',revision,{r['name']:(r['target'],r.get('secondary')) for r in plan['shares']})
 
 
@@ -291,7 +306,7 @@ def cli():
     bindcmd.add_argument('slot',choices=SLOTS)
     bindcmd.add_argument('path')
     bindcmd.add_argument('uuid')
-    for k in ['status','metrics','start','stop','maintain','recover','tick']:sub.add_parser(k)
+    for k in ['status','metrics','start','stop','maintain','recover','tick','apply-web','serve-web']:sub.add_parser(k)
     sub.add_parser('approve').add_argument('revision',type=int)
     sub.add_parser('backup').add_argument('--name')
     check=sub.add_parser('verify-write')
@@ -310,18 +325,37 @@ def cli():
     if action=='status':
         print(json.dumps(bound(cfg.get('bindings',{})),indent=2))
         return
+    if action=='serve-web':
+        if cfg.get('webApply') is not True:return
+        from storage_apply import serve
+        serve(ROOT,RUN)
+        return
+    if action=='apply-web':
+        if cfg.get('webApply') is not True:return
+        from storage_apply import needed, process
+        if not needed(ROOT,RUN):return
+    if action=='tick' and cfg.get('webApply') is True and not (RUN/'files.json').exists():
+        return
     RUN.mkdir(exist_ok=True,mode=0o700)
     # Only stop may interrupt the long online phase. Keep all other jobs,
     # especially approval and offline maintenance, serialized throughout.
     if action!='stop':
         job_lock=(RUN/'job.lock').open('a')
-        fcntl.flock(job_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            fcntl.flock(job_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            if action=='apply-web':return
+            raise
     lock=(RUN/'controller.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     if action=='bind':
         bind(cfg,args.slot,args.path,args.uuid)
         return
     require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,60}',cfg['project']),'invalid project')
+    if action=='apply-web':
+        process(sys.modules[__name__],cfg)
+        return
+    require(not (RUN/'web-switch.json').exists() or action=='stop','unresolved share change')
     def run(*cmd, capture=False):
         a=command(cfg,*cmd)
         if capture:return subprocess.check_output(a,text=True).strip()

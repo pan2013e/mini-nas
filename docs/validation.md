@@ -106,3 +106,7 @@ sh storage/tierfs/check.sh
 ## 更新 README 示例图
 
 在安装了测试依赖和 Chrome 的独立副本中，先用 `captures=$(mktemp -d)` 创建临时目录，再用 `CAPTURE_DIR="$captures" node scripts/check-storage-ui.cjs` 生成多种尺寸的预览。核对其中的 `dashboard.png` 和 `folders.png` 后只更新这两张示例图。页面和接口均来自本地模拟，禁止用真实部署的截图替代。
+
+## 网页审批与应用
+
+在独立测试副本安装 app 依赖，构建上面的 `integration` 和 `runtime-names` 镜像。用 `TEST_RUNTIME=lab-files:names bash scripts/check-share-api.sh` 检查临时管理会话、二次确认、Samba 预览和队列。用 `TEST_RUNTIME=lab-files:names python3 -B scripts/check-web-apply.py` 验证首次发布、保留打开文件、取消等待、空闲后改只读、拒绝离线盘、失败恢复、中断恢复、关闭最后一个导出与保留数据。脚本使用独立卷、合成账号和内部网络，不发布主机端口。物理盘识别由模拟槽位替代。用 `node scripts/check-storage-ui.cjs` 检查不同宽度下的确认、等待与自动刷新。

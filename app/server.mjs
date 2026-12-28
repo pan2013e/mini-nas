@@ -5,7 +5,8 @@ const clipboard = bridge(),
   media = mediaBridge();
 import { readConfig, mayRequest } from "./policy.mjs";
 import fs from "node:fs";
-import { load, update } from "./shares.mjs";
+import { load, propose, update } from "./shares.mjs";
+import * as deployment from "./share-apply.mjs";
 import net from "node:net";
 import { Writable } from "node:stream";
 import os from "node:os";
@@ -570,6 +571,8 @@ async function handle(req, res) {
     ["/settings/save", "settings"],
     ["/save", "shares"],
     ["/files/backup", "fileBackup"],
+    ["/files/apply", "shareApply"],
+    ["/files/cancel", "shareCancel"],
     ["/users/save", "users"],
     ["/desktop/enroll", "enroll"],
     ["/trust/revoke", "revoke"],
@@ -636,8 +639,10 @@ async function handle(req, res) {
   }
   const id = sessionId(req);
   if (!active(id, req)) return send(401, {});
+  const webShares=(url==="/save"||url==="/files/apply") && deployment.enabled();
   const elevated = url==="/manage" || url==="/users/save" ||
-    (url==="/save" && (data.exportSMB || data.remove || load().shares[data.index]?.exportSMB)) ||
+    url==="/files/apply" || url==="/files/cancel" ||
+    (url==="/save" && (webShares || data.exportSMB || data.remove || load().shares[data.index]?.exportSMB)) ||
     (url==="/settings/save" && ((!ui.desktop && data.desktop) ||
       (ui.autoConsoleBackup && !data.autoConsoleBackup) ||
       ui.locked.some(n=>!data.locked?.includes(n)) ||
@@ -892,6 +897,7 @@ async function handle(req, res) {
     }
   }
   if (url === "/files/backup") {
+    if(deployment.application()?.pending)return send(409,{error:"请等待目录策略应用完成。"});
     if (!(await verifyRoot(req, id, data.current)))
       return send(403, { error: "请重新验证 root 密码。" });
     const plan = load(),
@@ -919,13 +925,15 @@ async function handle(req, res) {
     });
     return send(200, { queued: true });
   }
-  if (url === "/shares") return send(200, load());
-  if (["/users", "/users/save", "/preview", "/save"].includes(url)) {
-    const write = url.endsWith("/save");
+  if (url === "/shares") return send(200, deployment.shareView());
+  if (["/users", "/users/save", "/preview", "/save", "/files/apply", "/files/cancel"].includes(url)) {
+    const write = url.endsWith("/save") || url.startsWith("/files/");
     if (write && (editing || checking))
       return send(409, { error: "有操作正在进行，请稍后重试。" });
     if (write) editing = true;
     try {
+      if (url==="/files/cancel")return send(200,deployment.cancel(data.id));
+      if (url==="/files/apply"&&!webShares)return send(403,{error:"未启用网页应用。"});
       if (url === "/users") return send(200, await broker("/list", {}));
       if (
         url === "/users/save" &&
@@ -946,20 +954,24 @@ async function handle(req, res) {
             limit: ui.cacheGiB,
           }),
         );
-      const { users } =
-        data.exportSMB === true && !data.remove
-          ? await broker("/list", {})
-          : { users: [] };
+      const web=webShares;
+      const { users } = web || (data.exportSMB === true && !data.remove)
+          ? await broker("/list", {}) : { users: [] };
       if (!active(id, req)) return send(401, {});
+      const members=users.map(u=>u.login);
       pending = null;
-      return send(
-        200,
-        update(
-          data,
-          ui.cacheGiB,
-          users.map((u) => u.login),
-        ),
-      );
+      if(web!==deployment.enabled())throw Error("存储配置已变更，请刷新后重试。");
+      if(!web)return send(200,update(data,ui.cacheGiB,members));
+      if(url==="/save"&&!data.remove&&data.index>=0&&load().shares[data.index]?.name!==data.name)
+        throw Error("现有目录不能通过编辑策略重命名。");
+      const next=url==="/files/apply"?deployment.retry(data,ui.cacheGiB):propose(data,ui.cacheGiB,members);
+      const shares=next.shares.filter(r=>r.exportSMB);
+      if(shares.length){
+        const preview=await broker("/preview",{shares,limit:ui.cacheGiB});
+        if(preview.omitted.length)throw Error("以下目录没有可用的已启用账号，请修改授权或关闭导出。"+preview.omitted.join("、"));
+      }
+      if(!active(id,req))return send(401,{});
+      return send(200,deployment.enqueue(next));
     } catch (e) {
       return send(400, {
         error:

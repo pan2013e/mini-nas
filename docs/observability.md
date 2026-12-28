@@ -40,6 +40,9 @@ python3 -B host/storagectl.py metrics
 | `data/audit.json` | 最近 500 条管理操作，包含操作对象等本地信息，不是 SMB 文件访问明细 |
 | `data/notifications.json`、`data/incidents.json` | 最近 200 条通知、当前告警状态 |
 | `storage-runtime/last-move.json` | 宿主控制器上一次有结果的在线转存汇总，按目录区分移动、占用、近期修改、冲突、隔离或未发布 |
+| `data/share-apply/request.json`、`cancel.json` | 仅启用网页应用后使用，最后一份策略申请及取消标记，包含目录名和权限 |
+| `stats/share-apply.json` | 当前请求状态、状态更新时间、结果消息及已发布的共享名称。管理审计中的提交成功仅表示申请被接受 |
+| `storage-runtime/web-switch.json`、`web-reserved.json` | 切换中断时的旧策略与新建目录绑定保留记录。切勿手动清除 |
 | `data/files-request.json`、`storage-runtime/last-backup.json` | 最近的手动目录备份请求和已领取请求的运行结果。十分钟未领取会过期 |
 | `storage-runtime/policy/`、`storage-runtime/files.json` | 已批准的部署策略与 Compose 清单，不是可丢弃的日志 |
 

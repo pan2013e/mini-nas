@@ -128,7 +128,7 @@ export function validate(rows, limit = 32) {
     };
   });
 }
-export function update(data, limit = 32, members = []) {
+export function propose(data, limit = 32, members = []) {
   const obj = load(),
     rows = obj.shares;
   check(obj.revision === data.revision, "策略已在其他页面更新，请刷新页面");
@@ -160,6 +160,10 @@ export function update(data, limit = 32, members = []) {
     for (const user of users(row.rw + " " + row.ro))
       check(members.includes(user), "请先创建 SMB 账号，再为它分配共享权限。");
   }
+  return next;
+}
+export function update(data, limit = 32, members = []) {
+  const next=propose(data,limit,members);
   persist(file, next);
   return { ...next, diskTargets: true };
 }
