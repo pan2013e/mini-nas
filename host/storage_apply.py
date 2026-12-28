@@ -46,7 +46,19 @@ def serve(root,run):
     def call(action):
         subprocess.run([sys.executable,'-B',str(root/'host/storagectl.py'),action],check=True)
     if needed(root,run):
-        call('apply-web')
+        inbox,out=paths(root)
+        before=request(inbox)
+        try:
+            call('apply-web')
+        except (subprocess.CalledProcessError,OSError):
+            # A child may fail before reaching process(). Don't leave a
+            # permanently queued request or overwrite a cutover's journal.
+            if not (run/'web-switch.json').exists() and request(inbox)==before:
+                previous=request(out)
+                if previous.get('id')!=before.get('id') or previous.get('state') not in TERMINAL:
+                    atomic(out,dict(id=before.get('id'),at=int(time.time()),state='failed',
+                                    message='存储任务未能启动，请检查本机服务后重试。'))
+            raise
         if needed(root,run) and request(paths(root)[1]).get('state')!='waiting':return
     if not (run/'files.json').is_file():return
     marker=run/'web-tick.json'
@@ -146,6 +158,8 @@ def start(ctl,cfg,plan,binding,prepare):
 
 
 def message(error):
+    if isinstance(error,PermissionError):
+        return 'Mac 拒绝访问存储目录，请检查可移动宗卷权限。'
     reason=str(error) if isinstance(error,ValueError) else ''
     for text,note in [
         ('stale request','当前版本已改变，请刷新后重试。'),
@@ -157,6 +171,7 @@ def message(error):
         ('existing layout','已固定的存储模式或磁盘需要独立迁移。'),
         ('untracked existing','磁盘上已有同名目录，未自动接管。'),
         ('state volume','文件状态卷身份异常，已停止应用。'),
+        ('container marker','OrbStack 无法核对存储目录，请检查磁盘和卷访问权限。'),
         ('marker','卷标记核验失败，请检查原卷。'),
         ('not ready','主机采样未就绪，请稍后重试。'),
         ('image unavailable','本机缺少已部署的文件服务镜像。')]:

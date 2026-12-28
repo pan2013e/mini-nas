@@ -1,4 +1,4 @@
-import sys,unittest,time,tempfile
+import sys,unittest,time,tempfile,shutil,subprocess
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host'))
 from storage_jobs import execute_request,request_id,read,task_state
@@ -23,6 +23,22 @@ class SingleUse(unittest.TestCase):
                 state=task_state(root,guard)
                 self.assertEqual((state['backup'],state['backupAt']),('expired',150))
                 self.assertFalse(execute_request(root,4,self.fail))
+
+    def test_launch_agent_entry(self):
+        # Run the actual CLI and its child, not just the imported handler.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'host').mkdir()
+            (root/'data').mkdir()
+            (root/'stats').mkdir()
+            for f in (Path(__file__).resolve().parents[1]/'host').glob('*.py'):
+                shutil.copyfile(f,root/'host'/f.name)
+            atomic(root/'local/storage.json',dict(project='lab-test',webApply=True))
+            atomic(root/'data/share-apply/request.json',dict(id='a'*32,at=int(time.time())-360))
+            subprocess.run([sys.executable,'-B',str(root/'host/storagectl.py'),'serve-web'],
+                           cwd=root,check=True,timeout=15)
+            self.assertEqual(read(root/'stats/share-apply.json')['state'],'expired')
+            self.assertFalse((root/'data/shares.json').exists())
 
     def test_claim(self):
         calls=[]

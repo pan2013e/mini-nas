@@ -42,7 +42,7 @@ def check(root):
     (root/'accounts').symlink_to(repo/'accounts',target_is_directory=True)
     (root/'storage').symlink_to(repo/'storage',target_is_directory=True)
     (root/'data/share-apply').mkdir(parents=True)
-    cfg=dict(webApply=True,project=project,addresses=['127.0.0.1'],bindings={},tierNameHints=True)
+    cfg=dict(webApply=True,volumeProbe="container",project=project,addresses=['127.0.0.1'],bindings={},tierNameHints=True)
     for slot in ['cache','disk1']:
         d=root/slot/'MiniNAS'
         d.mkdir(parents=True)
@@ -79,6 +79,15 @@ def check(root):
         return spec
     ctl.manifest=isolated
     app.runtime_image=lambda cfg:runtime
+    ctl.check_roots(cfg,{'cache','disk1'},probe=ctl.bound)
+    for names,token in [({'disk1':['.mini-nas-volume']},None),({},'0'*32)]:
+        copy=json.loads(json.dumps(cfg))
+        if token:copy['bindings']['disk1']['token']=token
+        try:ctl.check_roots(copy,{'disk1'},names,probe=ctl.bound)
+        except ValueError as err:
+            assert ('marker' if token else 'untracked') in str(err)
+        else:raise AssertionError('accepted bad slot')
+    print('PASS read-only root probe, wrong marker and name conflict')
     inbox,out=app.paths(root)
     def queue(op):
         js="""import {propose} from './shares.mjs';import * as api from './share-apply.mjs';

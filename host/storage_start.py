@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import time
 from pathlib import Path
 
@@ -12,6 +13,89 @@ from drive_state import atomic, bound
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+# Docker gets read-only bind mounts of the dedicated roots, not the volume
+# parents or deployment settings. Never pass marker values on the command line.
+_READ_ONLY = """
+import hashlib,json,os,stat,sys
+result={}
+for slot,names in json.load(sys.stdin).items():
+    path='/probe/'+slot
+    if not os.path.ismount(path) or not os.statvfs(path).f_flag & os.ST_RDONLY:
+        raise ValueError('read-only mount required')
+    root=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        marker=os.open('.mini-nas-volume',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=root)
+        with os.fdopen(marker,'rb') as f:
+            s=os.fstat(marker)
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_dev!=os.fstat(root).st_dev or s.st_size!=32:
+                raise ValueError('invalid volume marker')
+            result[slot]=hashlib.sha256(f.read(33)).hexdigest()
+        for name in names:
+            try:os.stat(name,dir_fd=root,follow_symlinks=False)
+            except FileNotFoundError:continue
+            sys.exit(42)
+    finally:os.close(root)
+print(json.dumps(result))
+"""
+
+
+def check_roots(cfg, slots, unused=None, probe=bound):
+    """Check marker and new names using the selected deployment backend."""
+    slots=sorted(slots)
+    names={k:(unused or {}).get(k,[]) for k in slots}
+    ids=cfg['bindings']
+    require(slots and set(slots)<={'cache','disk1','disk2'},'invalid slots')
+    for k in slots:
+        require(all(n and n not in ('.','..') and '/' not in n for n in names[k]),'bad folder')
+    mode=cfg.get('volumeProbe','native')
+    require(mode in ('native','container'),'invalid volumeProbe')
+    if mode=='container':
+        before=probe(ids)
+        args=['docker','run','-i','--rm','--pull','never','--network','none',
+              '--read-only','--cap-drop=ALL','--security-opt','no-new-privileges',
+              '--pids-limit','16','--memory','64m']
+        for k in slots:
+            require(before.get(k,{}).get('online'),'offline or low space')
+            base=Path(ids[k]['mount'])
+            root=base/'MiniNAS'
+            st=root.lstat()
+            require(stat.S_ISDIR(st.st_mode) and st.st_dev==base.stat().st_dev and ',' not in str(root),
+                    'unsafe marker root')
+            args.extend(['--mount',f'type=bind,src={root},dst=/probe/{k},readonly'])
+        from storage_apply import runtime_image
+        image=runtime_image(cfg)
+        r=subprocess.run(args+[image,'python3','-IB','-c',_READ_ONLY],input=json.dumps(names),
+                         text=True,capture_output=True,timeout=25)
+        require(r.returncode!=42,'untracked existing folder or volume alias')
+        require(r.returncode==0,'container marker check failed')
+        expected={k:hashlib.sha256(ids[k]['token'].encode()).hexdigest() for k in slots}
+        require(json.loads(r.stdout)==expected,'wrong volume marker')
+        after=probe(ids)
+        for k in slots:
+            require(after.get(k,{}).get('online') and
+                    before[k].get('physical')==after[k].get('physical'),'volume changed during check')
+        return
+    for slot in slots:
+        info=ids[slot]
+        token=info['token']
+        parent = Path(info['mount'])
+        fd = os.open(parent/'MiniNAS', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            require(os.fstat(fd).st_dev == parent.stat().st_dev, 'different filesystem')
+            marker = os.open('.mini-nas-volume', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                s = os.fstat(marker)
+                require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_dev == os.fstat(fd).st_dev
+                        and os.read(marker, 65) == token.encode(), 'missing or invalid volume marker')
+            finally:
+                os.close(marker)
+            for name in names[slot]:
+                try:os.stat(name,dir_fd=fd,follow_symlinks=False)
+                except FileNotFoundError:continue
+                raise ValueError('untracked existing folder or volume alias')
+        finally:os.close(fd)
 
 
 def admission(cfg, binding, lease, now=None, probe=bound):
@@ -28,19 +112,7 @@ def admission(cfg, binding, lease, now=None, probe=bound):
                 and lease['volumes'].get(slot) == uid, 'missing or replaced volume: '+slot)
         token = binding['volumes'][slot]
         require(info['token'] == token and len(token) == 32, 'wrong approved token')
-        parent = Path(info['mount'])
-        fd = os.open(parent/'MiniNAS', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            require(os.fstat(fd).st_dev == parent.stat().st_dev, 'different filesystem')
-            marker = os.open('.mini-nas-volume', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-            try:
-                s = os.fstat(marker)
-                require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_dev == os.fstat(fd).st_dev
-                        and os.read(marker, 65) == token.encode(), 'missing or invalid volume marker')
-            finally:
-                os.close(marker)
-        finally:
-            os.close(fd)
+    check_roots(cfg,ids,probe=probe)
 
 
 def fingerprint(runtime):

@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
-from storage_start import admission, remember, resume
+from storage_start import admission, check_roots, remember, resume
 import subprocess
 import sys
 import uuid
@@ -207,6 +207,7 @@ def build_approval(cfg, revision, raw, *, web=False):
     known=set(pins)
     plan['shares']=place(plan['shares'],current,pins)
     require(plan['shares'] or (web and previous),'empty plan')
+    unused={}
     slots=set() if plan['shares'] else set(previous['uuids'])
     for r in plan['shares']:
         slots.add(r['target'])
@@ -214,11 +215,8 @@ def build_approval(cfg, revision, raw, *, web=False):
         if r.get('replica'): slots.add(r['secondary'])
         if r['name'].casefold() not in known:
             for k in ([r['target'],'cache'] if r['mode']=='stage' else [r['target']]):
-                require(not os.path.lexists(Path(ids[k]['mount'])/'MiniNAS'/r['name']),
-                        'untracked existing folder or volume alias')
-    for k in slots:
-        p=Path(ids[k]['mount'])/'MiniNAS'
-        require(not p.is_symlink() and (p/'.mini-nas-volume').read_text()==ids[k]['token'],'bad volume marker')
+                unused.setdefault(k,[]).append(r['name'])
+    check_roots(cfg,slots,unused,probe=bound)
     settings=read(ROOT/'local/console.json')
     if (ROOT/'data/settings.json').is_file():
         settings.update(read(ROOT/'data/settings.json'))
