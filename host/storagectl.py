@@ -11,6 +11,7 @@ import re
 import secrets
 from storage_start import admission, remember, resume
 import subprocess
+import sys
 import uuid
 from drive_state import ROOT, SLOTS, atomic, info, inspect, bound
 
