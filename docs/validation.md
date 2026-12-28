@@ -67,3 +67,23 @@ python3 -B scripts/check-files.py
 实盘 TierFS 用例还会在一个目录被拆到两层后，验证 SMB 使用不同大小写重新打开、目录的实际拼写、合并枚举和扩展属性、权限、时间戳。后面三类元数据检查从容器内的 FUSE 挂载点调用，不能替代 Finder 的资源叉测试。
 
 可以给上述负载测试设置 `TIER_LAB_MOVE_MIB=96 TIER_MIXED_IO=1`。测试先写四个 32 MiB 文件，确认出现转存临时文件后，再用四个 SMB 客户端对直接写盘的共享执行 40 组写入、读取和删除。分别记录转存净速率和前台批次延迟。仅在前台批次都在转存期间结束、内容复核通过时比较不同限速。此选项限定为 TierFS 和 64 至 128 MiB/s。复制和回读复核都消耗限速额度。
+
+### 实盘元数据与小文件对照
+
+只在专用空白测试卷上运行，按上节独立核对挂载点和 UUID。以下命令假设已经在本地构建两个待比较的镜像，第二个标签可换为前一提交的本地镜像。使用同一份临时数据依次重建文件容器，每次均使用相同的临时账号和隔离网络。不要提供生产密码或改用正式共享。
+
+```sh
+docker build --target runtime -t lab-files:standard storage
+docker build --target runtime-names -t lab-files:names storage
+docker build --target integration -t mini-nas-storage:integration storage
+TIER_NAME_HINTS=1 UNIFIED_VIEW=1 bash scripts/check-smb.sh
+TEST_RUNTIME=lab-files:names TIER_META_COMPARE='lab-files:standard lab-files:names' \
+TIER_METADATA_LAB=1 INTERNAL_APFS_LAB="$CACHE_MOUNT" CACHE_LAB_UUID="$CACHE_UUID" \
+EXTERNAL_APFS_LAB="$DISK_MOUNT" DISK_LAB_UUID="$DISK_UUID" \
+python3 -Bu scripts/check-files.py
+```
+
+- 先加 `TIER_META_SMOKE=1` 可只测 1,000 项。完整模式会在临时目录写入 111,000 个 4 KiB 文件。机械盘准备和清理可能耗时数分钟。父目录由容器在离线阶段建立，使两卷的 macOS 来源属性一致。若宿主应用与容器来源标记不同，跨层复制可能被拒绝。不能删除来源属性来追求速度。
+- `LIST` 是读完目录的毫秒数，编号 0 为这一层首次枚举，1、2 为重复枚举。每次校验完整集合和数量。宿主和其他层可能已预热页缓存，测试不会清除宿主缓存。SMB 客户端使用一个持续连接。目录返回包含协议和属性处理，各层时间不能直接相减。
+- `META` 记录随机属性查询、重复查询、不存在的路径、随机读、创建、改名、回读和删除。每个操作单独统计吞吐及 P50、P95、P99 微秒数。小文件创建包含 4 KiB 写入和关闭，不逐文件强制同步。测试读回逐字节比较。OrbStack 映射层仅作只读对照。通过 SMB 和 TierFS 新建的文件会走缓存优先路径。多客户端负载另用 `TIER_EXERCISE=1` 检查。
+- `SERVER` 记录 SMB 阶段服务容器累计 CPU 秒和容器生命周期内存峰值，含页缓存。成员数、盘况、缓存、客户端和网络都会影响绝对值。至少交替测量两版，保留异常样本，单独报告冷启动和后台负载。

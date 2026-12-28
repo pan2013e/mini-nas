@@ -104,6 +104,9 @@ function scaffold(hot, cold, lazy, depth = 0) {
   }
 }
 
+// Only the separately built, version-matched runtime contains this module.
+export const nameHints = fs.existsSync("/usr/lib/samba/vfs/tiernames.so");
+
 export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], bindings={}) {
   const id = createHash("sha256").update(name).digest("hex");
   const state = "/work/tierfs-" + id;
@@ -123,6 +126,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       const env = { PATH: "/usr/bin:/bin", TIER_CACHE_ID: volumeKeys[0],
         TIER_TELEMETRY: bindings.tierTelemetry === true ? "1" : "0",
         TIER_PASSTHROUGH: "read" };
+      if (nameHints) env.TIER_NAME_HINTS = "1";
       if (cold) env.TIER_DATA_ID = volumeKeys[1];
       else env.TIER_SINGLE = "1";
       const key = createHash("sha256").update(JSON.stringify([name,hot,cold,volumeKeys])).digest("hex");

@@ -1,0 +1,3 @@
+set -e
+./configure --prefix=/usr --enable-fhs --with-shared-modules='!vfs_snapper' --without-libunwind --with-system-mitkrb5 --disable-python --without-ad-dc --without-gpgme --disable-glusterfs --disable-cephfs --without-ads --without-ldap --without-pam --without-quotas --without-systemd --without-regedit --without-ldb-lmdb --without-winbind --without-utmp --without-systemd-userdb
+PYTHONHASHSEED=1 python3 buildtools/bin/waf build --targets=vfs_dirsort -j4

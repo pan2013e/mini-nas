@@ -22,3 +22,21 @@ RUN apk add --no-cache samba-client && command -v smbclient
 FROM guarded AS runtime
 RUN apk add --no-cache restic || apk add --no-cache restic
 COPY *.mjs *.py /storage/
+
+# Optional, version-matched Samba SDK. Keep it out of the running image.
+FROM storage AS names-sdk
+RUN apk add --no-cache build-base samba-dev samba-client pkgconf python3-dev perl tevent-dev talloc-dev tdb-dev ldb-dev gnutls-dev acl-dev attr-dev zlib-dev popt-dev jansson-dev libarchive-dev libcap-dev linux-headers libtirpc-dev libbsd-dev liburing-dev curl perl-parse-yapp flex bison m4 \
+ && test "$(smbd -V)" = "Version 4.23.15"
+ADD --checksum=sha256:07eb73146d141800df107d389faafbe136cc94576843d266c0c39f38ae02126e https://download.samba.org/pub/samba/stable/samba-4.23.15.tar.gz /tmp/samba.tar.gz
+RUN tar -xzf /tmp/samba.tar.gz
+WORKDIR /storage/samba-4.23.15
+COPY names/configure /tmp/configure
+RUN sh /tmp/configure
+FROM names-sdk AS names-build
+COPY names/compile names/tiernames.c tierfs/name-query.h /tmp/
+RUN sh /tmp/compile
+FROM runtime AS runtime-names
+COPY --from=names-build /tmp/tiernames.so /usr/lib/samba/vfs/
+FROM integration AS integration-names
+COPY --from=names-build /tmp/tiernames.so /usr/lib/samba/vfs/
+FROM runtime AS standard

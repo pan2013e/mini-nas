@@ -7,7 +7,7 @@ import subprocess as sp
 import threading
 import time
 
-def exercise(container,password,signal,cold,hot):
+def exercise(container,password,signal,cold,hot,wait_idle):
     meta=json.loads(sp.check_output(['docker','inspect',container]))[0]
     assert meta['Config']['Labels']['com.docker.compose.project'].startswith('lab-')
     assert not meta['HostConfig']['PortBindings']
@@ -43,16 +43,27 @@ print(json.dumps([int((p/'cpu.stat').read_text().split()[1]),int((p/'memory.curr
         expected=hashlib.sha256(t0.read_bytes()).digest()
         for folder in (hot/'Hot',cold/'Disk'):
             assert hashlib.sha256((folder/'payload').read_bytes()).digest()==expected
-        time.sleep(2.3)
-        t=time.monotonic()
-        report=json.loads(sp.check_output(['docker','exec',container,'python3','-B','/storage/online.py','now'],timeout=120))['Team']
-        dt=time.monotonic()-t
+        wait_idle('payload','文档-'+('长'*55)+'.txt')
+        for attempt in range(3):
+            before=t0.stat()
+            t=time.monotonic()
+            report=json.loads(sp.check_output(['docker','exec',container,'python3','-B','/storage/online.py','now'],timeout=120))['Team']
+            dt=time.monotonic()-t
+            if not t0.exists():break
+            # Host metadata updates can arrive after SMB close. Never accept a
+            # skipped move as a success. Prove that it kept the only good copy.
+            after=t0.stat()
+            assert report['changed']+report['recent'] and not d0.exists(),report
+            assert after.st_ino==before.st_ino and after.st_mtime_ns==before.st_mtime_ns
+            assert hashlib.sha256(t0.read_bytes()).digest()==expected
+            print('DEFER checked original, ctime delta ns',after.st_ctime_ns-before.st_ctime_ns,report,flush=True)
+            if attempt<2:wait_idle('payload')
         assert report['moved']>=1 and not t0.exists() and hashlib.sha256(d0.read_bytes()).digest()==expected,report
         print('MOVE',report,'s',round(dt,3),'MB/s',round(report['bytes']/dt/1e6,2),flush=True)
         start_client('verify')
         if os.getenv('TIER_MIXED_IO')=='1':
             start_client('prepare')
-            time.sleep(2.4)
+            wait_idle(*['batch'+str(i) for i in range(4)])
             signal(True)
             t=time.monotonic()
             with sp.Popen(['docker','exec',container,'python3','-B','/storage/online.py','now'],stdout=sp.PIPE) as proc:

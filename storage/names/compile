@@ -1,0 +1,6 @@
+set -eu
+cc -O2 -Wall -Wno-unused-parameter -DPIC -fPIC -D_GNU_SOURCE -DHAVE_CONFIG_H=1 -D__STDC_WANT_LIB_EXT1__=1 -D_SAMBA_BUILD_=4 -DAD_DC_BUILD_IS_ENABLED=0 \
+ -Ibin/default/include -Ibin/default/source3 -Isource3 -Isource3/include -Ibin/default/source3/include \
+ -Ilib/replace -Ibin/default/lib/replace -Ilib -Ilibcli -Ibin/default/lib -Ibin/default -I. -Isource4 -I/usr/include/samba-4.0 \
+ -Ilib/talloc -Ilib/tevent -Ilib/tdb/include -Ilib/ldb/include -Ilibcli/security -Ilib/util/charset -Ilib/param \
+ -shared /tmp/tiernames.c -o /tmp/tiernames.so -L/usr/lib/samba -l:libsmbd-base-private-samba.so -lsamba-util -ltalloc

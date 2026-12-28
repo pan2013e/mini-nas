@@ -129,7 +129,10 @@ def manifest(cfg, slots, use_view, replicas):
             dict(type='volume',source='file_state',target='/work')]
     for k in sorted(slots):
         common.append(mount(Path(cfg['bindings'][k]['mount'])/'MiniNAS','/volumes/'+k))
-    base=dict(image='mini-nas-storage:runtime',build=dict(context=str(ROOT/'storage'),target='runtime'),
+    names=cfg.get('tierNameHints',False)
+    require(type(names) is bool,'invalid tierNameHints')
+    target='runtime-names' if names else 'runtime'
+    base=dict(image='mini-nas-storage:'+target,build=dict(context=str(ROOT/'storage'),target=target),
               init=True,mem_limit='768m',pids_limit=180,security_opt=['no-new-privileges:true'],
               labels={'mini-nas.protected':'true','dev.orbstack.domains':''},restart='no',
               tmpfs=['/run/samba','/tmp'])

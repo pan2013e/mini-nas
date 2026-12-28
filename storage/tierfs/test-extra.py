@@ -303,3 +303,86 @@ def split_meta():
     stop(proc)
     print('NATIVE directory modes, timestamps and xattrs mirrored PASS')
 split_meta()
+
+def test_name_query():
+    # Exercise the same restricted dir ioctl as the optional Samba module.
+    proc=start(extra={'TIER_NAME_HINTS':'1'})
+    name='lookup'
+    folder=mount/name
+    folder.mkdir()
+    def ask(parent,part):
+        fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            return fcntl.ioctl(fd,0x4100b741,bytearray(part.encode().ljust(256,b'\0')))
+        finally:os.close(fd)
+    def absent(part):
+        return ask(folder,part)==0x544e
+    assert absent('summer')
+    item=folder/'Summer'
+    item.write_bytes(b'proof')
+    assert not absent('SUMMER') and not absent('summer')
+    assert absent('winter')
+    item=item.rename(folder/'Winter')
+    assert not absent('WINTER')
+    assert move(name+'/Winter').returncode==0
+    assert not absent('winter') and item.read_bytes()==b'proof'
+    item.unlink()
+    item.write_bytes(b'recreated')
+    assert not absent('WINTER')
+    item.unlink()
+    # Poisoning by Unicode must switch the search back to Samba.
+    item=folder/'中文'
+    item.touch()
+    assert not absent('unknown') and not absent('中文')
+    item.unlink()
+    folder.rmdir()
+    folder.mkdir()
+    assert absent('other')
+    tmp=mount/'swapin'
+    tmp.mkdir()
+    (tmp/'Inside').touch()
+    folder.rmdir()
+    tmp.rename(folder)
+    assert not absent('inside')
+    (folder/'Inside').unlink()
+    folder.rmdir()
+    folder.mkdir()
+    def race(i):
+        name='Mix'+str(i)
+        p=folder/name
+        p.write_bytes(str(i).encode())
+        assert not absent(name.lower())
+        p.rename(folder/(name+'B'))
+        assert not absent(name.lower()+'b')
+        (folder/(name+'B')).unlink()
+    with ThreadPoolExecutor(4) as pool:list(pool.map(race,range(240)))
+    folder.rmdir()
+    stop(proc)
+    print('NATIVE negative lookup, aliases, Unicode fallback, generation and concurrent writes PASS')
+test_name_query()
+
+def wide_rewind():
+    big='wide-list'
+    for base in (hot,data):
+        (base/big).mkdir()
+    names={'r%05d'%i for i in range(10000)}
+    for i,key in enumerate(sorted(names)):
+        ((hot if i&1 else data)/big/key).touch()
+    proc=start()
+    folder=mount/big
+    for i in range(2):assert os.listdir(folder)==sorted(names)
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY)
+    assert set(os.listdir(fd))==names
+    (folder/'r00000').rename(folder/'replaced')
+    names.remove('r00000')
+    names.add('replaced')
+    assert os.listdir(folder)==sorted(names)
+    os.lseek(fd,0,os.SEEK_SET)
+    assert os.listdir(fd)==sorted(names)
+    os.close(fd)
+    stop(proc)
+    for base in (hot,data):
+        for p in (base/big).iterdir():p.unlink()
+        (base/big).rmdir()
+    print('NATIVE wide listing, split layers, rewind and cache invalidation PASS')
+wide_rewind()

@@ -16,7 +16,7 @@ import storagectl as ctl
 from drive_state import atomic
 os.umask(0o077)
 def run(*args,**opts):
-    return sp.run(args,check=True,timeout=100,**opts)
+    return sp.run(args,check=True,timeout=opts.pop('timeout',100),**opts)
 def output(*args):
     return sp.check_output(args,text=True,timeout=30).strip()
 
@@ -113,7 +113,7 @@ def check(tmp,cache_lab=None,disk_lab=None):
         return output(*ctl.command(cfg,'ps','-q','files'))
     def start():
         signal(True)
-        compose('up','--no-build','-d','--force-recreate','--wait','--wait-timeout','40','files')
+        compose('up','--no-build','--pull','never','-d','--force-recreate','--wait','--wait-timeout','240' if physical else '40','files',timeout=270 if physical else 100)
     password=secrets.token_hex(15)
     def smb(cmd,share='Team'):
         proc=sp.run(['docker','run','--rm','--network','container:'+cid(),'-e','PASSWD',
@@ -151,6 +151,17 @@ def check(tmp,cache_lab=None,disk_lab=None):
         worker('prepare')
         if driver=='tierfs' and not physical and not scale:
             (tmp/'disk1/MiniNAS/BadTree'/('/'.join(['d']*65))).mkdir(parents=True)
+        if os.getenv('TIER_METADATA_LAB')=='1':
+            assert physical and driver=='tierfs' and not scale
+            from metadata_lab import run as metadata_lab
+            def select(image):
+                # Never download a test variant or alter a running container.
+                sp.run(['docker','image','inspect',image],stdout=sp.DEVNULL,check=True)
+                services['files']['image']=image
+                atomic(ctl.RUN/'files.json',spec)
+            metadata_lab(disk1/'MiniNAS',cache/'MiniNAS',start,
+                         lambda: compose('stop','-t','45','files'),cid,signal,password,runtime,select)
+            return
         before=time.monotonic()
         start()
         if scale:
@@ -209,6 +220,14 @@ assert sum((d/'metrics.json').is_file() for d in dirs)>=32
             smb('get stable /tmp/read','Extra76')
             print('PASS 80 valid policies, lease, exclusive lock, stop mid-move, state and restart')
             return
+        if driver=='tierfs':
+            # A case-sensitive lower filesystem requires Samba's full search on
+            # a positive hint. Also exercise Unicode fallback.
+            smb('mkdir Lookup;put /etc/hosts Lookup/Name.Bin;get Lookup/NAME.bin /tmp/spelling;'
+                'rename Lookup/Name.Bin Lookup/Updated.BIN;get Lookup/updated.bin /tmp/renamed;'
+                'put /etc/hosts Lookup/中文.txt;get Lookup/中文.TXT /tmp/unicode;'
+                'get Lookup/UPDATED.bin /tmp/again;del Lookup/Updated.BIN;del Lookup/中文.txt;rmdir Lookup')
+            print('PASS SMB alias after create and rename, Unicode fallback',flush=True)
         smb('put /etc/hosts test')
         src=Path(cfg['bindings']['cache']['mount'])/'MiniNAS/Team/test'
         dst=disk1/'MiniNAS/Team/test'
@@ -356,7 +375,7 @@ for root in ('cache','disk1'):
             print('PASS APFS case-insensitive SMB reopen, spelling, xattrs, mode and timestamps',flush=True)
         if extra:
             from tier_exercise import exercise
-            exercise(container,password,signal,disk1/'MiniNAS',cache/'MiniNAS')
+            exercise(container,password,signal,disk1/'MiniNAS',cache/'MiniNAS',wait_idle)
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench
             storage_bench.measure(tmp,container,password,signal)

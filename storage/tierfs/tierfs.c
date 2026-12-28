@@ -239,6 +239,8 @@ static int depth_check(int parent,const char *name,unsigned depth){
     }
     closedir(dir);return rc;
 }
+static void hint_add(const char *p);
+static void hint_reset(void);
 static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int create,int dir){
     struct stat s;
     int d=resolve(p,&s);
@@ -250,6 +252,7 @@ static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int c
         flags&=~(O_CREAT|O_EXCL);
     }else{
         if(!create||d!=-ENOENT)return d;
+        if(dir)hint_reset();else hint_add(p);
         if(!intact())return -ESTALE;
         struct statvfs v;
         d=where(&v);
@@ -356,7 +359,7 @@ static int fsync_cb(const char*p,int data,struct fuse_file_info*fi){
 // repeated short readdir calls and concurrent creates or deletes.
 typedef struct arena {struct arena *next;size_t used;char text[4080];} Arena;
 typedef struct {char *name;unsigned char type,priority;} Entry;
-typedef struct {atomic_uint refs; Arena *arena; Entry *names; size_t count,capacity;} Listing;
+typedef struct {atomic_uint refs; Arena *arena; Entry *names; size_t count,capacity,arena_bytes;} Listing;
 static void drop_list(Listing*l){
     if(!l||atomic_fetch_sub(&l->refs,1)!=1)return;
     while(l->arena){Arena *a=l->arena;l->arena=a->next;free(a);}
@@ -392,6 +395,7 @@ static int read_names(int source,unsigned int layer,Listing*l){
             Arena *a=malloc(sizeof *a);
             if(!a){rc=-ENOMEM;break;}
             a->next=l->arena;a->used=0;l->arena=a;
+            l->arena_bytes+=sizeof *a;
         }
         char *s=l->arena->text+l->arena->used;
         memcpy(s,item->d_name,n);l->arena->used+=n;
@@ -411,13 +415,22 @@ typedef struct {
     pthread_mutex_t lock;
     Listing *view;
 } Dir;
+#include "names.h"
 typedef struct {
     char name[PATH_MAX];
     uint64_t rev,until;
     Listing *view;
 } Bucket;
 #define BUCKETS 8
-static Bucket buckets[BUCKETS];
+// One extra slot for wide directories, bounded by bytes rather than entries.
+// Only names, types and branch order are shared. Neither stat nor ACL results
+// are retained. Namespace changes invalidate the same epoch as small views.
+static Bucket buckets[BUCKETS],wide;
+static int recent_hit(Bucket *b,Dir *d,const char *p,uint64_t rev){
+    if(!b->view||b->rev!=rev||b->until<=tick()||strcmp(p,b->name))return 0;
+    d->reused=1;d->view=b->view;atomic_fetch_add(&d->view->refs,1);
+    return 1;
+}
 static pthread_mutex_t recent_lock=PTHREAD_MUTEX_INITIALIZER;
 static int list_open(const char*p,struct fuse_file_info*fi){
     int a=file_at(hot,p,O_DIRECTORY|O_RDONLY,0,0);
@@ -449,9 +462,7 @@ static int snapshot(Dir*d,const char*p){
     int share=!multi&&p&&strlen(p)<PATH_MAX&&rev==d->rev;
     if(share){
         pthread_mutex_lock(&recent_lock);
-        if(slot->view&&slot->rev==rev&&slot->until>tick()&&!strcmp(p,slot->name)){
-            d->reused=1;d->view=slot->view;atomic_fetch_add(&d->view->refs,1);
-        }
+        if(!recent_hit(slot,d,p,rev))recent_hit(&wide,d,p,rev);
         pthread_mutex_unlock(&recent_lock);
         if(d->view)return 0;
     }
@@ -468,7 +479,8 @@ static int snapshot(Dir*d,const char*p){
         else l->names[n++]=l->names[j];
     }
     l->count=n;d->view=l;
-    if(share&&l->capacity<=8192&&rev==atomic_load(&epoch)){
+    if(l->capacity>8192)slot=&wide;
+    if(share&&l->capacity*sizeof(Entry)+l->arena_bytes<=4*1024*1024&&rev==atomic_load(&epoch)){
         pthread_mutex_lock(&recent_lock);
         Listing *old=slot->view;
         slot->view=l;atomic_fetch_add(&l->refs,1);
@@ -551,6 +563,8 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     if(!intact())return -ESTALE;
     struct stat s,t;
     int ha=inspect(hot,a,&s),ca=inspect(cold,a,&t);
+    if((!ha&&S_ISDIR(s.st_mode))||(!ca&&S_ISDIR(t.st_mode)))hint_reset();
+    else hint_add(b);
     if(path_depth(b)>path_depth(a)){
         int rc;
         if(!ha&&S_ISDIR(s.st_mode)&&(rc=depth_check(hot,a+1,path_depth(b))))return rc;
@@ -577,6 +591,13 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     if(other!=-ENOENT)return other;
     int src=parent_fd(root,a,0);
     if(src<0)return src;
+    // Common editor saves stay in one directory. A pinned source parent
+    // already identifies the destination; do not traverse both layers again.
+    size_t parent_len=(size_t)(leaf(a)-a);
+    if(parent_len==(size_t)(leaf(b)-b)&&!memcmp(a,b,parent_len)){
+        int rc=syscall(SYS_renameat2,src,a+parent_len,src,b+parent_len,flags)?-errno:0;
+        close(src);return rc;
+    }
     int dst=parent_fd(root,b,1);
     if(dst<0){close(src);return dst;}
     int rc=syscall(SYS_renameat2,src,leaf(a),dst,leaf(b),flags)?-errno:0;
@@ -584,6 +605,7 @@ static int rename_path(const char *a,const char*b,unsigned flags){
 }
 static int rename_cb(const char*a,const char*b,unsigned flags){WR(rename_path(a,b,flags));}
 static int remove_path(const char*p,int directory){
+    if(directory)hint_reset();
     struct stat a,b;
     int h=inspect(hot,p,&a),c=inspect(cold,p,&b);
     if(h&&h!=-ENOENT)return h;
@@ -761,6 +783,7 @@ static void *start(struct fuse_conn_info *conn,struct fuse_config *cfg){
     unsigned caps=(vector_read?FUSE_CAP_SPLICE_WRITE|FUSE_CAP_SPLICE_MOVE:0)|
                   (vector_write?FUSE_CAP_SPLICE_READ:0);
     conn->want|=(caps|FUSE_CAP_ASYNC_DIO|FUSE_CAP_PARALLEL_DIROPS)&conn->capable;
+    if(name_queries)conn->want|=conn->capable&FUSE_CAP_IOCTL_DIR;
     if(metadata&1)conn->want|=conn->capable&(FUSE_CAP_READDIRPLUS|FUSE_CAP_READDIRPLUS_AUTO);
     else conn->want&=~(FUSE_CAP_READDIRPLUS|FUSE_CAP_READDIRPLUS_AUTO);
     fprintf(stderr,"TierFS fd-read=%d fd-write=%d negotiated=%x\n",vector_read,vector_write,conn->want&caps);
@@ -782,10 +805,11 @@ static void finish(void *data){
     if(started){pthread_join(worker,NULL);pthread_join(watcher,NULL);}
     emit_stats();
 
+    drop_list(wide.view);wide.view=NULL;
     for(int k=0;k<BUCKETS;k++){drop_list(buckets[k].view);buckets[k].view=NULL;}
 }
 static struct fuse_operations ops={
-    .init=start,.destroy=finish,.getattr=attr_cb,.statfs=statfs_cb,
+    .ioctl=name_query,.init=start,.destroy=finish,.getattr=attr_cb,.statfs=statfs_cb,
     .open=open_cb,.create=create_cb,.release=release_cb,.read=read_cb,.write=write_cb,
     .fsync=fsync_cb,.flush=flush_cb,.opendir=opendir_cb,.readdir=readdir_cb,
     .releasedir=releasedir_cb,.fsyncdir=fsyncdir_cb,.rename=rename_cb,.unlink=unlink_cb,
@@ -922,6 +946,7 @@ int main(int argc,char **argv){
     if(multi)strcat(options,",allow_other");
     if(argc>10)snprintf(options+strlen(options),100,",allow_other,gid=%u",(unsigned)number(argv[10]));
     const char *io=getenv("TIER_IO");
+    name_queries=!multi&&getenv("TIER_NAME_HINTS")&&!strcmp(getenv("TIER_NAME_HINTS"),"1");
     metadata=multi?0:1;
     if(getenv("TIER_META")){
         metadata=number(getenv("TIER_META"));

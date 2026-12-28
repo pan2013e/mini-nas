@@ -1,9 +1,11 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
-image=mini-nas-storage:integration
+target=integration
+if [ "${TIER_NAME_HINTS:-0}" = 1 ];then target=integration-names;fi
+image=mini-nas-storage:$target
 if [ "${PREBUILT:-0}" != 1 ];then
- docker build -t "$image" --target integration storage
+ docker build -t "$image" --target "$target" storage
 fi
 # Only use a disposable subdirectory prepared by the APFS test helper.
 cache=(--tmpfs /volumes/cache:size=1050m)

@@ -120,6 +120,13 @@ class Boot(unittest.TestCase):
     def test_published_manifest(self):
         self.cfg.update(project='lab',addresses=['127.0.0.1'])
         doc=storagectl.manifest(self.cfg,{'disk1','cache'},True,False)
+        self.assertEqual(doc['services']['files']['build']['target'],'runtime')
+        names=storagectl.manifest(dict(self.cfg,tierNameHints=True),{'disk1','cache'},True,False)
+        for v in names['services'].values():
+            self.assertEqual(v['build']['target'],'runtime-names')
+            self.assertEqual(v['image'],'mini-nas-storage:runtime-names')
+        with self.assertRaises(ValueError):
+            storagectl.manifest(dict(self.cfg,tierNameHints='yes'),{'disk1','cache'},True,False)
         for v in doc['services'].values():
             self.assertEqual(v['restart'],'no')
             for m in v['volumes']:

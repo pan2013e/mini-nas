@@ -1,6 +1,6 @@
 // Standalone Samba worker. No web endpoint, Docker
 // socket, implicit exports, host paths from the browser or disk creation.
-import { checkLease, view, beginScan, confirmViews, unmountViews } from "./views.mjs";
+import { nameHints, checkLease, view, beginScan, confirmViews, unmountViews } from "./views.mjs";
 import fs from "node:fs";
 import { networkInterfaces } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -171,6 +171,8 @@ export function compile(
       (_, name) =>
         "  path = " +
         paths.get(name).path +
+        (nameHints && paths.get(name).path.startsWith("/run/samba/tier-")
+          ? "\n  vfs objects = tiernames" : "") +
         "\n  force group = users\n  force create mode = 0660\n  force directory mode = 0770",
     );
   return { config, signature: JSON.stringify([[...fingerprints], [...paths]]) };
