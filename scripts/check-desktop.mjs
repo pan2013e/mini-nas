@@ -408,10 +408,13 @@ try {
         },
       });
     });
-    if (delayMs > 0) {
-      startDesktop = performance.now();
-      await page.evaluate(() => document.getElementById("desktop").click());
-    } else await page.click("#desktop");
+    // Keep the synthetic WebSocket and canvas instrumentation in this document.
+    // The new-tab navigation itself is exercised by check-storage-ui.cjs.
+    if (delayMs > 0) startDesktop = performance.now();
+    await page.evaluate(() => {
+      history.pushState({ fromPage: true }, "", document.getElementById("desktop").href);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
     await page.waitForFunction(() =>
       document.querySelector("#streamStats").textContent.includes("ZRLE"),
     );

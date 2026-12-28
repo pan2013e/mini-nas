@@ -118,3 +118,18 @@ sh storage/tierfs/check.sh
 ### 入队与日常验证
 
 运行 `python3 -B scripts/check-requests.py` 验证定时任务实际命令行和子进程可领取请求。使用已构建的存储运行镜像运行 `bash scripts/check-share-api.sh`，验证初始默认值、修改开关的密码复核、日常操作放行及恢复密钥和改密保护。用 `python3 -B scripts/check-startup.py` 检查端口未发布、通配绑定和受控测试网络的区别。网页应用集成测试还要验证只读检查容器拒绝错误卷标记和同名目录。
+
+### Docker 共享挂载与 SMB 保存诊断
+
+在隔离测试机上构建与当前源码一致的 runtime-names 和 integration 目标，通过 TEST_RUNTIME 与 TEST_CLIENT 指定实验镜像标签。TEST_BROKER 指向仓库的 Docker CLI 代理镜像。本机需已缓存应用目录中 NGINX 和 Valkey 的固定镜像摘要。
+
+```sh
+node --test test/*.test.mjs
+node scripts/check-storage-ui.cjs
+TEST_APP_VIEWS=1 python3 -Bu scripts/check-web-apply.py
+TEST_SAVE_COMPAT=1 python3 -Bu scripts/check-web-apply.py
+```
+
+应用实验使用独立随机项目、临时文件、账号和端口。它会将 Docker socket 交给受信任的本地测试代理，对测试项目创建、切换和重建容器，并在结束时清理测试卷。请先确认只使用本仓库受信任代码。该实验覆盖按应用隔离、共享只读、权限修改、SMB 上传与容器读取同一文件、在线转存、发布者崩溃、原生卷身份和 Valkey 内容保留。
+
+保存诊断对可丢弃的文件检查最大权限、重新写入相同 DACL、仅改大小写、经中间名改名及一百次快速 SMB 改名覆盖。该诊断记录实际状态码，退出成功只表示收集完成。它不运行 Windows 的 ReplaceFileW，不能代替真机复测。

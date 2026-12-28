@@ -128,7 +128,7 @@ export function compile(
       ]);
       path = view(row.name, hot, path, options.create, row.minFreeGiB * 2**30,
         [bindings.volumes.cache, id], bindings);
-    } else if (options.live && fs.statSync(path).gid !== 100) {
+    } else if (options.live && (row.dockerAccess || fs.statSync(path).gid !== 100)) {
       // OrbStack may map APFS ownership to 0:0 even after chown. Project
       // *only* the exported folder as group users, retaining its mode bits.
       fingerprints.set("direct:" + row.name, fs.statSync(path).ino);
@@ -180,12 +180,37 @@ export function compile(
 
 const live = process.env.STORAGE_PROFILE === "approved";
 const excluded = new Set();
+
+// A local-only addition never changes Samba's namespace. The host may be
+// between atomic writes to the plan, binding and lease. Select a complete
+// generation by its exact approved hash. Never overlook missing volumes.
+function readPolicy(read, create) {
+  if (!live || create)
+    return { b: read("/policy/bindings.json"), plan: read("/policy/shares.json") };
+  for (let i = 0; i < 2; i++) {
+    const guard = read("/guard/check.json");
+    let versions;
+    try {
+      versions = read("/policy/local-add.json").versions;
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      versions = [{ b: read("/policy/bindings.json"), plan: read("/policy/shares.json") }];
+    }
+    const current = versions.find(({ b, plan }) =>
+      b.planHash === guard.planHash && b.approvedRevision === plan.revision);
+    if (current) {
+      checkLease(current.b, guard);
+      return current;
+    }
+  }
+  throw Error("no matching approved policy");
+}
 function load(create = false) {
   beginScan();
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
-  const b = read("/policy/bindings.json");
+  const { b, plan } = readPolicy(read, create);
   if (live) {
-    checkLease(b, read("/guard/check.json"));
+    if (create) checkLease(b, read("/guard/check.json"));
     if (create) {
       const passwd = fs
         .readFileSync("/etc/passwd", "utf8")
@@ -218,7 +243,7 @@ function load(create = false) {
       }
     }
   }
-  const plan = read("/policy/shares.json"), members = identities();
+  const members = identities();
   const options = {live, create, excluded, union: process.env.UNIFIED_VIEW === "1"};
   if (create && b.stageDriver === "tierfs") {
     // Finish all slow tree scans before arming the first short daemon lease.
@@ -304,6 +329,7 @@ function serve() {
     checkLease(JSON.parse(fs.readFileSync("/policy/bindings.json","utf8")),
       JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
     confirmViews();
+    fs.writeFileSync("/run/samba/local-add-v1", "1", {mode:0o600,flag:"wx"});
     fs.writeFileSync("/run/samba/published.json", JSON.stringify(published),
       {mode:0o600,flag:"wx"});
   }

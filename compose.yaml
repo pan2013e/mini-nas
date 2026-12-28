@@ -33,6 +33,8 @@ services:
       - ./app/broker.mjs:/app/broker.mjs:ro
       - ./app/deployer.mjs:/app/deployer.mjs:ro
       - ./app/launch.mjs:/app/launch.mjs:ro
+      - ./app/mounts.mjs:/app/mounts.mjs:ro
+      - ./stats:/host-stats:ro
       - managed:/managed
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ipc:/ipc

@@ -1,3 +1,4 @@
+import {attach,choices} from "./mounts.mjs";
 // Deployment policy is trusted local configuration. The browser supplies
 // scalar choices only. Never merge user objects or parse user YAML as Compose.
 import net from "node:net";
@@ -29,6 +30,7 @@ export const builtins = [
     nginx: true,
     web: true,
     volume: "/usr/share/nginx/html",
+    allowShare: true,
     readonly: true,
   },
   {
@@ -79,6 +81,7 @@ export function catalog(cfg, env) {
         Array.isArray(t.command) &&
           t.command.every((s) => typeof s === "string" && !s.includes("$")),
       );
+    choices(t);
     ids.add(t.id);
   }
   const prefix = cfg.prefix ?? "console-app",
@@ -124,7 +127,7 @@ export function exact(obj, keys) {
     "包含未获准的配置项",
   );
 }
-export function compile(cat, s, uid) {
+export function compile(cat, s, uid, views=[]) {
   exact(s, [
     "name",
     "template",
@@ -134,6 +137,7 @@ export function compile(cat, s, uid) {
     "memory",
     "restart",
     "timezone",
+    "mounts",
   ]);
   requireApp(
     typeof s.name === "string" && name.test(s.name) && !s.name.endsWith("-"),
@@ -214,7 +218,7 @@ export function compile(cat, s, uid) {
     services: { app: service },
     networks: { default: { name: project + "-net", driver: "bridge", labels } },
   };
-  if (t.volume) {
+  if (t.volume && !(Array.isArray(s.mounts)&&s.mounts.some(m=>m?.slot==="data"))) {
     doc.volumes = { data: { name: project + "-data", labels } };
     service.volumes = [
       {
@@ -225,5 +229,5 @@ export function compile(cat, s, uid) {
       },
     ];
   }
-  return doc;
+  return attach(doc,t,s,views);
 }

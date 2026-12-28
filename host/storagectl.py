@@ -278,6 +278,8 @@ def build_approval(cfg, revision, raw, *, web=False):
     require(previous.get('stateRef',ref)==ref and reserved.get('stateRef',ref)==ref,
             'state volume replaced')
     binding['stateRef']=ref
+    from app_views import extend
+    extend(ROOT,plan,binding,spec)
     return plan,binding,spec
 
 
@@ -384,19 +386,23 @@ def cli():
     if action=='apply-web':
         process(sys.modules[__name__],cfg)
         return
-    require(not (RUN/'web-switch.json').exists() or action=='stop','unresolved share change')
+    require(action=='stop' or not ((RUN/'web-switch.json').exists() or
+            (POLICY/'local-add.json').exists()),'unresolved share change')
     def run(*cmd, capture=False):
         a=command(cfg,*cmd)
         if capture:return subprocess.check_output(a,text=True).strip()
         subprocess.run(a,check=True)
     def worker(*cmd):run('run','--no-deps','--rm','maintenance',*cmd)
+    from app_views import active,start_views,stop_views,service
+    ctl=sys.modules[__name__]
     if action=='stop':
         remember(RUN, False)
         run('stop','files')
+        stop_views(ctl,cfg)
         return
     if action=='approve':
         if (RUN/'files.json').exists():
-            require(not run('ps','-q','files',capture=True),'stop file service before approving')
+            require(not run('ps','-q','files',*active(ctl),capture=True),'stop file service before approving')
         approve(cfg,args.revision)
         return
     binding=read(POLICY/'bindings.json')
@@ -436,12 +442,15 @@ def cli():
             verify()
             worker('reconcile')
         worker('prepare' if action=='start' else 'verify-ready')
+        start_views(ctl,cfg)
         if any(r['exportSMB'] for r in read(POLICY/'shares.json')['shares']):
             start()
-            remember(RUN, cfg.get('autoRecover') is True)
+        remember(RUN, cfg.get('autoRecover') is True)
         return
     running=run('ps','-q','files',capture=True)
     rows=read(POLICY/'shares.json')['shares']
+    views=active(ctl)
+    published=bool(views and run('ps','-q',*views,capture=True))
     def backup(name=None):
         require(any(r.get('replica') and (not name or r['name']==name) for r in rows),
                 'no approved backup selection')
@@ -450,9 +459,11 @@ def cli():
             require(status.get('sessions')=={} and status.get('open_files')=={},
                     'close SMB sessions before a manual backup')
             run('stop','files')
+        if published:stop_views(ctl,cfg)
         try:
             worker('backup',*([name] if name else []))
         finally:
+            if published:start_views(ctl,cfg)
             if running:start()
     if action=='backup':
         backup(args.name)
@@ -462,7 +473,9 @@ def cli():
             verify()
             def guarded_start():
                 # Do not create vanished folders or erase ambiguous copies.
-                worker('verify-ready')
+                if not published:
+                    worker('verify-ready')
+                start_views(ctl,cfg)
                 start()
             if resume(RUN, bool(running), guarded_start):
                 return
@@ -473,27 +486,31 @@ def cli():
         from datetime import datetime
         from zoneinfo import ZoneInfo
         now=datetime.now(ZoneInfo(binding['timeZone']))
-        eligible=[r for r in rows if r['mode']=='stage' and r['exportSMB']]
+        eligible=[r for r in rows if r['mode']=='stage' and (r['exportSMB'] or r.get('dockerAccess'))]
         if not eligible or (action=='tick' and not any(r['hour']<=now.hour for r in eligible)):
             return
-        require(running,'online move requires an active SMB worker')
+        workers={service(r['name']) if r.get('dockerAccess') else 'files' for r in eligible}
         fcntl.flock(lock,fcntl.LOCK_UN)
-        raw=run('exec','-T','files','python3','-B','/storage/online.py',
-                'tick' if action=='tick' else 'now',capture=True)
-        result=json.loads(raw)
+        result={}
+        for name in sorted(workers):
+            raw=run('exec','-T',name,'python3','-B','/storage/online.py',
+                    'tick' if action=='tick' else 'now',capture=True)
+            result.update(json.loads(raw))
         if not result:return
         atomic(RUN/'last-move.json',dict(at=int(now.timestamp()),revision=binding["approvedRevision"],result=result))
-        print(raw)
+        print(json.dumps(result,ensure_ascii=False))
         return
     require(action=='maintain','unknown action')
     if running:run('stop','files')
+    if published:stop_views(ctl,cfg)
     try:
         worker('maintain')
     finally:
-        if running:
+        if running or published:
             verify()
             worker('reconcile')
-            start()
+            if published:start_views(ctl,cfg)
+            if running:start()
 
 
 if __name__=='__main__':

@@ -913,9 +913,10 @@ SOFTWARE.
             <button id="settingsTab">
               <svg class="ico" aria-hidden="true"><use href="#i-settings-2" /></svg><span>设置</span>
             </button>
-            <button id="desktop" hidden>
+            <a id="desktop" href="/desktop" target="_blank" rel="noopener noreferrer"
+               title="在新标签页打开远程桌面" aria-label="远程桌面（在新标签页打开）" hidden>
               <svg class="ico" aria-hidden="true"><use href="#i-monitor" /></svg><span>远程桌面</span>
-            </button>
+            </a>
           </nav>
         </div>
         <div class="sideFoot">
@@ -1507,7 +1508,15 @@ SOFTWARE.
         <label class="exportToggle"
           ><input type="checkbox" id="exportSMB" />导出到 SMB</label
         >
-        <small>未勾选时仅本机可用。</small>
+        <label>Docker 访问
+          <select id="dockerAccess">
+            <option value="">不提供给容器</option>
+            <option value="apps">按应用隔离子目录</option>
+            <option value="ro">整个目录 · 仅允许只读</option>
+            <option value="rw">整个目录 · 可授权读写</option>
+          </select>
+        </label>
+        <small id="dockerAccessHint"></small>
         <div id="accessMembers">
           <h3 class="memberTitle">用户权限</h3>
           <div id="members"></div>

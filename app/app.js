@@ -147,7 +147,7 @@ async function api(path, data = {}, imageSession) {
     const version=routing;
     const password=await stepUp("确认管理操作",({
       "users/save":"保存 Samba 账号和权限变更",
-      save:plan?.apply ? (data.remove?"移除目录策略并取消导出，磁盘文件会保留":"保存并应用目录及访问权限，SMB 有连接时等待空闲") : "修改共享导出、访问权限或删除目录策略",
+      save:plan?.apply ? (data.remove?"移除目录策略并取消导出，磁盘文件会保留":"保存目录与权限。需要重载 SMB 时会等待连接空闲") : "修改共享导出、访问权限或删除目录策略",
       "files/apply":"重新应用共享策略，空闲时生效",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
@@ -1054,7 +1054,22 @@ function diskLabel(r) {
       : "硬盘";
 }
 let memberRequest = 0;
+function describeDocker(v) {
+  return {apps:"应用独立目录",ro:"整目录只读",rw:"整目录可读写"}[v] || "";
+}
+function accessHint() {
+  const value=$("dockerAccess").value;
+  $("exportSMB").disabled=value==="apps";
+  $("dockerAccess").querySelector('[value="apps"]').disabled=$("exportSMB").checked;
+  put("dockerAccessHint",value==="apps"
+    ? "每个容器只看到自己的子目录。应用数据建议使用此项。"
+    : value ? "在服务页逐个授权容器。直接挂载不受 SMB 账号权限限制。"
+    : "与 SMB 导出分别配置。");
+  showThreshold();
+}
+$("dockerAccess").onchange=accessHint;
 function toggleExport(row = {}) {
+  accessHint();
   const active = $("exportSMB").checked,
     request = ++memberRequest;
   $("accessMembers").hidden = !active;
@@ -1078,7 +1093,7 @@ function shareRows(p, compact) {
           "span",
           targetName(r) +
             (r.replica ? " · 手动备份" : "") +
-            (r.exportSMB && r.mode === "stage" && r.minFreeGiB
+            ((r.exportSMB || r.dockerAccess) && r.mode === "stage" && r.minFreeGiB
               ? " · 剩余 ≤ " + r.minFreeGiB + " GiB 直写"
               : "") +
             (r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
@@ -1091,12 +1106,13 @@ function shareRows(p, compact) {
         row.append(
           el(
             "small",
-            r.exportSMB
+            (r.dockerAccess ? "Docker · "+describeDocker(r.dockerAccess)+"　·　" : "") +
+            (r.exportSMB
               ? "导出到 SMB　·　读写 " +
                   (r.rw || "无") +
                   "　·　只读 " +
                   (r.ro || "无")
-              : "仅本机 · 不导出",
+              : r.dockerAccess ? "不导出 SMB" : "仅本机 · 不导出"),
           ),
         );
       row.append(icon("chevron-right"));
@@ -1429,7 +1445,6 @@ for (const kind of ["pointerenter", "focus", "touchstart"])
     },
     { once: true, passive: true },
   );
-$("desktop").onclick = () => navigate("/desktop");
 $("reload").onclick = () => {
   navigate(currentPath || "/dashboard", { reload: true });
   $("reload").firstElementChild.animate(
@@ -1759,7 +1774,7 @@ function drawApplication(){
   let note=job.message||"保存后自动应用。";
   if(phase==="queued")note="已排队，可离开页面。";
   if(job.cancelling)note="正在取消…";
-  if(phase==="done")note="第 "+job.revision+" 版 · "+(job.published.length?"已发布 "+job.published.length+" 个 SMB 共享。":"无 SMB 共享");
+  if(phase==="done")note="第 "+job.revision+" 版 · "+(job.message || (job.published.length?"已发布 "+job.published.length+" 个 SMB 共享。":"无 SMB 共享"));
   if(phase==="partial")note+=" 已发布 "+job.published.join("、");
   put("shareProgress",note);
   const cancel=$("withdrawShare"),apply=$("publishShares");
@@ -1775,7 +1790,7 @@ function drawApplication(){
   if(job.proposal){
     if(!job.proposal.length)list.append(el("p","移除全部目录策略并停止 SMB，共享文件会保留。"));
     for(const r of job.proposal){
-      const rule=!r.exportSMB?"仅本机":"读写 "+(r.rw||"无")+" · 只读 "+(r.ro||"无");
+      const rule=(!r.exportSMB?"不导出 SMB":"读写 "+(r.rw||"无")+" · 只读 "+(r.ro||"无"))+(r.dockerAccess?" · Docker "+describeDocker(r.dockerAccess):"");
       const schedule=r.mode==="stage"?" · 每日 "+String(r.hour).padStart(2,"0")+":00":"";
       list.append(el("p",r.name+" · "+targetName(r)+" · "+rule+schedule));
     }
@@ -1814,7 +1829,7 @@ for (let n = 0; n < 24; n++)
 function showThreshold() {
   const input = $("minFreeGiB");
   if (!input) return;
-  const enabled = $("mode").value === "stage" && $("exportSMB").checked;
+  const enabled = $("mode").value === "stage" && ($("exportSMB").checked || !!$("dockerAccess").value);
   $("threshold").hidden = !enabled;
   input.disabled = !enabled;
   input.required = enabled;
@@ -1891,6 +1906,7 @@ function edit(i) {
     :"名称、模式和磁盘已固定。移除策略会保留文件。";
   guardForm($("edit"));
   $("editor").showModal();
+  $("dockerAccess").value = r.dockerAccess || "";
   $("exportSMB").checked = r.exportSMB === true;
   toggleExport(r);
 }
@@ -1914,6 +1930,7 @@ async function save(remove) {
     index,
     remove,
     exportSMB: $("exportSMB").checked,
+    dockerAccess: $("dockerAccess").value,
   };
   for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
     data[id] = $(id).value;
@@ -1923,7 +1940,7 @@ async function save(remove) {
     if ($("replica")) data.replica = $("replica").checked;
     if ($("minFreeGiB"))
       data.minFreeGiB =
-        data.exportSMB && data.mode === "stage"
+        (data.exportSMB || data.dockerAccess) && data.mode === "stage"
           ? $("minFreeGiB").valueAsNumber
           : 0;
     if (!data.exportSMB) data.rw = data.ro = "";

@@ -19,7 +19,12 @@ COPY --from=gate-builder /tmp/libfusemod_nasgate.so /usr/lib/
 COPY --from=gate-builder /tmp/mini-replay /usr/bin/
 FROM guarded AS integration
 RUN apk add --no-cache samba-client && command -v smbclient
+FROM tier-builder AS app-guard
+COPY appguard.c /tmp/
+RUN cc -std=gnu11 -Wall -Wextra -Werror -Os -static /tmp/appguard.c -o /tmp/nas-entry
+
 FROM guarded AS runtime
+COPY --from=app-guard /tmp/nas-entry /usr/bin/nas-entry
 RUN apk add --no-cache restic || apk add --no-cache restic
 COPY *.mjs *.py /storage/
 

@@ -728,7 +728,14 @@ small > .ico {
   display: grid;
   gap: 2px;
 }
-.navrow nav button {
+.navrow nav a {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: var(--r);
+}
+.navrow nav :is(button,a) {
   justify-content: flex-start;
   gap: 11px;
   min-height: 38px;
@@ -744,7 +751,7 @@ small > .ico {
   height: 18px;
   color: var(--muted);
 }
-.navrow nav button:hover {
+.navrow nav :is(button,a):hover {
   background: var(--hover);
 }
 .navrow nav .active,
@@ -3140,7 +3147,7 @@ label.row {
     mask-image: linear-gradient(to left, transparent, #000 28px);
     position: relative;
   }
-  .navrow nav button {
+  .navrow nav :is(button,a) {
     flex: none;
     gap: 7px;
     min-height: 34px;
@@ -3428,4 +3435,16 @@ label.row {
   * {
     transition: none !important;
   }
+}
+
+.appStorage { margin-top:20px; border-block:1px solid var(--rule); padding:16px 0; }
+.mountHead {display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.appStorage small {display:block;overflow-wrap:anywhere;line-height:1.55}
+.mountRow {display:grid;grid-template-columns:1.4fr 1fr 94px auto;gap:8px;align-items:end;padding-top:14px}
+.mountRow label {margin:0;min-width:0}
+.mountRow :is(input,select) {width:100%;min-width:0}
+.mountRow small {grid-column:1/-1}
+@media(max-width:620px){
+  .mountRow {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .mountRow button {justify-self:end}
 }

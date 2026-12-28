@@ -11,7 +11,7 @@ const path = require("node:path");
     for (const width of [1280, 820, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       page.setDefaultTimeout(5000);
-      const errors = [];
+      const errors = [];let mountPreview;
       page.on("pageerror", (e) => errors.push(e.message));
       const plan = { revision: 0, diskTargets: true, shares: [] };
       const check = {
@@ -110,7 +110,7 @@ const path = require("node:path");
         ram: 16e9,
         samples: [],
       };
-      await page.route("**/*", (r) => {
+      await page.context().route("**/*", (r) => {
         const u = new URL(r.request().url());
         if (u.origin !== "https://storage.test") return r.abort();
         const key = u.pathname.slice(1);
@@ -125,6 +125,18 @@ const path = require("node:path");
             return r.fulfill({json:{containers:[],uid:501,cachePath:"/example",cap:32,
               desktopAllowed:true,initial:false,network:status.network,
               ui:{sessionHours:8,cacheName:"NAS-Cache",locked:[],shortcuts:[],icons:{},...status.ui}}});
+          }
+          if(key==="docker/apps"){
+            const b=r.request().postDataJSON();
+            if(b.op==="preview"){
+              mountPreview=b.spec;
+              return r.fulfill({json:{compose:{name:"example-demo"},proof:"preview"}});
+            }
+            return r.fulfill({json:{enabled:true,lo:20000,hi:30000,prefix:"example",addresses:{local:"127.0.0.1"},
+              ports:[],images:[],networks:[],records:[],volumes:[{name:"dbvol",native:true,location:"/var/lib/docker/volumes/dbvol/_data",users:[{container:"db",target:"/data",access:"rw"}]}],
+              shares:[{name:"Photos",access:"ro"},{name:"AppData",access:"apps"}],
+              templates:[{id:"static",title:"NGINX",port:80,image:"nginx@sha256:0123456789abcdef",ready:true,
+                mountable:true,volume:"/usr/share/nginx/html",mountTargets:[{slot:"data",target:"/usr/share/nginx/html",readonly:true}]}]}});
           }
           if(key==="trust/list")return r.fulfill({json:{browsers:[]}});
           if (key==="save" && plan.apply) {
@@ -151,6 +163,7 @@ const path = require("node:path");
               ] || {},
           });
         }
+        if (key === "desktop") return r.fulfill({ contentType: "text/html", body: "<title>desktop</title>" });
         if (key === "health") return r.fulfill({ body: "ok" });
         if (!/^(dashboard|storage|services|docker|[a-z-]+\.(m?js|css))$/.test(key))
           return r.abort();
@@ -171,6 +184,13 @@ const path = require("node:path");
       });
       await page.goto("https://storage.test/storage");
       await page.waitForSelector("#verifyPanel");
+      const opened = page.context().waitForEvent("page", { timeout: 5000 });
+      await page.click("#desktop");
+      const remote = await opened;
+      await remote.waitForURL("https://storage.test/desktop");
+      assert.equal(await remote.evaluate(() => window.opener === null), true);
+      assert.equal(page.url(), "https://storage.test/storage");
+      await remote.close();
       assert.equal(await page.textContent("#verifyPercent"), "0.33%");
       assert.equal(
         await page.evaluate(
@@ -217,6 +237,26 @@ const path = require("node:path");
         });
       await page.click("#dockerTab");
       assert.equal(new URL(page.url()).pathname, "/services");
+      await page.click("#appCreate");
+      await page.fill('.launchForm [name=name]',"demo");
+      await page.click(".mountHead button");
+      await page.click(".mountHead button");
+      const second=page.locator(".mountRow").nth(1);
+      await second.locator("select").first().selectOption("AppData");
+      await second.locator("input").fill("config");
+      await second.locator("select").last().selectOption("rw");
+      assert.match(await second.innerText(),/AppData\/example-demo\/config/);
+      assert(await page.locator(".mountRow").first().locator("option[value=rw]").evaluate(x=>x.disabled));
+      assert(await page.locator("#appSheet").evaluate(x=>x.scrollWidth<=x.clientWidth+1));
+      if(process.env.CAPTURE_DIR)await page.screenshot({path:path.join(process.env.CAPTURE_DIR,"mounts-"+width+".png")});
+      await page.click("#sheetActions .primary");
+      await page.waitForSelector(".composePreview");
+      assert.deepEqual(mountPreview.mounts,[{slot:"data",share:"Photos",access:"ro"},{slot:"config",share:"AppData",access:"rw"}]);
+      await page.click("#sheetClose");
+      await page.click("#resourceHub");
+      await page.locator(".hubTabs button").filter({hasText:/^卷/}).click();
+      assert.match(await page.innerText(".resourceList"),/AppRuntime\/db\/dbvol/);
+      await page.click("#sheetClose");
       await page.click("#showMap");
       await page.waitForSelector("#topology .flowNode");
       assert.equal(await page.locator("#topology .flowNode").count(), 3);

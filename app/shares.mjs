@@ -14,6 +14,7 @@ export function load() {
     const exportSMB = exported(r);
     return {
       name: r.name,
+      ...(r.dockerAccess ? {dockerAccess:r.dockerAccess} : {}),
       mode: r.mode,
       replica: r.replica === true,
       target: r.mode === "ssd" ? "cache" : (r.target ?? "disk1"),
@@ -77,6 +78,8 @@ export function validate(rows, limit = 32) {
     const exportSMB = r.exportSMB;
     const rw = exportSMB ? users(r.rw ?? "") : [],
       ro = exportSMB ? users(r.ro ?? "") : [];
+    check(["","apps","ro","rw"].includes(r.dockerAccess ?? ""), "不支持的容器授权");
+    check(!(r.dockerAccess==="apps" && exportSMB), "应用专属目录不能同时导出 SMB");
     if (exportSMB)
       check(
         (rw.length || ro.length) && !rw.some((u) => ro.includes(u)),
@@ -101,7 +104,7 @@ export function validate(rows, limit = 32) {
     );
     sum += size;
     check(sum <= limit, `合计缓存预算超过 ${limit} GiB`);
-    const minFreeGiB = mode === "stage" && exportSMB ? r.minFreeGiB ?? 0 : 0;
+    const minFreeGiB = mode === "stage" && (exportSMB || r.dockerAccess) ? r.minFreeGiB ?? 0 : 0;
     check(Number.isSafeInteger(minFreeGiB) && minFreeGiB>=0 && minFreeGiB<limit,
       `缓存直写阈值应为 0 到 ${limit-1} GiB 的整数，0 表示关闭。`);
     const hour = mode === "stage" ? Number(r.hour) : null;
@@ -116,6 +119,7 @@ export function validate(rows, limit = 32) {
     );
     return {
       name,
+      ...(r.dockerAccess ? {dockerAccess:r.dockerAccess} : {}),
       exportSMB,
       rw: rw.join(", "),
       ro: ro.join(", "),
@@ -146,6 +150,7 @@ export function propose(data, limit = 32, members = []) {
         (["auto", "disk2"].includes(rows[i]?.target)
           ? rows[i].target
           : "disk1"),
+      dockerAccess: data.dockerAccess ?? rows[i]?.dockerAccess ?? "",
       replica: data.replica ?? rows[i]?.replica ?? false,
       minFreeGiB: data.minFreeGiB ?? rows[i]?.minFreeGiB ?? 0,
     };

@@ -811,7 +811,8 @@ try {
     fs.readFileSync(root + "/secrets/access.txt", "utf8").trim(),
   );
   await p.click("#gate button");
-  await p.click("#desktop");
+  await p.waitForSelector("#desktop");
+  await p.goto(url + "/desktop");
   await enterVideo();
   assert.deepEqual(remember, [true, false, false]);
   await p.click("#deskOptions");
@@ -847,7 +848,7 @@ try {
     document.getElementById("trustedRows").textContent.includes("暂无"),
   );
   await p.evaluate(() => localStorage.removeItem("mini-desktop-transport-v2"));
-  await p.click("#desktop");
+  await p.goto(url + "/desktop");
   await enterVideo();
   assert.deepEqual(remember, [true, false, false, true]);
   await p.click("#deskOptions");
@@ -895,7 +896,7 @@ try {
   await p.waitForFunction(() =>
     document.getElementById("trustedRows").textContent.includes("暂无"),
   );
-  await p.click("#desktop");
+  await p.goto(url + "/desktop");
   await p.waitForSelector("#password");
   await p.click("#abort");
   console.log("Revocation requires fresh Mac credentials");

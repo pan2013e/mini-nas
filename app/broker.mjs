@@ -15,6 +15,8 @@ try {
     },
   };
 }
+// Storage controllers run independently. Broker downtime must never unmount a view.
+if(apps.reconcile)setInterval(()=>apps.reconcile().catch(()=>console.error("App mount reconciliation deferred")),3000).unref();
 import fs from "node:fs";
 import http from "node:http";
 const path = "/ipc/broker.sock";

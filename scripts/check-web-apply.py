@@ -20,13 +20,13 @@ from drive_state import atomic
 if not __debug__:raise RuntimeError('assertions required')
 os.umask(0o077)
 runtime=os.getenv('TEST_RUNTIME','mini-nas-storage:runtime-names')
-client='mini-nas-storage:integration'
+client=os.getenv('TEST_CLIENT','mini-nas-storage:integration')
 project='lab-web-'+secrets.token_hex(6)
 accounts=project+'_samba'
 passwd=secrets.token_hex(18)
 
 def docker(*args,**kw):
-    return sp.check_output(['docker',*args],timeout=45,**kw)
+    return sp.check_output(['docker',*args],timeout=kw.pop('timeout',45),**kw)
 
 class InterruptedSwitch(BaseException):pass
 
@@ -113,6 +113,74 @@ if(!answer.apply.pending)throw Error('not queued');
     env=dict(os.environ,PASSWD=passwd)
     item=dict(name='Photos',index=-1,revision=0,mode='stage',target='disk1',size=4,
               minFreeGiB=1,hour=3,exportSMB=True,rw='editor',ro='')
+    if os.getenv('TEST_SAVE_COMPAT')=='1':
+        # Diagnostic, not Windows certification. Operate exclusively on this
+        # fixture's files; never alter permissions of an existing user share.
+        queue(item)
+        invoke('done')
+        def smb(tool,*args):
+            r=sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
+                      client,tool,'//127.0.0.1/Photos',*args,'-U','editor'],
+                     env=env,timeout=50,stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
+            return r.stdout.strip()
+        def file(command):
+            return smb('smbclient','-m','SMB3','-c',command)
+        folder=root/'cache/MiniNAS/Photos'
+        print(file('put /etc/hosts Photo.jpg;put /etc/hosts draft.tmp;rename Photo.jpg photo.jpg'))
+        print('case change',sorted(p.name for p in folder.iterdir()))
+        acl=smb('smbcacls','draft.tmp','--numeric','-x')
+        print(acl)
+        entries=','.join(x for x in acl.splitlines() if x.startswith('ACL:'))
+        assert entries
+        print('write same DACL',smb('smbcacls','draft.tmp','--numeric','--set-security-info=4','-S',entries))
+        print(file('rename photo.jpg intermediate.tmp;rename intermediate.tmp photo.jpg'))
+        print('two steps',sorted(p.name for p in folder.iterdir()))
+        commands=['put /etc/hosts sample.txt']
+        for n in range(100):
+            commands.extend([f'put /etc/hosts save{n}.tmp',
+                             f'rename save{n}.tmp sample.txt -f',
+                             f'get sample.txt /tmp/result{n}'])
+        out=file(';'.join(commands))
+        failures=[x for x in out.splitlines() if 'NT_STATUS_' in x]
+        print('100 quick saves',len(failures),'SMB errors',failures[:3],
+              'reads',out.count('getting file'),'temporary files',len(list(folder.glob('save*.tmp'))))
+        assert (folder/'sample.txt').is_file()
+        return
+    if os.getenv('TEST_APP_VIEWS')=='1':
+        # Dedicated scratch storage only. Supplying this flag also authorizes
+        # the same fixed Docker broker used by the private management console.
+        cfg['settleSeconds']=1
+        queue(dict(item,exportSMB=False,name='AppData',dockerAccess='apps',rw=''))
+        invoke('done')
+        queue(dict(item,revision=1,dockerAccess='ro'))
+        invoke('done')
+        docker(*cmd()[1:],'-c','put /etc/hosts index.html',env=env)
+        lab=root/'client'
+        lab.mkdir()
+        (lab/'ready').write_text(str(root)+'\n'+project)
+        try:
+            result=docker('run','--rm','--pull','never','--network','none','--security-opt',
+                   'no-new-privileges','--cap-drop=ALL','--tmpfs','/tmp',
+                   '-v',str(lab)+':/lab','-v',str(root/'stats')+':/host-stats:ro',
+                   '-v',str(repo/'app')+':/app:ro',
+                   '-v',str(repo/'scripts/check-mounted-app.mjs')+':/check.mjs:ro',
+                   '-v','/var/run/docker.sock:/var/run/docker.sock:ro',
+                   os.getenv('TEST_BROKER','mini-nas-broker:compose-v1'),'node','/check.mjs',
+                   stderr=sp.STDOUT,timeout=100)
+            print(result.decode(),flush=True)
+        except sp.CalledProcessError as exc:
+            print(exc.output.decode()[-1600:])
+            raise
+        finally:
+            prefix='labapp-'+project[-10:]
+            for role in ['app','cache']:
+                doc=lab/('integration-'+project)/(prefix+'-'+role+'.json')
+                if doc.exists():
+                    assert ctl.read(doc)['name']==prefix+'-'+role
+                    sp.run(['docker','compose','-f',str(doc),'down','-v'],check=True,timeout=50)
+        assert list((root/'disk1/MiniNAS/AppData').glob('*/cache/bar'))
+        print('PASS production provider, SMB, managed apps, RO/RW, mover and native volume recovery')
+        return
     queue(item)
     assert not ctl.PLAN.exists()
     q=ctl.read(inbox)
@@ -135,7 +203,7 @@ if(!answer.apply.pending)throw Error('not queued');
         saved=(root/'cache/MiniNAS/Photos/live').read_bytes()
         change=dict(item,index=0,revision=1,ro='editor',rw='')
         queue(change)
-        invoke('waiting')
+        assert '个会话' in invoke('waiting')['message']
         assert cid()==before and ctl.read(ctl.PLAN)['revision']==1 and session.poll() is None
         atomic(inbox.with_name('cancel.json'),dict(id=ctl.read(inbox)['id']))
         invoke('cancelled')
@@ -178,6 +246,51 @@ if(!answer.apply.pending)throw Error('not queued');
     invoke('done')
     assert not ctl.read(ctl.PLAN)['shares'] and (root/'cache/MiniNAS/Photos/live').read_bytes()==saved
     print('PASS idle apply, busy/cancel, permissions, offline rejection, rollback, last export and data retention')
+
+    # An unrelated SMB handle can remain open when adding a private directory
+    # on a volume already in this service's approved manifest.
+    queue(dict(item,revision=4))
+    assert invoke('done')['published']==['Photos']
+    before=cid()
+    session=sp.Popen(cmd(),env=env,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT)
+    try:
+        session.stdin.write(b'open live\n')
+        session.stdin.flush()
+        def handles():
+            return json.loads(app.run(ctl,cfg,'exec','-T','files','smbstatus',
+                              '-s','/run/samba/verified.conf','--json'))['open_files']
+        for _ in range(40):
+            if handles():break
+            time.sleep(.1)
+        assert handles()
+        private=dict(item,name='LocalOnly',mode='ssd',revision=5,size=1,rw='',exportSMB=False)
+        queue(private)
+        assert invoke('done')['published']==['Photos']
+        assert (root/'cache/MiniNAS/LocalOnly').is_dir() and cid()==before
+        # Interrupt after the new plan is visible but before switching bindings.
+        queue(dict(private,revision=6,name='LocalNext'))
+        original=app.atomic
+        def interrupt(path,obj):
+            if path==ctl.POLICY/'bindings.json':raise InterruptedSwitch()
+            original(path,obj)
+        with patch.object(app,'atomic',interrupt):
+            try:invoke('done')
+            except InterruptedSwitch:pass
+            else:raise AssertionError('expected local switch interruption')
+        assert (ctl.POLICY/'local-add.json').exists()
+        time.sleep(3)
+        assert handles() and session.poll() is None and cid()==before
+        assert invoke('done')['published']==['Photos']
+        time.sleep(3)
+        assert not (ctl.POLICY/'local-add.json').exists()
+        assert handles() and cid()==before and session.poll() is None
+        assert (root/'cache/MiniNAS/LocalNext').is_dir()
+        assert ctl.read(ctl.PLAN)['revision']==7
+        assert (root/'cache/MiniNAS/Photos/live').read_bytes()==saved
+        print('PASS local-only addition and interrupted commit preserve an open SMB file')
+    finally:
+        session.communicate(b'quit\n',timeout=10)
+
 
 with tempfile.TemporaryDirectory(dir=repo,prefix='.disposable-files-') as temp:
     try:check(Path(temp))

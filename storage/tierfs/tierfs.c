@@ -1053,6 +1053,14 @@ int main(int argc,char **argv){
     char options[224]="default_permissions,fsname=TierFS,subtype=tierfs,nosuid,nodev,noexec";
     if(multi)strcat(options,",allow_other");
     if(argc>10)snprintf(options+strlen(options),100,",allow_other,gid=%u",(unsigned)number(argv[10]));
+    // Opt-in projection for a dedicated single-application view. The
+    // backing ownership is unchanged. Never combine with native POSIX ACLs.
+    const char *owner_uid=getenv("TIER_VIEW_UID");
+    if(owner_uid){
+        uint64_t uid=number(owner_uid);
+        if(!uid||multi||argc<=10)return 2;
+        snprintf(options+strlen(options),sizeof options-strlen(options),",uid=%u",(unsigned)uid);
+    }
     const char *io=getenv("TIER_IO");
     name_queries=!multi&&getenv("TIER_NAME_HINTS")&&!strcmp(getenv("TIER_NAME_HINTS"),"1");
     metadata=multi?0:1;

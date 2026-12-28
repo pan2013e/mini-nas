@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { randomBytes, createHash } from "node:crypto";
 import fs from "node:fs";
 import { join, dirname as rootOf } from "node:path";
+import {registry, bindings, choices, stable, volumes} from "./mounts.mjs";
 import { catalog, compile, exact, requireApp as check } from "./launch.mjs";
 
 const exec = promisify(execFile);
@@ -32,6 +33,7 @@ export function deployer(
   policy,
   root = "/managed",
   source = "/settings/launch.json",
+  viewRoot = "/host-stats/app-storage",
 ) {
   const cat = catalog(
     fs.existsSync(source) ? JSON.parse(fs.readFileSync(source)) : {},
@@ -123,6 +125,20 @@ export function deployer(
       },
     );
   }
+  const fingerprint = doc=>hash(stable(doc));
+  const visible = all=>registry(all, process.env.CONSOLE_PROJECT,viewRoot);
+  async function prepare(t, spec, views, project, uid, previous, provision) {
+    for(const m of bindings(t,spec,views)) {
+      const exists=previous?.mounts?.some(x=>x.share===m.share && x.slot===m.slot);
+      const action=provision&&!exists?"create":"existing";
+      try {
+        await exec("/usr/local/bin/docker",["exec",m.view.cid,"python3","-B","/storage/provider.py",
+          "grant",project,m.slot,uid,m.view.epoch,action],{timeout:6000,maxBuffer:4096});
+      } catch {
+        check(false,"存储目录不可用、已存在或挂载已变化，请核对原目录后再试");
+      }
+    }
+  }
   const list = () => api("GET", "/containers/json?all=true");
   const publicRecord = (r) => ({
     project: r.project,
@@ -132,11 +148,13 @@ export function deployer(
     removed: r.removed,
     pending: r.pending,
     previous: r.previous?.spec || null,
+    paused:!!r.paused,
   });
   async function perform(body) {
     exact(body, ["op", "project", "spec", "revision", "proof"]);
     const { op, project, spec, revision, proof } = body;
     const [all, inv] = await Promise.all([list(), inventory()]);
+    const views = visible(all);
     const available = (t) =>
       inv.images.some((i) =>
         i.RepoDigests?.some((x) => x.split("@")[1] === t.image.split("@")[1]),
@@ -148,6 +166,7 @@ export function deployer(
         hi: cat.hi,
         prefix: cat.prefix,
         addresses: cat.addresses,
+        shares:views.map(({name,access,mode})=>({name,access,mode})),
         templates: cat.templates.map(
           ({
             id,
@@ -169,6 +188,8 @@ export function deployer(
             readonly,
             localOnly,
             image,
+            mountTargets:choices(cat.templates.find(x=>x.id===id)),
+            mountable:!!cat.templates.find(x=>x.id===id && (x.nginx||x.command?.length)),
             ready: available({ image }),
           }),
         ),
@@ -190,7 +211,7 @@ export function deployer(
           driver: x.Driver,
           internal: x.Internal,
         })),
-        volumes: inv.vols.map((x) => ({ name: x.Name, driver: x.Driver })),
+        volumes: volumes(inv.vols,all),
       };
     }
     check(cat.enabled, "部署功能未启用");
@@ -221,13 +242,15 @@ export function deployer(
       "上一次部署中断，请在主机上核对后再操作",
     );
     check(editing || op === "preview" || op === "create");
+    if(["start","stop","restart","remove","lock","unlock"].includes(op))
+      check(!spec,"运行控制不可更改挂载");
     const draft =
       op === "rollback" ? existing?.previous?.spec : (spec ?? existing?.spec);
     const ticket = previews.get(proof);
     const uid = existing?.uid || ticket?.uid || randomBytes(12).toString("hex");
     const retiring = editing && ["lock","unlock","stop","remove"].includes(op);
     if(retiring)check(!spec,"不可在清理操作中修改模板");
-    const doc = retiring ? null : compile(cat,draft,uid),
+    const doc = retiring ? null : compile(cat,draft,uid,views),
       p = retiring ? existing.project : doc.name,
       t = cat.templates.find((x) => x.id === draft.template);
     check(
@@ -293,7 +316,19 @@ export function deployer(
           (x) => x.Name === p + "-net" && x.Labels?.[ident] === uid,
         );
         if (net) await api("DELETE", "/networks/" + net.Id).catch(() => {});
-      } else await api("POST", "/containers/" + r.cid + "/" + op);
+      } else {
+        if (op!=="stop" && r.spec.mounts?.length) {
+          check(fingerprint(doc)===r.digest,"挂载配置已更改");
+          await prepare(t,draft,views,p,uid,r.spec,false);
+          if(current.Labels["mini-nas.views"]!==doc.services.app.labels["mini-nas.views"]) {
+            await reconnect(r,current,doc);
+            return {project:p};
+          }
+        }
+        if (op==="stop" && r.paused)save({...r,paused:false,rev:r.rev+1});
+        if (op!=="stop" || current.State==="running")
+          await api("POST", "/containers/" + r.cid + "/" + op);
+      }
       return { project: p };
     }
     check(available(t), "该摘要的镜像不在本机，请先由管理员准备镜像");
@@ -313,7 +348,7 @@ export function deployer(
     );
     if (r.needsVolume) check(volume, "找不到原始数据卷，拒绝用空卷覆盖");
     // A second deterministic hash allows rollback only while the approved catalog is unchanged.
-    const validation = hash(compile(cat, draft, "0".repeat(24)));
+    const validation = fingerprint(compile(cat, draft, "0".repeat(24),views));
     if (op === "preview") {
       const token = randomBytes(24).toString("hex");
       if (previews.size >= 128) previews.delete(previews.keys().next().value);
@@ -347,16 +382,17 @@ export function deployer(
         .length < 12,
       "已达运行项目上限",
     );
-    const old = r.spec && compile(cat, r.spec, uid);
+    const old = r.spec && compile(cat, r.spec, uid,views);
     if (old)
-      check(hash(old) === r.digest, "已批准的模板或主机设置有变化，需先核对");
+      check(fingerprint(old) === r.digest, "已批准的模板或主机设置有变化，需先核对");
     const next = {
       ...r,
       rev: r.rev + 1,
       pending: true,
       spec: draft,
-      digest: hash(doc),
+      digest: fingerprint(doc),
       removed: false,
+      paused: false,
       locked: true,
     };
     const up = [
@@ -391,13 +427,14 @@ export function deployer(
       );
       return fresh.Id;
     }
+    await prepare(t,draft,views,p,uid,r.spec,op==="create"||op==="update");
     save(next);
     try {
       const cid = await deploy(doc);
       const previous = current
-        ? { spec: r.spec, proof: hash(compile(cat, r.spec, "0".repeat(24))) }
+        ? { spec: r.spec, proof: fingerprint(compile(cat, r.spec, "0".repeat(24),views)) }
         : r.previous;
-      save({ ...next, previous, cid, pending: false, needsVolume: !!t.volume });
+      save({ ...next, previous, cid, pending: false, needsVolume: !!doc.volumes || !!volume });
       return { project: p, locked: true };
     } catch (error) {
       // No volume removal. A lost CLI acknowledgement is ambiguous, keep it frozen.
@@ -428,8 +465,66 @@ export function deployer(
       );
     }
   }
+  async function reconnect(r,current,doc) {
+    check(exactContainer(r,current)&&current.Id===r.cid&&fingerprint(doc)===r.digest);
+    // Recheck ownership immediately before allowing Compose to recreate.
+    const peers=(await list()).filter(c=>c.Names.includes("/"+r.project)||
+      c.Labels?.[composeLabel]===r.project);
+    check(peers.length===1&&peers[0].Id===r.cid&&exactContainer(r,peers[0]));
+    const next={...r,pending:true,rev:r.rev+1};
+    save(next);
+    // Never recreate an unmanaged/replaced container. Leave ambiguous
+    // Compose outcomes locked for explicit inspection.
+    await run(doc,["up","--force-recreate","--no-build","--pull","never","--no-deps",
+                   "--wait","--wait-timeout","12","app"]);
+    const fresh=(await list()).find(c=>exactContainer(r,c));
+    check(fresh?.State==="running" && fresh.Labels["mini-nas.views"]===doc.services.app.labels["mini-nas.views"]);
+    save({...next,cid:fresh.Id,paused:false,pending:false});
+  }
+  async function reconcile() {
+    if(busy||!cat.enabled)return;
+    const mounted=[...records.values()].filter(r=>!r.pending&&!r.removed&&
+      r.spec?.mounts?.length&&!protectedName(r.project));
+    if (!mounted.length)return;
+    busy=true;
+    try {
+      const all=await list(), views=visible(all);
+      for(const r of mounted) {
+        const current=all.find(c=>c.Id===r.cid);
+        if(!exactContainer(r,current))continue;
+        // A user-stopped app stays stopped across a provider remount.
+        if(!r.paused && !["running","restarting"].includes(current.State))continue;
+        let doc;
+        try {
+          doc=compile(cat,r.spec,r.uid,views);
+          check(fingerprint(doc)===r.digest);
+        } catch {
+          if (!r.paused) {
+            if(current.State==="running"||current.State==="restarting") {
+              try { await api("POST","/containers/"+r.cid+"/stop?t=10"); }
+              catch { continue; }
+            }
+            save({...r,rev:r.rev+1,paused:true});
+          }
+          continue;
+        }
+        if(!r.paused&&current.Labels["mini-nas.views"]===doc.services.app.labels["mini-nas.views"])continue;
+        const t=cat.templates.find(x=>x.id===r.spec.template);
+        const inv=await inventory();
+        if(r.needsVolume && !inv.vols.some(v=>v.Name===r.project+"-data"&&v.Labels?.[ident]===r.uid&&
+           v.Driver==="local"&&!Object.keys(v.Options||{}).length))continue;
+        if(!inv.nets.some(n=>n.Name===r.project+"-net"&&n.Labels?.[ident]===r.uid))continue;
+        if(all.some(c=>c.Id!==r.cid && c.Labels?.[composeLabel]===r.project))continue;
+        try {
+          await prepare(t,r.spec,views,r.project,r.uid,r.spec,false);
+          await reconnect(r,current,doc);
+        } catch { /* Missing directory waits. Interrupted rebuild stays locked. */ }
+      }
+    } finally {busy=false;}
+  }
   return {
     owned,
+    reconcile,
     async handle(body) {
       if(body?.op==="inventory")return perform(body);
       check(!busy, "已有部署任务，请稍候");

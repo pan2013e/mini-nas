@@ -383,6 +383,16 @@ export function serviceTools({
             x.id + " · " + (x.size / 1048576).toFixed(1) + " MiB",
           ),
         );
+    } else if (tab==="volumes") {
+      list.append(el("p","AppRuntime 为逻辑分组。原生卷由 OrbStack 管理，实际位置在 Linux 虚拟机内。","launchNote"));
+      for(const v of data.volumes) {
+        const users=v.users?.length?v.users:[null];
+        for(const u of users)list.append(line(
+          v.native&&u?"AppRuntime/"+u.container+"/"+v.name:v.name,
+          (u?u.target+" · "+(u.access==="ro"?"只读":"读写")+" · ":"未挂载 · ")+
+          (v.native?"OrbStack 原生卷 · "+(v.location||v.name):v.driver)
+        ));
+      }
     } else
       for (const x of data[tab])
         list.append(line(x.name, x.driver + (x.internal ? " · 内部网络" : "")));
@@ -481,9 +491,18 @@ export function serviceTools({
       ),
       line(
         "存储",
-        t?.volume ? r.project + "-data → " + t.volume : "无持久化卷",
+        t?.volume&&!r.spec.mounts?.some(m=>m.slot==="data")
+          ? "AppRuntime/"+r.project+"/"+r.project+"-data · OrbStack 原生卷 → "+t.volume
+          : r.spec.mounts?.length?"共享目录":"无持久化卷",
       ),
     );
+    for(const m of r.spec.mounts||[]){
+      const share=data.shares?.find(s=>s.name===m.share);
+      const src=share?.access==="apps"?[m.share,r.project,m.slot].join("/"):m.share;
+      const target=t?.mountTargets?.find(x=>x.slot===m.slot)?.target||"/mnt/"+m.slot;
+      body.append(line(src,target+" · "+(m.access==="ro"?"只读":"读写")+(share?"":" · 未就绪")));
+    }
+    if(r.paused)body.append(el("p","存储不可用，应用已暂停。原挂载恢复后自动重连。","launchNote"));
     actions.append(button("返回", () => hub()));
     if (r.pending || !data.enabled || (!t && r.removed)) {
       body.append(
@@ -638,11 +657,71 @@ export function serviceTools({
         Intl.DateTimeFormat().resolvedOptions().timeZone ||
         "UTC",
     );
+    const storage=el("section","","appStorage"), mountList=el("div","","mountList"),
+      native=el("small"), add=button("添加挂载",()=>addMount({})), rows=[];
+    const head=el("div","","mountHead");
+    head.append(el("b","存储与挂载"),add);
+    storage.append(head,native,mountList);
+    const shares=data.shares||[];
+    function addMount(m) {
+      if(rows.length>=8)return;
+      const wrap=el("div","","mountRow"),src=el("select"),slot=el("input"),
+        access=el("select"),help=el("small");
+      function control(title,input){
+        const label=el("label",title);
+        label.append(input);wrap.append(label);
+      }
+      for(const s of shares)src.add(new Option(s.name,s.name));
+      if(m.share&&!shares.some(s=>s.name===m.share))src.add(new Option(m.share+" · 未就绪",m.share));
+      src.value=m.share||shares[0]?.name||"";
+      const t=find(tpl.value);
+      slot.value=m.slot||((t?.mountTargets?.some(x=>x.slot==="data")&&!rows.some(x=>x.slot.value==="data"))?"data":"");
+      slot.placeholder="例如 media";
+      slot.pattern="[a-z][a-z0-9\\-]{0,30}";
+      slot.maxLength=31;
+      slot.autocomplete="off";
+      slot.required=src.required=true;
+      access.add(new Option("只读","ro"));access.add(new Option("读写","rw"));
+      access.value=m.access||"ro";
+      const record={src,slot,access,wrap,help};
+      rows.push(record);
+      control("共享目录",src);
+      control("挂载名",slot);
+      control("权限",access);
+      const remove=button("移除",()=>{
+        rows.splice(rows.indexOf(record),1);wrap.remove();update();
+      });
+      wrap.append(remove,help);
+      mountList.append(wrap);
+      update();
+    }
+    function updateStorage(t){
+      const project=data.prefix+"-"+(name.value||"应用名称");
+      const usesVolume=t.volume&&!rows.some(x=>x.slot.value==="data");
+      native.textContent=usesVolume
+        ? "AppRuntime/"+project+"/"+project+"-data · OrbStack 原生卷 → "+t.volume
+        : shares.length?"自定义挂载名对应 /mnt/挂载名。模板指定的位置会显示在下方。":"请先在「存储与共享」为目录开启 Docker 访问。";
+      add.disabled=!t.mountable||!shares.length||rows.length>=8;
+      for(const row of rows){
+        const s=shares.find(v=>v.name===row.src.value), key=row.slot.value;
+        const fixed=t.mountTargets?.find(x=>x.slot===key);
+        const target=fixed?.target||"/mnt/"+(key||"挂载名");
+        const readOnly=s?.access==="ro"||fixed?.readonly;
+        row.access.options[1].disabled=!!readOnly;
+        if(readOnly)row.access.value="ro";
+        const src=s?.access==="apps"?[s.name,project,key||"挂载名"].join("/"):row.src.value;
+        const problem=!s?"共享未就绪":key==="data"&&!fixed?"此模板的主卷不可替换":
+          rows.some(x=>x!==row&&x.slot.value===key)?"挂载名重复":"";
+        row.slot.setCustomValidity(problem);
+        row.help.textContent=problem||src+" → "+target;
+      }
+    }
     const summary = el("div", "", "launchSummary"),
       tip = el("p", "", "launchNote");
     const update = () => {
       const t = find(tpl.value);
       if (!t) return;
+      updateStorage(t);
       scope.disabled = !!t.localOnly;
       if (t.localOnly) scope.value = "local";
       const card = el("div");
@@ -659,9 +738,7 @@ export function serviceTools({
             " → " +
             t.port +
             " · " +
-            (t.volume
-              ? "专用卷 " + t.volume + (t.readonly ? "（只读）" : "")
-              : "无数据卷"),
+            (rows.length?rows.length+" 个共享挂载":t.volume?"OrbStack 原生卷":"无数据卷"),
         ),
       );
       summary.replaceChildren(
@@ -681,7 +758,8 @@ export function serviceTools({
     form.oninput = update;
     form.onchange = update;
     update();
-    form.append(grid, summary, tip);
+    for(const m of initial.mounts||[])addMount(m);
+    form.append(grid, storage, summary, tip);
     body.append(form);
     if (!r) {
       const input = el("input");
@@ -707,6 +785,7 @@ export function serviceTools({
                   "memory",
                   "restart",
                   "timezone",
+                  "mounts",
                 ].includes(k),
             )
           )
@@ -728,6 +807,7 @@ export function serviceTools({
       memory: Number(memory.value),
       restart: restart.value,
       timezone: tz.value,
+      ...(rows.length?{mounts:rows.map(x=>({share:x.src.value,slot:x.slot.value,access:x.access.value}))}:{}),
     });
     form.onsubmit = (e) => {
       e.preventDefault();

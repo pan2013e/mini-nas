@@ -112,6 +112,13 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
   const state = "/work/tierfs-" + id;
   if (bindings.stageDriver === "tierfs") {
     const path = "/run/samba/tier-" + id;
+    if (bindings.appViews?.[id]) {
+      // The publisher owns recovery, leases, locks and unmount. Never open
+      // a second TierFS writer for this directory.
+      mounted(path, "tierfs", false);
+      fs.statfsSync(path);
+      return path;
+    }
     if (create) {
       if (fs.existsSync("/work/rename-" + id) ||
           fs.readdirSync("/work").some(n => n.startsWith("incomplete-")))

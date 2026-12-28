@@ -33,7 +33,7 @@ def paths(root):
 
 
 def needed(root,run):
-    if (run/'web-switch.json').exists():return True
+    if (run/'web-switch.json').exists() or (run/'policy/local-add.json').exists():return True
     inbox,out=paths(root)
     q=request(inbox)
     if not q:return False
@@ -53,7 +53,7 @@ def serve(root,run):
         except (subprocess.CalledProcessError,OSError):
             # A child may fail before reaching process(). Don't leave a
             # permanently queued request or overwrite a cutover's journal.
-            if not (run/'web-switch.json').exists() and request(inbox)==before:
+            if not (run/'web-switch.json').exists() and not (run/'policy/local-add.json').exists() and request(inbox)==before:
                 previous=request(out)
                 if previous.get('id')!=before.get('id') or previous.get('state') not in TERMINAL:
                     atomic(out,dict(id=before.get('id'),at=int(time.time()),state='failed',
@@ -134,11 +134,20 @@ def running(ctl,cfg):
     return (ctl.RUN/'files.json').exists() and bool(run(ctl,cfg,'ps','-q','files'))
 
 
-def occupied(ctl,cfg):
+def busy_reason(ctl,cfg):
     status=json.loads(run(ctl,cfg,'exec','-T','files','smbstatus',
                           '-s','/run/samba/verified.conf','--json',timeout=12))
-    # Unknown formats never constitute an idle service.
-    return any(status.get(k)!={} for k in ('sessions','open_files','tcons'))
+    if any(type(status.get(k)) is not dict for k in ('sessions','open_files','tcons')):
+        return '暂时无法确认 SMB 占用情况，稍后自动重试。'
+    sessions,files,trees=(len(status[k]) for k in ('sessions','open_files','tcons'))
+    if not (sessions or files or trees):
+        return ''
+    return (f'SMB 仍有 {sessions} 个会话、{trees} 个共享连接、{files} 个打开的文件。'
+            '客户端断开后自动应用，原权限暂时有效。')
+
+
+def occupied(ctl,cfg):
+    return bool(busy_reason(ctl,cfg))
 
 
 def start(ctl,cfg,plan,binding,prepare):
@@ -146,6 +155,8 @@ def start(ctl,cfg,plan,binding,prepare):
     if not plan['shares']:return []
     run(ctl,cfg,'run','--rm','-T','--no-deps','--pull','never','maintenance',
         'prepare' if prepare else 'verify-ready',timeout=180)
+    from app_views import start_views
+    start_views(ctl,cfg)
     if not any(r['exportSMB'] for r in plan['shares']):return []
     verify(ctl,cfg,binding)
     run(ctl,cfg,'up','--no-build','--pull','never','-d','--wait','--wait-timeout','300',
@@ -185,18 +196,83 @@ def runtime_image(cfg):
     return 'mini-nas-storage:runtime'+('-names' if cfg.get('tierNameHints') else '')
 
 
+def local_candidate(old, new):
+    rows=json.loads(old)['shares'] if old else []
+    updated=new.get('shares',[])
+    if not rows or len(updated)!=len(rows)+1 or updated[:-1]!=rows:
+        return False
+    item=updated[-1]
+    return not item.get('dockerAccess') and item.get('exportSMB') is False and item.get('mode') in ('ssd','direct') and not item.get('replica')
+
+
+def prepare_addition(ctl,cfg,plan,binding,spec):
+    current=ctl.read(ctl.POLICY/'bindings.json')
+    prior=ctl.read(ctl.POLICY/'shares.json')
+    def fixed(b):
+        return {k:v for k,v in b.items() if k not in ('approvedRevision','planHash','pins')}
+    key=plan['shares'][-1]['name'].casefold()
+    if (not local_candidate(json.dumps(prior),plan) or fixed(current)!=fixed(binding) or
+            current['stageDriver']!='tierfs' or ctl.read(ctl.RUN/'files.json')!=spec or
+            key in current['pins'] or binding['pins']!={**current['pins'],key:binding['pins'][key]}):
+        return None
+    verify(ctl,cfg,current)
+    # Older workers cannot coordinate the live approval change.
+    try:
+        if run(ctl,cfg,'exec','-T','files','cat','/run/samba/local-add-v1')!='1':
+            return None
+    except subprocess.CalledProcessError:
+        return None
+    published=json.loads(run(ctl,cfg,'exec','-T','files','cat','/run/samba/published.json'))
+    if set(published)!={x['name'] for x in prior['shares'] if x['exportSMB']}:
+        return None
+    return dict(versions=[dict(b=current,plan=prior),dict(b=binding,plan=plan)],published=published)
+
+
+def finish_local(ctl,cfg,record):
+    # The two snapshots are durable before the first live write. On interruption
+    # complete the same addition without stopping a running smbd or touching files.
+    previous,next_version=record['versions']
+    b=next_version['b']
+    raw=record['raw'].encode()
+    ctl.require(digest(raw)==b['planHash'] and digest(contents(ctl.PLAN)) in
+                (previous['b']['planHash'],b['planHash']),'stale local transaction')
+    ctl.require(ctl.state_ref(cfg['project'])==b['stateRef'],'state volume replaced')
+    atomic(ctl.POLICY/'shares.json',next_version['plan'])
+    atomic(ctl.POLICY/'bindings.json',b)
+    put(ctl.PLAN,raw)
+    verify(ctl,cfg,b)
+    online=running(ctl,cfg)
+    if online:
+        remember(ctl.RUN,cfg.get('autoRecover') is True)
+    return online
+
+
 def process(ctl,cfg):
     inbox,out=paths(ctl.ROOT)
     txn=ctl.RUN/'web-switch.json'
     config=[ctl.PLAN,ctl.POLICY/'shares.json',ctl.POLICY/'bindings.json',
             ctl.RUN/'files.json',ctl.RUN/'desired.json']
-    q=ctl.read(txn)['request'] if txn.exists() else request(inbox)
+    local=ctl.POLICY/'local-add.json'
+    q=(ctl.read(local)['request'] if local.exists() else
+       ctl.read(txn)['request'] if txn.exists() else request(inbox))
     key=q.get('id')
     if not isinstance(key,str) or not re.fullmatch('[0-9a-f]{32}',key):return
     old_status=request(out)
     signature=digest(json.dumps(q,sort_keys=True).encode())
     def mark(state,text,published=None):
         atomic(out,dict(id=key,at=int(time.time()),state=state,message=text,published=published or [],signature=signature))
+    def commit_local(record):
+        try:
+            if finish_local(ctl,cfg,record):
+                mark('done','已创建本机目录，现有 SMB 连接不受影响。',record['published'])
+            else:
+                mark('partial','本机目录已创建，SMB 当前已停止。')
+            put(local,b'')
+        except Exception:
+            mark('interrupted','本机目录已准备，正在等待完成策略同步。')
+    if local.exists():
+        commit_local(ctl.read(local))
+        return
     def cancelled():
         return request(inbox.with_name('cancel.json')).get('id')==key
     def rollback(reason):
@@ -213,6 +289,8 @@ def process(ctl,cfg):
                     mark('interrupted','切换中断，等待连接空闲后恢复。')
                     return
                 run(ctl,cfg,'stop','files',timeout=65)
+            from app_views import stop_views
+            stop_views(ctl,cfg)
             for f,raw in zip(config,original):put(f,raw.encode())
             if saved['running']:
                 start(ctl,cfg,ctl.read(config[1]),ctl.read(config[2]),False)
@@ -240,12 +318,13 @@ def process(ctl,cfg):
             mark('expired','请求未及时领取，未执行。请重新确认。')
             return
         had=running(ctl,cfg)
-        if had and occupied(ctl,cfg):
-            mark('waiting','仍有 SMB 连接或打开的文件。当前权限继续有效，空闲后自动应用。')
-            return
-        mark('checking','正在核对目录、卷身份和运行环境。')
         old=contents(ctl.PLAN)
         raw=validate(ctl,q,old)
+        candidate=had and local_candidate(old,q['plan'])
+        if had and not candidate and (reason:=busy_reason(ctl,cfg)):
+            mark('waiting',reason)
+            return
+        mark('checking','正在核对目录、卷身份和运行环境。')
         heartbeat=ctl.read(ctl.GUARD/'check.json')
         ctl.require(-5<=time.time()-heartbeat['at']<=95,'not ready')
         image=runtime_image(cfg)
@@ -253,30 +332,47 @@ def process(ctl,cfg):
                                  stderr=subprocess.DEVNULL,timeout=10)
         ctl.require(not available.returncode,'image unavailable')
         plan,binding,spec=ctl.build_approval(cfg,q['plan']['revision'],raw,web=True)
+        if candidate:
+            record=prepare_addition(ctl,cfg,plan,binding,spec)
+            if record:
+                if cancelled():
+                    mark('cancelled','已取消，当前策略未更改。')
+                    return
+                ctl.require(request(inbox)==q and old==contents(ctl.PLAN),'stale request')
+                mark('switching','正在创建本机目录，保留现有 SMB 连接。')
+                command=ctl.command(cfg,'exec','-T','files','python3','-B','-c',
+                    'import sys,json,maintenance;maintenance.prepare_local(json.load(sys.stdin))')
+                subprocess.run(command,input=json.dumps(plan['shares'][-1]).encode(),check=True,timeout=30)
+                record.update(request=q,raw=raw.decode())
+                atomic(local,record)
+                commit_local(record)
+                return
         reserved=ctl.RUN/'web-reserved.json'
         if not reserved.exists() and not (ctl.POLICY/'bindings.json').exists():
             atomic(reserved,dict(stateRef=binding['stateRef'],pins={}))
-        if had and occupied(ctl,cfg):
-            mark('waiting','仍有 SMB 连接或打开的文件，空闲后自动应用。')
+        if had and (reason:=busy_reason(ctl,cfg)):
+            mark('waiting',reason)
             return
         if cancelled():
             mark('cancelled','已取消，当前策略未更改。')
             return
         ctl.require(request(inbox)==q and old==contents(ctl.PLAN),'stale request')
         mark('switching','正在应用策略并检查文件服务。')
-        atomic(txn,dict(request=q,running=had,original=[contents(f).decode() for f in config]))
+        from app_views import active,stop_views
+        atomic(txn,dict(request=q,running=had or bool(active(ctl)),original=[contents(f).decode() for f in config]))
         if had:
-            if occupied(ctl,cfg):
+            if reason:=busy_reason(ctl,cfg):
                 put(txn,b'')
-                mark('waiting','仍有 SMB 连接或打开的文件，空闲后自动应用。')
+                mark('waiting',reason)
                 return
             run(ctl,cfg,'stop','files',timeout=65)
+        stop_views(ctl,cfg)
         atomic(reserved,dict(stateRef=binding['stateRef'],pins=binding['pins']))
         ctl.publish(plan,binding,spec)
         put(ctl.PLAN,raw)
         published=start(ctl,cfg,plan,binding,True)
         expected={r['name'] for r in plan['shares'] if r['exportSMB']}
-        remember(ctl.RUN,bool(published) and cfg.get('autoRecover') is True)
+        remember(ctl.RUN,bool(published or active(ctl)) and cfg.get('autoRecover') is True)
         if set(published)==expected:
             mark('done',('已应用，SMB 共享已就绪。' if published else '已应用，未开放 SMB。'),published)
         else:

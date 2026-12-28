@@ -132,6 +132,40 @@ def offline_pair(bindings,row,path,settle):
     raise OSError(-code,'offline pair transfer stopped')
 
 
+def prepare_local(row):
+    """Only an unused sibling directory, under the host controller's job lock."""
+    binding=json.loads((POLICY/'bindings.json').read_text())
+    plan=json.loads((POLICY/'shares.json').read_text())
+    guard(binding)
+    require(binding['stageDriver']=='tierfs' and row['exportSMB'] is False and
+            row['mode'] in ('ssd','direct') and not row.get('replica') and
+            row['target'] in binding['volumes'] and
+            row['name'].casefold() not in binding['pins'], 'not a new local directory')
+    subprocess.run(['node','--input-type=module','-e',"""
+      import { validate } from '/app/shares.mjs';
+      import fs from 'node:fs';
+      const {rows,cap}=JSON.parse(fs.readFileSync(0,'utf8'));
+      const checked=validate(rows,cap).at(-1), row=rows.at(-1);
+      if(checked.name!==row.name || checked.target!==row.target || checked.exportSMB)
+        process.exit(2);
+    """],input=json.dumps(dict(rows=plan['shares']+[row],cap=binding['cacheGiB'])).encode(),check=True)
+    path=ROOT/row['target']/row['name']
+    state,_,_=state_binding(row,binding)
+    require(not os.path.lexists(path) and not os.path.lexists(state),'name already in use')
+    addition=dict(shares=[row])
+    check_state(addition,binding,initialize=True)
+    guard(binding)
+    path.mkdir(mode=0o700)
+    with opened(path) as fd:
+        os.fchown(fd,0,100)
+        os.fchmod(fd,0o770)
+        os.fsync(fd)
+    with opened(path.parent) as fd:
+        os.fsync(fd)
+    check_state(addition,binding)
+    guard(binding)
+
+
 def main(argv):
     plan=json.loads((POLICY/'shares.json').read_text())
     bindings=json.loads((POLICY/'bindings.json').read_text())

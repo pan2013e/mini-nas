@@ -195,7 +195,7 @@ def tier_transfer(row, bindings, counts, settle):
 
 
 def transfer(row, bindings, *, settle=600, pace=None):
-    require(row['mode']=='stage' and row['exportSMB'] is True and
+    require(row['mode']=='stage' and (row['exportSMB'] is True or row.get('dockerAccess')) and
             row['target'] in ('disk1','disk2'), 'not a managed SMB share')
     name=row['name']
     require(name and '/' not in name and name not in ('.','..'), 'bad root')
@@ -307,6 +307,11 @@ def run(now=False):
     plan=json.loads((POLICY/'shares.json').read_text())
     config=json.loads((POLICY/'bindings.json').read_text())
     require(config['approvedRevision']==plan['revision'],'unapproved plan')
+    selected=os.getenv('NAS_VIEW')
+    if selected:
+        from provider import policy
+        only,config,_,_,_=policy()
+        plan=dict(plan,shares=[only])
     guard(config)
     pace=Pace(config.get('moveMiB',64))
     results={}
@@ -331,7 +336,8 @@ def run(now=False):
         if record.get('day')!=today or record.get('plan')!=config['planHash']:
             record=dict(day=today,plan=config['planHash'],completed=[])
         for row in plan['shares']:
-            if row['mode']!='stage' or not row['exportSMB']:
+            if row['mode']!='stage' or (not selected and
+                    (row.get('dockerAccess') or not row['exportSMB'])):
                 continue
             if not now and (local.hour<row['hour'] or
                 (local.hour>row['hour'] and row['name'] in record['completed'])):
