@@ -135,6 +135,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
         TIER_TELEMETRY: bindings.tierTelemetry === true ? "1" : "0",
         TIER_PASSTHROUGH: "read" };
       if (nameHints) env.TIER_NAME_HINTS = "1";
+      env.TIER_SMB_CASE = "1";
       if (cold) env.TIER_DATA_ID = volumeKeys[1];
       else env.TIER_SINGLE = "1";
       const key = createHash("sha256").update(JSON.stringify([name,hot,cold,volumeKeys])).digest("hex");

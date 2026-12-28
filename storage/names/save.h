@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "libcli/security/security.h"
+#include "librpc/gen_ndr/smb2_lease_struct.h"
+#include "libcli/smb/smb2_create_blob.h"
+
+// This share uses immutable share-level authorization. A writable Windows
+// handle can round-trip our exact projected DACL, never install a new one.
+static bool managed_file(files_struct *fsp)
+{
+    return !fsp->fsp_flags.is_directory && !fsp->fsp_flags.posix_open &&
+           !fsp->fsp_name->stream_name && CAN_WRITE(fsp->conn) &&
+           S_ISREG(fsp->fsp_name->st.st_ex_mode) &&
+           fsp->fsp_name->st.st_ex_uid==0 && fsp->fsp_name->st.st_ex_gid==100;
+}
+
+static NTSTATUS save_get_acl(vfs_handle_struct *h, files_struct *fsp,
+                             uint32_t bits,TALLOC_CTX *ctx,
+                             struct security_descriptor **out)
+{
+    if (!(bits&SECINFO_DACL) || !managed_file(fsp))
+        return SMB_VFS_NEXT_FGET_NT_ACL(h,fsp,bits,ctx,out);
+    // A DACL-only query must produce the same ACEs as a full descriptor.
+    NTSTATUS status=SMB_VFS_NEXT_FGET_NT_ACL(h,fsp,bits|SECINFO_GROUP,ctx,out);
+    if (!NT_STATUS_IS_OK(status) || !*out) return status;
+    const struct dom_sid *group=(*out)->group_sid;
+    if (!(bits&SECINFO_GROUP)) (*out)->group_sid=NULL;
+    if (!(*out)->dacl || !group) return status;
+    struct security_acl *acl=(*out)->dacl;
+    const uint32_t required=SEC_FILE_WRITE_DATA|SEC_FILE_WRITE_ATTRIBUTE|SEC_STD_READ_CONTROL;
+    for (uint32_t i=0;i<acl->num_aces;i++) {
+        struct security_ace *ace=&acl->aces[i];
+        if (ace->type==SEC_ACE_TYPE_ACCESS_ALLOWED && ace->flags==0 &&
+            (ace->access_mask & required)==required &&
+            dom_sid_equal(&ace->trustee,group))
+            ace->access_mask |= SEC_STD_WRITE_DAC;
+    }
+    return status;
+}
+
+// Some SMB clients sort explicit allows by SID and re-encode the ACL
+// revision. Order is immaterial only for a flat list of ordinary allows.
+// Compare a multiset, preserving every mask, trustee and duplicate.
+static bool same_permissions(const struct security_acl *a,const struct security_acl *b)
+{
+    if (!a || !b || !a->num_aces || a->num_aces>16 || a->num_aces!=b->num_aces)
+        return false;
+    unsigned used=0;
+    for(uint32_t i=0;i<a->num_aces;i++){
+        if(a->aces[i].type!=SEC_ACE_TYPE_ACCESS_ALLOWED || a->aces[i].flags)
+            return false;
+        uint32_t j=0;
+        for(;j<b->num_aces;j++)
+            if(!(used&(1u<<j)) && security_ace_equal(&a->aces[i],&b->aces[j]))break;
+        if(j==b->num_aces)return false;
+        used|=1u<<j;
+    }
+    return true;
+}
+
+static NTSTATUS save_set_acl(vfs_handle_struct *h, files_struct *fsp,
+                             uint32_t bits,const struct security_descriptor *wanted)
+{
+    if (!managed_file(fsp))
+        return SMB_VFS_NEXT_FSET_NT_ACL(h,fsp,bits,wanted);
+    if (!wanted || !wanted->dacl || !(bits&SECINFO_DACL) ||
+        (bits & ~(SECINFO_DACL|SECINFO_PROTECTED_DACL|SECINFO_UNPROTECTED_DACL)))
+        return NT_STATUS_ACCESS_DENIED;
+    TALLOC_CTX *ctx=talloc_new(NULL);
+    if (!ctx) return NT_STATUS_NO_MEMORY;
+    struct security_descriptor *current=NULL;
+    NTSTATUS status=save_get_acl(h,fsp,SECINFO_OWNER|SECINFO_GROUP|SECINFO_DACL,ctx,&current);
+    if (NT_STATUS_IS_OK(status)) {
+        const uint16_t flags=SEC_DESC_DACL_PRESENT|
+            SEC_DESC_DACL_AUTO_INHERIT_REQ|SEC_DESC_DACL_AUTO_INHERITED;
+        if (!current || !current->dacl ||
+            ((current->type^wanted->type)&flags) ||
+            ((bits&SECINFO_UNPROTECTED_DACL) && (current->type&SEC_DESC_DACL_PROTECTED)) ||
+            ((bits&SECINFO_PROTECTED_DACL) && !(current->type&SEC_DESC_DACL_PROTECTED)) ||
+            !same_permissions(current->dacl,wanted->dacl))
+            status=NT_STATUS_ACCESS_DENIED;
+    }
+    talloc_free(ctx);
+    return status;
+}
+
+// Do not grant a client a cached handle that can outlive Close and race
+// the next rename. Samba still checks every share mode and byte-range lock.
+static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
+        files_struct *parent,struct smb_filename *name,uint32_t access,
+        uint32_t sharing,uint32_t disposition,uint32_t options,uint32_t attrs,
+        uint32_t oplock,const struct smb2_lease *lease,uint64_t allocation,
+        uint32_t priv,struct security_descriptor *sd,struct ea_list *eas,
+        files_struct **out,int *info,const struct smb2_create_blobs *in_blobs,
+        struct smb2_create_blobs *out_blobs)
+{
+    struct smb2_lease adjusted;
+    // Preserve durable handle requests, directory leases and native client
+    // behavior. The AAPL negotiation can precede a later lease on this tree.
+    bool durable=false;
+    if (in_blobs) {
+        for (uint32_t i=0;i<in_blobs->num_blobs;i++) {
+            const char *tag=in_blobs->blobs[i].tag;
+            if (!strcmp(tag,"AAPL")) h->data=h;
+            if (!strcmp(tag,"DHnQ") || !strcmp(tag,"DHnC") ||
+                !strcmp(tag,"DH2Q") || !strcmp(tag,"DH2C")) durable=true;
+        }
+    }
+    if (lease && req && !durable && !h->data && get_remote_arch()==RA_VISTA &&
+        CAN_WRITE(h->conn) && !name->stream_name &&
+        !(VALID_STAT(name->st) && S_ISDIR(name->st.st_ex_mode)) &&
+        !(options & FILE_DIRECTORY_FILE) && !(name->flags & SMB_FILENAME_POSIX_PATH) &&
+        (lease->lease_state & SMB2_LEASE_HANDLE) && (lease->lease_state & SMB2_LEASE_READ)) {
+        adjusted=*lease;
+        adjusted.lease_state &= ~SMB2_LEASE_HANDLE;
+        lease=&adjusted;
+    }
+    return SMB_VFS_NEXT_CREATE_FILE(h,req,parent,name,access,sharing,disposition,options,
+           attrs,oplock,lease,allocation,priv,sd,eas,out,info,in_blobs,out_blobs);
+}

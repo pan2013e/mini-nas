@@ -42,7 +42,7 @@ static int clear_intent(void){
     if(unlink(journal))return -errno;
     return flush_work();
 }
-static int record_intent(const struct intent *r){
+static int save_intent(const void *r,size_t bytes){
     char tmp[PATH_MAX];
     if(snprintf(tmp,sizeof tmp,"%s.new",journal)>=(int)sizeof tmp)return -EINVAL;
     // An unpublished scratch record has never authorized a rename.
@@ -50,7 +50,7 @@ static int record_intent(const struct intent *r){
     int fd=open(tmp,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
     if(fd<0)return -errno;
     int e=0;
-    if(!put_record(fd,r,sizeof *r))e=-EIO;
+    if(!put_record(fd,r,bytes))e=-EIO;
     close(fd);
     if(!e && syscall(SYS_renameat2,AT_FDCWD,tmp,AT_FDCWD,journal,RENAME_NOREPLACE))e=-errno;
     if(!e)e=flush_work();
@@ -67,13 +67,17 @@ static int entry(int d,const char *n,uint64_t *ino){
     return errno==ENOENT?0:-errno;
 }
 #ifdef MINI_REPLAY
+static int replay_case(int fd);
 static int replay(void){
     int fd=open(journal,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
     if(fd<0)return errno==ENOENT?0:-errno;
     struct intent r;
     struct stat st;
-    int ok=fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_nlink==1 &&
-           st.st_size==sizeof r+8 && get_record(fd,&r,sizeof r);
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1){close(fd);return -ESTALE;}
+    if(st.st_size!=sizeof r+8){
+        int rc=replay_case(fd);close(fd);return rc;
+    }
+    int ok=get_record(fd,&r,sizeof r);
     close(fd);
     if(!ok || r.id[64] || strcmp(r.id,binding) ||
        r.source[PATH_MAX-1] || r.dest[PATH_MAX-1] ||
@@ -121,7 +125,7 @@ static int split_rename(const char *from,const char *to,unsigned flags){
         uint64_t dummy=0;
         if(entry(p[i].to,p[i].dst,&dummy)!=0){rc=-EEXIST;goto end;}
     }
-    rc=record_intent(&r);
+    rc=save_intent(&r,sizeof r);
     if(rc)goto end;
     rc=move_dir(p,0);
     if(rc){

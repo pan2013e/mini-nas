@@ -118,6 +118,11 @@ if(!answer.apply.pending)throw Error('not queued');
         # fixture's files; never alter permissions of an existing user share.
         queue(item)
         invoke('done')
+        if os.getenv('TEST_WIN_CLIENT'):
+            sp.run(
+                ['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
+                 '-e','SAVE_FIXTURE=disposable',os.environ['TEST_WIN_CLIENT'],'python3','-Bu','-'],
+                input=(repo/'scripts/windows-save.py').read_bytes(),env=env,timeout=150,check=True)
         def smb(tool,*args):
             r=sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
                       client,tool,'//127.0.0.1/Photos',*args,'-U','editor'],
@@ -128,11 +133,25 @@ if(!answer.apply.pending)throw Error('not queued');
         folder=root/'cache/MiniNAS/Photos'
         print(file('put /etc/hosts Photo.jpg;put /etc/hosts draft.tmp;rename Photo.jpg photo.jpg'))
         print('case change',sorted(p.name for p in folder.iterdir()))
+        if os.getenv('TEST_WIN_CLIENT'):
+            assert 'photo.jpg' in os.listdir(folder) and 'Photo.jpg' not in os.listdir(folder)
+            case_ops=';'.join(['rename photo.jpg PHOTO.JPG','get Photo.jpg /tmp/r1',
+                'rename PHOTO.JPG photo.jpg','get PHOTO.jpg /tmp/r2']*15)
+            case_out=file(case_ops)
+            assert 'NT_STATUS_' not in case_out and case_out.count('getting file')==30,case_out[:300]
+            assert 'photo.jpg' in os.listdir(folder)
+            print('PASS 30 case-only renames, alternate-case reads and final spelling')
+            nested=file('mkdir Nested;put /etc/hosts Nested/中文-A.JPG;rename Nested/中文-A.JPG Nested/中文-a.jpg;rename Nested nested;get NESTED/中文-A.JPG /tmp/ch')
+            assert 'NT_STATUS_' not in nested and 'getting file' in nested,nested
+            assert 'nested' in os.listdir(folder) and '中文-a.jpg' in os.listdir(folder/'nested')
+            print('PASS nested Unicode and directory spelling')
         acl=smb('smbcacls','draft.tmp','--numeric','-x')
         print(acl)
         entries=','.join(x for x in acl.splitlines() if x.startswith('ACL:'))
         assert entries
-        print('write same DACL',smb('smbcacls','draft.tmp','--numeric','--set-security-info=4','-S',entries))
+        answer=smb('smbcacls','draft.tmp','--numeric','--set-security-info=4','-S',entries)
+        print('write same DACL',answer or 'accepted')
+        if os.getenv('TEST_WIN_CLIENT'):assert not answer,answer
         print(file('rename photo.jpg intermediate.tmp;rename intermediate.tmp photo.jpg'))
         print('two steps',sorted(p.name for p in folder.iterdir()))
         commands=['put /etc/hosts sample.txt']
@@ -140,11 +159,23 @@ if(!answer.apply.pending)throw Error('not queued');
             commands.extend([f'put /etc/hosts save{n}.tmp',
                              f'rename save{n}.tmp sample.txt -f',
                              f'get sample.txt /tmp/result{n}'])
-        out=file(';'.join(commands))
-        failures=[x for x in out.splitlines() if 'NT_STATUS_' in x]
+        result_text=file(';'.join(commands))
+        failures=[x for x in result_text.splitlines() if 'NT_STATUS_' in x]
         print('100 quick saves',len(failures),'SMB errors',failures[:3],
-              'reads',out.count('getting file'),'temporary files',len(list(folder.glob('save*.tmp'))))
+              'reads',result_text.count('getting file'),'temporary files',len(list(folder.glob('save*.tmp'))))
         assert (folder/'sample.txt').is_file()
+        if os.getenv('TEST_WIN_CLIENT'):
+            assert not failures and result_text.count('getting file')==100
+            assert not list(folder.glob('save*.tmp'))
+            queue(dict(item,index=0,revision=1,rw='',ro='editor'))
+            invoke('done')
+            acl=smb('smbcacls','draft.tmp','--numeric','-x')
+            maximum=int(acl.split('Maximum access: ')[1].split()[0],16)
+            assert maximum & 0x40000==0
+            assert 'NT_STATUS_ACCESS_DENIED' in smb('smbcacls','draft.tmp','--numeric',
+                    '--set-security-info=4','-S',entries)
+            assert 'NT_STATUS_ACCESS_DENIED' in file('put /etc/hosts forbidden')
+            print('PASS read-only user cannot change DACL or content')
         return
     if os.getenv('TEST_APP_VIEWS')=='1':
         # Dedicated scratch storage only. Supplying this flag also authorizes

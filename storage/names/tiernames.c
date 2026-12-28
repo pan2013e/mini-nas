@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Samba retains normal name translation, ACLs, locking and all I/O. Only
-// short-circuit a fallback scan on an explicit negative from the open view.
+// TierFS share integration. File data and share/byte locks stay in Samba.
 #include "includes.h"
 #include "smbd/smbd.h"
 #include "system/filesys.h"
@@ -25,7 +24,13 @@ static NTSTATUS real_name(struct vfs_handle_struct *handle,
     return SMB_VFS_NEXT_GET_REAL_FILENAME_AT(handle,parent,name,ctx,found);
 }
 
-static struct vfs_fn_pointers functions={.get_real_filename_at_fn=real_name};
+#include "save.h"
+static struct vfs_fn_pointers functions={
+    .get_real_filename_at_fn=real_name,
+    .fget_nt_acl_fn=save_get_acl,
+    .fset_nt_acl_fn=save_set_acl,
+    .create_file_fn=save_open,
+};
 static_decl_vfs;
 NTSTATUS samba_init_module(TALLOC_CTX *ctx)
 {

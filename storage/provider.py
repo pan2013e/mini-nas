@@ -141,6 +141,7 @@ def serve():
     roots=[str(ROOT/s/row['name']) for s in slots]
     env=dict(PATH='/usr/bin:/bin',TIER_REQUIRE_BINDING='1',TIER_PASSTHROUGH='read',
              TIER_CACHE_ID=b['volumes'][slots[0]],TIER_TELEMETRY='1' if b.get('tierTelemetry') else '0')
+    if row['exportSMB']:env['TIER_SMB_CASE']='1'
     if len(slots)==1:
         env['TIER_SINGLE']='1'
         Path('/run/samba/empty').mkdir(mode=0o700)

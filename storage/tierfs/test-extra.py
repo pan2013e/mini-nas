@@ -567,3 +567,52 @@ def pair_checks():
     stop(proc)
     print('NATIVE AppleDouble corrupted sole target blocks replay before companion removal PASS')
 pair_checks()
+
+def case_checks():
+    env={'TIER_SMB_CASE':'1'}
+    def crash(point,src,dst):
+        proc=start(fault=True,extra=dict(env,CUT_CASE=str(point)))
+        try:(mount/src).rename(mount/dst)
+        except OSError:pass
+        assert proc.wait(timeout=5)==96,point
+        sp.run(['umount','-l',mount],check=True)
+        assert (state/'rename').exists()
+    src,dst='旅行-Photo.JPG','旅行-photo.jpg'
+    payload=os.urandom(16385)
+    for layer,points in ((hot,[1,2]),(data,[3,4])):
+        for point in points:
+            p=layer/src
+            p.write_bytes(payload)
+            os.setxattr(p,'user.proof',b'kept')
+            ino=p.stat().st_ino
+            crash(point,src,dst)
+            proc=start(extra=env)
+            assert (mount/dst).read_bytes()==payload and not (mount/src).exists()
+            assert (layer/dst).stat().st_ino==ino and os.getxattr(layer/dst,'user.proof')==b'kept'
+            assert not (state/'rename').exists() and not list(layer.glob('.tierfs-case-*'))
+            (mount/dst).unlink()
+            stop(proc)
+    for point in range(1,5):
+        for layer,key in ((hot,'a'),(data,'b')):
+            (layer/src).mkdir()
+            (layer/src/key).write_bytes(payload)
+        crash(point,src,dst)
+        proc=start(extra=env)
+        assert sorted(os.listdir(mount/dst))==['a','b']
+        for name in ['a','b']:
+            assert (mount/dst/name).read_bytes()==payload
+            (mount/dst/name).unlink()
+        (mount/dst).rmdir()
+        stop(proc)
+    (hot/src).write_bytes(payload)
+    crash(1,src,dst)
+    (hot/dst).write_text('unrelated')
+    start(expect=False,extra=env)
+    assert (state/'rename').exists() and (hot/dst).read_text()=='unrelated'
+    (hot/dst).unlink()
+    proc=start(extra=env)
+    assert (mount/dst).read_bytes()==payload
+    (mount/dst).unlink()
+    stop(proc)
+    print('NATIVE case replay on both layers, split directories and collision hold PASS')
+case_checks()

@@ -198,6 +198,7 @@ static int release_cb(const char *path,struct fuse_file_info *fi){
     pthread_mutex_unlock(&pinlock);
     int e=close(h->fd)?-errno:0;free(h);return e;
 }
+#include "spelling.h"
 static int lookup(const char *p,struct stat *s,struct fuse_file_info *fi){
     if(fi&&fi->fh){
         int fd;memcpy(&fd,(void*)(uintptr_t)fi->fh,sizeof fd);
@@ -207,7 +208,7 @@ static int lookup(const char *p,struct stat *s,struct fuse_file_info *fi){
     int r=resolve(p,s);
     if(r<0)return r;
     if(S_ISREG(s->st_mode)&&s->st_nlink!=1)return -EPERM;
-    return 0;
+    return exact_alias(r,p,s);
 }
 static int attr_cb(const char*p,struct stat*s,struct fuse_file_info*fi){COUNT(attrs,1);RD(lookup(p,s,fi));}
 static int statfs_cb(const char*p,struct statvfs*s){
@@ -245,6 +246,7 @@ static void hint_reset(void);
 static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int create,int dir){
     struct stat s;
     int d=resolve(p,&s);
+    int fresh=(d==-ENOENT);
     int flags=fi?(fi->flags&~O_APPEND):0;
     if(dir&&path_depth(p)>64)return -ENAMETOOLONG;
     if(d>=0){
@@ -280,11 +282,15 @@ static int access_file(const char *p,mode_t mode,struct fuse_file_info *fi,int c
         int parent=parent_fd(d,p,1);
         if(parent<0)return parent;
         int rc=mkdirat(parent,leaf(p),mode&0777)?-errno:0;
+        if(!rc&&smb_case&&!fstatat(parent,leaf(p),&s,AT_SYMLINK_NOFOLLOW))
+            remember_spelling(d,s.st_ino,leaf(p));
         close(parent);return rc;
     }
     int fd=file_at(d,p,flags,mode&0777,create);
     if(fd<0)return fd;
-    return pin(fd,fi,d);
+    int rc=pin(fd,fi,d);
+    if(!rc&&fresh&&smb_case)remember_spelling(d,((Handle*)(uintptr_t)fi->fh)->ino,leaf(p));
+    return rc;
 }
 static int open_known(const char*p,struct fuse_file_info *fi){
     fi->flags&=~O_APPEND;
@@ -399,6 +405,7 @@ static int read_names(int source,unsigned int layer,Listing*l){
             if(!mem){rc=-ENOMEM;break;}
             l->names=mem;l->capacity=next;
         }
+        remember_spelling(layer?cold:hot,item->d_ino,item->d_name);
         size_t n=strlen(item->d_name)+1;
         if(n>sizeof l->arena->text){rc=-EOVERFLOW;break;}
         if(!l->arena||l->arena->used+n>sizeof l->arena->text){
@@ -593,6 +600,7 @@ static int fsyncdir_cb(const char*p,int data,struct fuse_file_info*fi){
 }
 
 #include "replace.h"
+#include "case.h"
 static int rename_same(int root,const char *a,const char *b,unsigned flags){
     int src=parent_fd(root,a,0);
     if(src<0)return src;
@@ -616,6 +624,10 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     int ha=inspect(hot,a,&s),ca=inspect(cold,a,&t);
     if((!ha&&S_ISDIR(s.st_mode))||(!ca&&S_ISDIR(t.st_mode)))hint_reset();
     else hint_add(b);
+    if(smb_case&&(!ha||!ca)&&same_parent(a,b)&&case_diff(leaf(a),leaf(b))){
+        if((ha&&ha!=-ENOENT)||(ca&&ca!=-ENOENT))return -EIO;
+        return change_case(a,b,ha?NULL:&s,ca?NULL:&t);
+    }
     if(path_depth(b)>path_depth(a)){
         int rc;
         if(!ha&&S_ISDIR(s.st_mode)&&(rc=depth_check(hot,a+1,path_depth(b))))return rc;
@@ -623,7 +635,12 @@ static int rename_path(const char *a,const char*b,unsigned flags){
     }
     if(!ha&&!ca){
         if(!S_ISDIR(s.st_mode)||!S_ISDIR(t.st_mode))return -EEXIST;
-        return split_rename(a,b,flags);
+        int rc=split_rename(a,b,flags);
+        if(!rc){
+            remember_spelling(hot,s.st_ino,leaf(b));
+            remember_spelling(cold,t.st_ino,leaf(b));
+        }
+        return rc;
     }
     if(ha && ha!=-ENOENT)return ha;
     if(ca && ca!=-ENOENT)return ca;
@@ -636,19 +653,24 @@ static int rename_path(const char *a,const char*b,unsigned flags){
         pthread_rwlock_t *guard=&io_stripes[source->st_ino%127];
         pthread_rwlock_wrlock(guard);
         int status=replace_file(root,a,b,flags,source,&target);
+        if(!status)remember_spelling(root,source->st_ino,leaf(b));
         pthread_rwlock_unlock(guard);
         return status;
     }
     if(other!=-ENOENT)return other;
     const struct stat *source=ha?&t:&s;
-    if(!S_ISREG(source->st_mode)||(flags&RENAME_NOREPLACE))
-        return rename_same(root,a,b,flags);
+    if(!S_ISREG(source->st_mode)||(flags&RENAME_NOREPLACE)){
+        int rc=rename_same(root,a,b,flags);
+        if(!rc)remember_spelling(root,source->st_ino,leaf(b));
+        return rc;
+    }
     pthread_rwlock_t *guard=&io_stripes[source->st_ino%127];
     pthread_rwlock_wrlock(guard);
     // An incomplete file may be renamed for inspection but must never
     // displace an existing inode. Check atomically in the lower filesystem.
     if(!whole(root==cold,source->st_ino))flags|=RENAME_NOREPLACE;
     int rc=atomic_load(&blocked)?-EIO:rename_same(root,a,b,flags);
+    if(!rc)remember_spelling(root,source->st_ino,leaf(b));
     pthread_rwlock_unlock(guard);
     return rc;
 }
@@ -1061,6 +1083,7 @@ int main(int argc,char **argv){
         if(!uid||multi||argc<=10)return 2;
         snprintf(options+strlen(options),sizeof options-strlen(options),",uid=%u",(unsigned)uid);
     }
+    smb_case=!multi&&getenv("TIER_SMB_CASE")&&!strcmp(getenv("TIER_SMB_CASE"),"1");
     const char *io=getenv("TIER_IO");
     name_queries=!multi&&getenv("TIER_NAME_HINTS")&&!strcmp(getenv("TIER_NAME_HINTS"),"1");
     metadata=multi?0:1;
