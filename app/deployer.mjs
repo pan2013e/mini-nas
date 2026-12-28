@@ -338,7 +338,7 @@ export function deployer(
           c.Id !== current?.Id &&
           (c.Ports || []).some((q) => q.PublicPort === draft.port),
       ),
-      "宿主机端口已被 Docker 占用",
+      "端口已被 Docker 占用",
     );
     check(
       ![...records.values()].some(

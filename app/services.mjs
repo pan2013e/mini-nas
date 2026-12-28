@@ -495,7 +495,15 @@ export function serviceTools({
     actions.append(button("返回", () => hub()));
     if (r.pending || !data.enabled || (!t && r.removed)) {
       body.append(
-        el("p", "上次操作未确认完成，请在 Mac 上核对后再继续。", "launchNote"),
+        el(
+          "p",
+          r.pending
+            ? "上次操作未确认完成，请在 Mac 上核对后再继续。"
+            : !data.enabled
+              ? "应用管理未启用，暂时只能查看。"
+              : "模板已停用，无法恢复此应用。",
+          "launchNote",
+        ),
       );
       return;
     }

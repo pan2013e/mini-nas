@@ -146,8 +146,8 @@ async function api(path, data = {}, imageSession) {
   if(r.status===428 && !data.confirmation && session){
     const version=routing;
     const password=await stepUp("确认管理操作",({
-      "users/save":"保存 Samba 账号和权限变更",
-      save:data.remove?"移除目录策略并停止共享，磁盘文件会保留":"保存目录与权限"+(plan?.apply?"。如有设备正在访问共享，可能要等其断开后生效":""),
+      "users/save":"保存 SMB 账号和权限变更",
+      save:data.remove?"移除目录策略"+(plan?.apply?"并停止共享":"")+"，磁盘文件会保留":"保存目录与权限"+(plan?.apply?"。如有设备正在访问共享，可能要等其断开后生效":""),
       "files/apply":"重新应用共享策略，空闲时生效",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
@@ -496,7 +496,7 @@ function customize(v) {
   for (const link of v.shortcuts)
     check(link.name, link.up, link.up ? "在线" : "未响应", () =>
       info(link.name + " · 服务检查", [
-        ["探测结果", link.up ? "在线" : "未响应"],
+        ["检查结果", link.up ? "在线" : "未响应"],
         ["本机地址", "http://127.0.0.1:" + link.port],
       ]),
     );
@@ -1600,7 +1600,7 @@ function drawDrives(host) {
         ? "校验期间请保持通电，不要拔出或初始化硬盘。"
         : job.state === "passed"
           ? ""
-          : "校验未完成，请先在 Mac 上检查校验日志。",
+          : "尚未确认校验通过，请先在 Mac 上检查校验日志。",
   );
 }
 let driveLoading = false, savingShare=false, driveGeneration=0;

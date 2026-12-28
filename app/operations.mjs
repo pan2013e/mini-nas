@@ -311,7 +311,7 @@ export class Operations {
         const level = smart?.level ?? "warning";
         this.alert(
           mark("drive/" + d.id),
-          d.id + " · " + (smart?.issues?.join("、") || "SMART 不可用"),
+          d.id + " · " + (smart?.issues?.join("、") || "无法读取健康状态"),
           level !== "ok",
           level,
         );
