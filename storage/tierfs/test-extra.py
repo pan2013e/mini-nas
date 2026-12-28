@@ -483,3 +483,87 @@ def rebound_directory():
     stop(proc)
     print('NATIVE renamed directory, reused old name, new branch fsync and rewind PASS')
 rebound_directory()
+
+# Real v2 layout: FinderInfo followed by a variable length resource fork.
+def ad_fixture(raw):
+    return (struct.pack('>II16sH',0x51607,0x20000,b'Mac OS X',2)+
+            struct.pack('>IIIIII',9,50,32,2,82,len(raw))+bytes(32)+raw)
+
+def pair_checks():
+    name='相册 É📷.dat'
+    side='._'+name
+    keys=(name,side)
+    body=(b'main file',ad_fixture(os.urandom(1024*1024+51)))
+    def make():
+        for key,b in zip(keys,body):
+            p=hot/key
+            p.write_bytes(b)
+            p.chmod(0o640)
+            os.setxattr(p,'user.test',key.encode())
+    def verify(folder):
+        other=data if folder==hot else hot
+        for key,b in zip(keys,body):
+            p=folder/key
+            assert p.read_bytes()==b and (mount/key).read_bytes()==b
+            assert p.stat().st_nlink==1 and p.stat().st_mode&0o777==0o640
+            assert os.getxattr(p,'user.test')==key.encode()
+            assert not (other/key).exists()
+        assert not (state/'publish').exists() and not list(data.glob('.tierfs-*'))
+    def clear():
+        for key in keys:(mount/key).unlink()
+    def crash(point):
+        proc=start(fault=True,extra={'CUT_PAIR':point})
+        assert move(name).returncode and proc.wait(timeout=8)==95,point
+        sp.run(['umount','-l',mount],check=True)
+        assert (state/'publish').exists()
+    make()
+    proc=start()
+    assert move(side).returncode
+    for key in keys:
+        with (mount/key).open('rb') as reader:
+            assert move(name).returncode and reader.read(1)
+        marker=state/f'incomplete-0-{(hot/key).stat().st_ino}'
+        marker.touch()
+        assert move(name).returncode
+        marker.unlink()
+    verify(hot)
+    (data/side).write_bytes(b'foreign')
+    assert move(name).returncode and (data/side).read_bytes()==b'foreign'
+    (data/side).unlink()
+    for malformed in (b'not metadata',body[1][:50],body[1][:38]+struct.pack('>III',2,50,1)+bytes(32)):
+        (mount/side).write_bytes(malformed)
+        assert move(name).returncode and (hot/side).read_bytes()==malformed
+    (mount/side).write_bytes(body[1])
+    assert move(name).returncode==0
+    verify(data)
+    clear()
+    stop(proc)
+    print('NATIVE AppleDouble busy, markers, conflict, malformed entries, full fork and xattrs PASS')
+    for point in ('intent','data','verified','link','links','commit','source','sources','cleanup','clean'):
+        make()
+        crash(point)
+        committed=point in ('commit','source','sources','cleanup','clean')
+        if point in ('links','commit'):
+            start(extra={'CUT_PAIR':'replay'},fault=True,expect=False)
+            assert (state/'publish').exists()
+        proc=start()
+        verify(data if committed else hot)
+        clear()
+        stop(proc)
+    print('NATIVE AppleDouble 10 cut points and interrupted replay both ways PASS')
+    make()
+    crash('source')
+    path=data/name
+    old=path.stat()
+    path.write_bytes(b'X'*len(body[0]))
+    os.utime(path,ns=(old.st_atime_ns,old.st_mtime_ns))
+    start(expect=False)
+    assert (hot/side).exists() and (state/'publish').exists()
+    path.write_bytes(body[0])
+    os.utime(path,ns=(old.st_atime_ns,old.st_mtime_ns))
+    proc=start()
+    verify(data)
+    clear()
+    stop(proc)
+    print('NATIVE AppleDouble corrupted sole target blocks replay before companion removal PASS')
+pair_checks()

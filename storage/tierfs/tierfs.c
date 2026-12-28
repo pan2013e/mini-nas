@@ -1021,6 +1021,21 @@ int main(int argc,char **argv){
         if(errno)return 2;
         closedir(dir);
     }
+    // The maintenance worker holds the exclusive project lock. Reuse
+    // the exact pair transaction, without mounting FUSE or opening a socket.
+    const char *offline=getenv("TIER_OFFLINE_PAIR");
+    if(offline){
+        if(!existing||!mark[0]||!mark[1]||only||multi||!valid_path(offline))return 2;
+        const char *pending[]={"rename","replace","publish"};
+        for(int i=0;i<3;i++){
+            struct stat log;
+            if(!fstatat(statefd,pending[i],&log,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)return 3;
+        }
+        int rc=ad_move(offline);
+        if(atomic_load(&blocked))return 3;
+        printf("%d\n",rc);
+        return 0;
+    }
     if(replay()||recover_replace()||recover_copy()||preflight(hot,cold,0)){fprintf(stderr,"unresolved intent; refusing mount\n");return 3;}
     if(getenv("TIER_RECOVER_ONLY"))return 0;
     host_lease=getenv("TIER_HOST_LEASE");

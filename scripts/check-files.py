@@ -402,6 +402,34 @@ for root in ('cache','disk1'):
         if extra:
             from tier_exercise import exercise
             exercise(container,password,signal,disk1/'MiniNAS',cache/'MiniNAS',wait_idle)
+        if driver=='tierfs' and not scale:
+            # Exercise normal SMB3 naming and permissions, without loading
+            # vfs_fruit or changing what a Linux/Windows client can see.
+            import struct
+            fork=os.urandom(131073)
+            meta=(struct.pack('>II16sH',0x51607,0x20000,b'Mac OS X',2)+
+                  struct.pack('>IIIIII',9,50,32,2,82,len(fork))+bytes(32)+fork)
+            def upload_pair(name):
+                run('docker','run','--rm','--network','container:'+container,'-i','-e','PASSWD',
+                    'mini-nas-storage:integration','sh','-ec',
+                    'cat > /tmp/meta; smbclient //127.0.0.1/Team -U editor -m SMB3 -c "put /etc/hosts '+name+';put /tmp/meta ._'+name+'"',
+                    input=meta,env=dict(os.environ,PASSWD=password))
+                assert (src.parent/('._'+name)).read_bytes()==meta
+                return (src.parent/name).read_bytes()
+            original=upload_pair('A-apple.bin')
+            smb('put /etc/hosts ._orphan;put /etc/hosts Other;put /etc/hosts ._Other')
+            wait_idle('A-apple.bin','._A-apple.bin','Other','._Other')
+            signal(True)
+            moved=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
+            assert moved['pairs']>=1 and moved['unpaired']>=2,moved
+            assert (dst.parent/'A-apple.bin').read_bytes()==original
+            assert (dst.parent/'._A-apple.bin').read_bytes()==meta
+            assert not (src.parent/'A-apple.bin').exists() and not (src.parent/'._A-apple.bin').exists()
+            assert all((src.parent/n).is_file() for n in ('._orphan','Other','._Other'))
+            smb('get A-apple.bin /tmp/main;get ._A-apple.bin /tmp/meta;del ._orphan;del ._Other;del Other')
+            print('PASS SMB3 AppleDouble pair, ordinary ._ file retained and orphan reported',flush=True)
+            if not physical:
+                offline_content=upload_pair('B-apple.bin')
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench
             storage_bench.measure(tmp,container,password,signal)
@@ -463,6 +491,20 @@ online.run(True)
                 finally:
                     rename_state(missing+'.saved',missing)
             print('PASS lost state and missing binding refuse start, maintenance and recovery')
+        if driver=='tierfs' and not physical and not scale:
+            # Only this isolated check shortens the threshold. Keep the real
+            # binding, lock, release protocol and copy verification intact.
+            compose('run','--no-deps','--rm','-T','--entrypoint','flock','maintenance',
+                    '-n','/work/write.lock','python3','-B','-c', '''
+import json,maintenance as m
+b=json.loads((m.POLICY/'bindings.json').read_text())
+row=next(x for x in json.loads((m.POLICY/'shares.json').read_text())['shares'] if x['name']=='Team')
+m.check_state({'shares':[row]},b)
+assert m.offline_pair(b,row,'/B-apple.bin',0)=='moved'
+''')
+            assert (dst.parent/'B-apple.bin').read_bytes()==offline_content
+            assert (dst.parent/'._B-apple.bin').read_bytes()==meta
+            print('PASS offline pair through same native journal',flush=True)
         worker('maintain')
         assert not (tmp/'disk2/MiniNAS/.versions').exists()
         signal(True)

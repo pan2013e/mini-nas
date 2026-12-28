@@ -107,6 +107,31 @@ def verify_write(row,bindings,slot,relative,expected):
         print('Original checksum matched; cleared one write marker')
 
 
+def offline_pair(bindings,row,path,settle):
+    # Only called with SMB stopped, the global maintenance lock and a
+    # previously approved state directory. The native worker also locks it.
+    import errno
+    state,key,slots=state_binding(row,bindings)
+    guard(bindings)
+    env=dict(PATH='/usr/bin:/bin',TIER_REQUIRE_BINDING='1',
+             TIER_CACHE_ID=bindings['volumes'][slots[0]],TIER_DATA_ID=bindings['volumes'][slots[1]])
+    if path is None:env['TIER_RECOVER_ONLY']='1'
+    else:env['TIER_OFFLINE_PAIR']=path
+    args=['/usr/bin/tierfs',*[str(ROOT/s/row['name']) for s in slots],
+          str(state),'/tmp',key,'0',str(settle),'0',str(bindings.get('moveMiB',64))]
+    result=subprocess.check_output(args,env=env,text=True)
+    guard(bindings)
+    if path is None:return
+    code=int(result.strip())
+    if code==0:return 'moved'
+    if -code in (errno.EMLINK,errno.ENOENT):return 'unpaired'
+    if -code==errno.EAGAIN:return 'recent'
+    if -code==errno.EEXIST:return 'conflict'
+    if -code in (errno.EPERM,errno.EACCES,errno.EBUSY,errno.EOPNOTSUPP,errno.ENODATA,errno.E2BIG,errno.ERANGE):
+        return 'unsafe'
+    raise OSError(-code,'offline pair transfer stopped')
+
+
 def main(argv):
     plan=json.loads((POLICY/'shares.json').read_text())
     bindings=json.loads((POLICY/'bindings.json').read_text())
@@ -141,6 +166,9 @@ def main(argv):
                 # Leave shares with pending TierFS journals to daemon replay.
                 from hashlib import sha256
                 state=STATE/('tierfs-'+sha256(row['name'].encode()).hexdigest())
+                if bindings.get('stageDriver')=='tierfs' and (state/'publish').is_file():
+                    # Explicit recovery must also service unexported directories.
+                    offline_pair(bindings,row,None,0)
                 if state.is_dir() and any(i!='incomplete write' for i in pending(state)):
                     continue
                 print(reconcile(ROOT,row,lambda:guard(bindings)))
@@ -166,7 +194,10 @@ def main(argv):
         # All SMB clients have been disconnected and this container owns the lock.
         guard(bindings)
         offline=dict(plan,shares=[dict(r,exportSMB=False) for r in plan['shares']])
-        print(cycle(ROOT,offline,bindings,STATE/'schedule.json',quiesced=True,manual=True,
+        pair=None
+        if bindings.get('stageDriver')=='tierfs':
+            pair=lambda row,path,idle:offline_pair(bindings,row,path,idle)
+        print(cycle(ROOT,offline,bindings,STATE/'schedule.json',quiesced=True,manual=True,pair=pair,
                     heartbeat=lambda:guard(bindings)))
     elif len(argv)==2 and argv[0]=='versions':
         print(versions().run(argv[1],'snapshots','--json'))

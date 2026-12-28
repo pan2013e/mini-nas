@@ -1700,6 +1700,10 @@ function drawFileTasks(status) {
           sum("recent") +
           " · 变化或冲突 " +
           (sum("changed") + sum("conflict") + sum("unsafe")) +
+          (sum("pairs") ? " · 含 Mac 配对 " + sum("pairs") : "") +
+          (sum("unpaired") ? " · 待核对配对 " + sum("unpaired") : "") +
+          (sum("metadata") ? " · 属性不兼容 " + sum("metadata") : "") +
+          (sum("directorySidecars") ? " · 保留目录元数据 " + sum("directorySidecars") : "") +
           (sum("unpublished") ? " · 未发布 " + sum("unpublished") : "")
       : "",
   );

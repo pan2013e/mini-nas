@@ -11,7 +11,7 @@ import stat
 import sys
 import time
 from maintenance import ROOT, STATE, POLICY, guard
-from mover import DIRECTORY, READ, opened, metadata, move_file, require
+from mover import DIRECTORY, READ, opened, metadata, move_file, require, companion_exists
 
 
 class Busy(Exception):
@@ -102,8 +102,8 @@ def tier_transfer(row, bindings, counts, settle):
     require(' '+mount+' fuse.tierfs ' in Path('/proc/mounts').read_text(), 'TierFS offline')
     endpoint = str(STATE / ('tierfs-' + key) / 'move.sock')
     skipped = {errno.EBUSY:'busy', errno.EAGAIN:'changed', errno.ENOENT:'changed',
-               errno.EEXIST:'conflict', errno.EMLINK:'unsafe', errno.EPERM:'unsafe',
-               errno.ENODATA:'unsafe', errno.EOPNOTSUPP:'unsafe', errno.E2BIG:'unsafe',
+               errno.EEXIST:'conflict', errno.EMLINK:'unpaired', errno.EPERM:'unsafe',
+               errno.ENODATA:'unsafe', errno.EOPNOTSUPP:'metadata', errno.E2BIG:'metadata',
                errno.ERANGE:'unsafe', errno.EACCES:'unsafe'}
     last = time.monotonic()
 
@@ -111,7 +111,21 @@ def tier_transfer(row, bindings, counts, settle):
         nonlocal last
         require(depth <= 64, 'depth limit')
         # Snapshot names before issuing moves, which mutate the directory.
-        for name in os.listdir(fd):
+        snapshot=os.listdir(fd)
+        names=set(snapshot)
+        for name in snapshot:
+            # The owner request moves both files. Never queue ._ individually,
+            # even if the underlying listing returned the companion first.
+            if name.startswith('._'):
+                owner=name[2:]
+                if owner not in names:
+                    counts['unpaired']+=1
+                elif owner not in ('.','..'):
+                    try:
+                        if stat.S_ISDIR(os.stat(owner,dir_fd=fd,follow_symlinks=False).st_mode):
+                            counts['directorySidecars']+=1
+                    except FileNotFoundError:pass
+                continue
             if time.monotonic() - last > .25:
                 guard(bindings)
                 last = time.monotonic()
@@ -144,18 +158,32 @@ def tier_transfer(row, bindings, counts, settle):
             if settle and time.time() - max(info.st_mtime,info.st_ctime) < settle:
                 counts['recent'] += 1
                 continue
+            side=None
+            if '._'+name in names:
+                try:side=os.stat('._'+name,dir_fd=fd,follow_symlinks=False)
+                except FileNotFoundError:
+                    counts['changed']+=1
+                    continue
+                if not stat.S_ISREG(side.st_mode) or side.st_nlink!=1:
+                    counts['unsafe']+=1
+                    continue
+                if settle and time.time()-max(side.st_ctime,side.st_mtime)<settle:
+                    counts['recent']+=1
+                    continue
+            size=info.st_size+(side.st_size if side else 0)
             # Only the owning daemon can check handles and commit a move.
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
                 sock.settimeout(10)
                 sock.connect(endpoint)
-                sock.settimeout(120+4*info.st_size/max(1,bindings.get("moveMiB",64)*1048576))
+                sock.settimeout(120+4*size/max(1,bindings.get("moveMiB",64)*1048576))
                 require(sock.send(path) == len(path), 'short request')
                 reply=sock.recv(5)
                 require(len(reply)==4,'incomplete transfer result')
                 rc, = struct.unpack('=i',reply)
             if rc == 0:
                 counts['moved'] += 1
-                counts['bytes'] += info.st_size
+                counts['bytes'] += size
+                if side:counts['pairs']+=1
             elif -rc in skipped:
                 counts[skipped[-rc]] += 1
             else:
@@ -174,6 +202,7 @@ def transfer(row, bindings, *, settle=600, pace=None):
     counts=dict(moved=0,busy=0,recent=0,conflict=0,changed=0,unsafe=0,bytes=0)
     guard(bindings)
     if bindings.get('stageDriver')=='tierfs':
+        counts.update(pairs=0,unpaired=0,metadata=0,directorySidecars=0)
         return tier_transfer(row, bindings, counts, settle)
     require(bindings.get('stageDriver','unionfs')=='unionfs','unknown storage driver')
     view=View(name)
@@ -233,6 +262,8 @@ def transfer(row, bindings, *, settle=600, pace=None):
                                     continue
                                 walk(child,dest,parts+[item])
                     elif not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_mode & 0o7000:
+                        counts['unsafe']+=1
+                    elif item.startswith('._') or companion_exists(src,dst,item):
                         counts['unsafe']+=1
                     elif os.path.lexists(STATE/('incomplete-'+str(info.st_ino))):
                         counts['unsafe']+=1

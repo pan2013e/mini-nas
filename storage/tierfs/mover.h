@@ -24,20 +24,32 @@ static int exact_io(int fd,char *buf,size_t len,off_t pos,int writing){
     }
     return 0;
 }
-static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
+// In addition to the mandatory byte comparison, retain a content check
+// for replay after one of the two source names has been removed.
+static int checked_blocks(int src,int dst,off_t size,int compare,int cap,uint32_t *sum){
+    uint32_t crc=~0U,table[256];
+    if(sum){
+        for(unsigned i=0;i<256;i++){
+            uint32_t v=i;
+            for(int j=0;j<8;j++)v=(v>>1)^(0xedb88320U&-(v&1));
+            table[i]=v;
+        }
+    }
     char *a=malloc(BUF),*b=malloc(BUF);
     if(!a||!b){free(a);free(b);return -ENOMEM;}
     int rc=0;
     // Preserve holes. Only fresh, private staging files may be extended.
+    if(src<0&&(!compare||!sum)){rc=-EINVAL;goto end_copy;}
     if(!compare&&ftruncate(dst,size)){rc=-errno;goto end_copy;}
     for(off_t pos=0;pos<size;){
         if(atomic_load(&quitting)){rc=-ECANCELED;break;}
         if(atomic_load(&blocked)){rc=-EIO;break;}
         size_t chunk=(size-pos)>BUF?BUF:(size_t)(size-pos);
         uint64_t started=tick();
-        if((rc=exact_io(src,a,chunk,pos,0)))break;
+        if(src>=0&&(rc=exact_io(src,a,chunk,pos,0)))break;
         if(compare){
-            if(exact_io(dst,b,chunk,pos,0)||memcmp(a,b,chunk)){rc=-EIO;break;}
+            if(exact_io(dst,b,chunk,pos,0)||(src>=0&&memcmp(a,b,chunk))){rc=-EIO;break;}
+            if(sum)for(size_t i=0;i<chunk;i++)crc=table[(crc^(unsigned char)b[i])&255]^(crc>>8);
         }else{
             // Keep the full second pass even for holes. Zero pages in
             // already allocated files are safe to leave unallocated too.
@@ -70,7 +82,11 @@ static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
         }
     }
 end_copy:
+    if(sum&&!rc)*sum=~crc;
     free(a);free(b);return rc;
+}
+static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
+    return checked_blocks(src,dst,size,compare,cap,NULL);
 }
 struct publish {
     char id[65],path[PATH_MAX],temp[64];
@@ -89,6 +105,46 @@ static int clear_publish(void){
     if(unlinkat(statefd,"publish",0)||fsync(statefd))return -errno;
     return 0;
 }
+static int ready_item(const char *p,struct stat *st){
+    struct stat cur,other;
+    if(!intact())return -ESTALE;
+    int status=inspect(hot,p,&cur);
+    if(status)return status==-ENOENT?-EAGAIN:status;
+    if(!unchanged(st,&cur))return -EAGAIN;
+    if(busy(st))return -EBUSY;
+    status=inspect(cold,p,&other);
+    if(status!=-ENOENT)return status?status:-EEXIST;
+    char failed[80];
+    for(int legacy=0;legacy<=1;legacy++){
+        snprintf(failed,sizeof failed,legacy?"incomplete-%llu":"incomplete-0-%llu",
+                 (unsigned long long)st->st_ino);
+        if(!fstatat(statefd,failed,&other,AT_SYMLINK_NOFOLLOW))return -ENODATA;
+        if(errno!=ENOENT)return -EIO;
+    }
+    return 0;
+}
+
+static int ready_file(const char *p,struct stat *st){
+    int rc=ready_item(p,st);
+    if(rc)return rc;
+    return paired(hot,p)||paired(cold,p)?-EMLINK:0;
+}
+
+static int eligible(const struct stat *st){
+    int e=0;
+    if(!S_ISREG(st->st_mode)||st->st_mode&07000||st->st_nlink!=1)return -EPERM;
+    if(settle){
+        struct timespec now;
+        if(clock_gettime(CLOCK_REALTIME,&now))e=-errno;
+        else if(now.tv_sec-st->st_mtime<(time_t)settle || now.tv_sec-st->st_ctime<(time_t)settle ||
+                (now.tv_sec-st->st_mtime==(time_t)settle&&now.tv_nsec<st->st_mtim.tv_nsec) ||
+                (now.tv_sec-st->st_ctime==(time_t)settle&&now.tv_nsec<st->st_ctim.tv_nsec))e=-EAGAIN;
+    }
+    return e;
+}
+
+#include "appledouble.h"
+
 // No other writer allowed before remount. A proven extra hard link can
 // safely be withdrawn. No unverified sole copy is discarded.
 static int recover_copy(void){
@@ -96,7 +152,12 @@ static int recover_copy(void){
     if(f<0)return errno==ENOENT?0:-errno;
     struct publish r;
     struct stat j;
-    int ok=!fstat(f,&j)&&S_ISREG(j.st_mode)&&j.st_nlink==1&&j.st_size==sizeof r+8&&
+    if(fstat(f,&j)||!S_ISREG(j.st_mode)||j.st_nlink!=1){close(f);return -ESTALE;}
+    if(j.st_size==sizeof(struct ad_record)+8){
+        int status=ad_recover(f);
+        close(f);return status;
+    }
+    int ok=j.st_size==sizeof r+8&&
            get_record(f,&r,sizeof r);
     close(f);
     if(!ok||r.id[64]||strcmp(binding,r.id)||r.path[PATH_MAX-1]||
@@ -130,26 +191,6 @@ static int recover_copy(void){
     return clear_publish();
 }
 
-static int ready_file(const char *p,struct stat *st){
-    struct stat cur,other;
-    if(!intact())return -ESTALE;
-    int status=inspect(hot,p,&cur);
-    if(status)return status==-ENOENT?-EAGAIN:status;
-    if(!unchanged(st,&cur))return -EAGAIN;
-    if(busy(st))return -EBUSY;
-    if(paired(hot,p)||paired(cold,p))return -EMLINK;
-    status=inspect(cold,p,&other);
-    if(status!=-ENOENT)return status?status:-EEXIST;
-    char failed[80];
-    for(int legacy=0;legacy<=1;legacy++){
-        snprintf(failed,sizeof failed,legacy?"incomplete-%llu":"incomplete-0-%llu",
-                 (unsigned long long)st->st_ino);
-        if(!fstatat(statefd,failed,&other,AT_SYMLINK_NOFOLLOW))return -ENODATA;
-        if(errno!=ENOENT)return -EIO;
-    }
-    return 0;
-}
-
 static int transfer(const char *p){
     if(!valid_path(p))return -EINVAL;
     struct stat st,other,dst;
@@ -157,14 +198,7 @@ static int transfer(const char *p){
     int src=-1,tmp=-1,d=-1,h=-1,e=0,recorded=0;
     READ_LOCK();
     e=inspect(hot,p,&st);
-    if(!e&&(!S_ISREG(st.st_mode)||st.st_mode&07000||st.st_nlink!=1))e=-EPERM;
-    if(!e&&settle){
-        struct timespec now;
-        if(clock_gettime(CLOCK_REALTIME,&now))e=-errno;
-        else if(now.tv_sec-st.st_mtime<(time_t)settle || now.tv_sec-st.st_ctime<(time_t)settle ||
-                (now.tv_sec-st.st_mtime==(time_t)settle&&now.tv_nsec<st.st_mtim.tv_nsec) ||
-                (now.tv_sec-st.st_ctime==(time_t)settle&&now.tv_nsec<st.st_ctim.tv_nsec))e=-EAGAIN;
-    }
+    if(!e)e=eligible(&st);
     if(!e)e=ready_file(p,&st);
     if(!e){
         src=file_at(hot,p,O_RDONLY,0,0);
@@ -172,6 +206,10 @@ static int transfer(const char *p){
         else if(fstat(src,&other)||!unchanged(&st,&other))e=-EAGAIN;
     }
     UNLOCK();
+    if(e==-EMLINK&&strncmp(leaf(p),"._",2)){
+        e=ad_move(p);
+        if(!e)return 0;
+    }
     if(e)goto done;
     struct statvfs space;
     if(fstatvfs(cold,&space)){e=-errno;goto done;}

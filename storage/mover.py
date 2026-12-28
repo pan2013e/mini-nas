@@ -90,6 +90,18 @@ def metadata(src, dst):
         require(os.getxattr(dst, key) == data, 'attribute verification failed')
 
 
+def companion_exists(src,dst,name):
+    for fd in (src,dst):
+        try:os.stat('._'+name,dir_fd=fd,follow_symlinks=False)
+        except FileNotFoundError:continue
+        except OSError as e:
+            import errno
+            if e.errno==errno.ENAMETOOLONG:continue
+            raise
+        return True
+    return False
+
+
 def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scratch=None, pace=None):
     # For live SMB, never create a temporary file in a visible branch.
     require(transaction is None or scratch is not None, 'private scratch required')
@@ -107,6 +119,7 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
             if full:
                 guard()
                 require(not os.path.lexists(failed), 'incomplete cache write')
+            require(not name.startswith('._') and not companion_exists(src,dst,name),'source changed')
             require(snapshot(original) == snapshot(os.fstat(source)) ==
                     snapshot(os.stat(name, dir_fd=src, follow_symlinks=False)), 'source changed')
         if not transaction: stable()
@@ -164,7 +177,7 @@ def move_file(src, dst, name, guard, settle, reserve, *, transaction=None, scrat
     return 'moved'
 
 
-def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**30, heartbeat=None):
+def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**30, heartbeat=None, pair=None):
     require(quiesced and row['mode']=='stage' and row['target'] in ('disk1','disk2'),
             'exclusive maintenance window required')
     name = row['name']
@@ -184,12 +197,16 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                         'mount replaced')
                 mounted(fd,key)
         guard()
-        def walk(src, dst, depth):
+        def walk(src, dst, depth,parts):
             require(depth <= 64, 'depth limit')
             require(os.fstat(src).st_dev==os.fstat(cache).st_dev and
                     os.fstat(dst).st_dev==os.fstat(disk).st_dev, 'nested mount')
             require(not os.path.samestat(os.fstat(src),os.fstat(dst)), 'same directory')
-            for item in os.listdir(src):
+            names=set(os.listdir(src))
+            for item in sorted(names):
+                if item.startswith('._'):
+                    if item[2:] not in names:counts['unpaired']=counts.get('unpaired',0)+1
+                    continue
                 guard()
                 info = os.stat(item,dir_fd=src,follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
@@ -213,7 +230,7 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                             meta=os.fstat(dest)
                             require((info.st_uid,info.st_gid,info.st_mode)==
                                     (meta.st_uid,meta.st_gid,meta.st_mode),'directory permissions differ')
-                            walk(child,dest,depth+1)
+                            walk(child,dest,depth+1,parts+[item])
                 else:
                     if any(os.path.lexists(p) for p in (
                         state/('incomplete-0-'+str(info.st_ino)),
@@ -221,15 +238,20 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                         state.parent/('incomplete-'+str(info.st_ino)))):
                         counts['unsafe'] = counts.get('unsafe',0)+1
                         continue
+                    if companion_exists(src,dst,item):
+                        result=pair(row,'/'+'/'.join(parts+[item]),settle) if pair else 'unpaired'
+                        counts[result]=counts.get(result,0)+1
+                        if result=='moved':counts['pairs']=counts.get('pairs',0)+1
+                        continue
                     result = move_file(src,dst,item,guard,settle,reserve,scratch=disk)
                     counts[result]+=1
         with opened(name,DIRECTORY,cache) as src, opened(name,DIRECTORY,disk) as dst:
             fcntl.flock(src,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            walk(src,dst,0)
+            walk(src,dst,0,[])
     return counts
 
 
-def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbeat=None, manual=False):
+def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbeat=None, manual=False, pair=None):
     """One offline schedule tick. Never run while the source is exported."""
     import json
     from pathlib import Path
@@ -251,7 +273,7 @@ def cycle(base, plan, bindings, state_path, *, quiesced=False, now=None, heartbe
                 key = json.dumps([plan['revision'], row['target'], row['name']])
                 if not manual and not due(row, zone, state.get(key), now):
                     continue
-                results[row['name']] = move_offline(base, row, bindings["volumes"], quiesced=True, heartbeat=heartbeat)
+                results[row['name']] = move_offline(base, row, bindings["volumes"], quiesced=True, heartbeat=heartbeat,pair=pair)
                 state[key] = today
                 tmp = state_path.parent / ('.mover-state-' + secrets.token_hex(16))
                 with tmp.open('x') as f:
