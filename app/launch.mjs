@@ -147,7 +147,7 @@ export function compile(cat, s, uid, views=[]) {
   requireApp(t && /^[a-f0-9]{24}$/.test(uid), "模板未获批准");
   requireApp(
     Number.isInteger(s.port) && s.port >= cat.lo && s.port <= cat.hi,
-    "宿主机端口不在许可范围",
+    "端口不在许可范围",
   );
   requireApp(
     typeof s.scope === "string" &&

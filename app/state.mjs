@@ -109,7 +109,7 @@ export function options(base, source, used = 0) {
     typeof name === "string" && name.trim().length > 0 && name.length <= 48,
     "设备名称为 1 至 48 个字符。",
   );
-  check(!desktop || base.desktop, "部署未授权远程桌面。");
+  check(!desktop || base.desktop, "此设备未开放远程桌面。");
   check(Number.isInteger(revision) && revision >= 0, "版本无效");
   check(
     Number.isInteger(cacheGiB) &&
@@ -172,7 +172,7 @@ export function options(base, source, used = 0) {
     "配置备份设置无效",
   );
   check(shortcuts.every(x=>base.shortcuts.some(s=>s.port===x.port &&
-    (s.healthPath||"")===(x.healthPath||""))),"仅可使用宿主机批准的服务端口和检查路径。");
+    (s.healthPath||"")===(x.healthPath||""))),"只能添加已在 Mac 上配置的服务检查。");
   check(source.skipRoutineReauth === undefined || typeof source.skipRoutineReauth === "boolean",
         "二次验证设置无效。");
   const result = {

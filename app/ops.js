@@ -1,3 +1,4 @@
+import { restartNames } from "/projects.mjs";
 const titles = {
   login: "管理登录",
   logout: "退出登录",
@@ -20,7 +21,7 @@ const titles = {
   logs: "查看容器日志",
   seen: "通知标为已读",
   mac: "Mac 桌面认证",
-  screen: "启动 WebRTC",
+  screen: "开启低延迟画面",
   sound: "收听 Mac",
   mic: "发送麦克风",
   display: "自适应分辨率",
@@ -62,7 +63,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     const peak = (p) => p.peak?.[key] ?? p[key];
     card.append(el("small", label), el("strong", format(last?.[key], unit)));
     if (!last) {
-      card.append(el("p", "等待采样"));
+      card.append(el("p", "等待数据"));
       return card;
     }
     const max = Math.max(unit === "%" ? 100 : 0.01, ...values.map(peak));
@@ -107,10 +108,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     const reset = () =>
       (stats.textContent =
         "峰值 " +
-        format(Math.max(...values.map(peak)), unit) +
-        " · " +
-        values.length +
-        " 个采样");
+        format(Math.max(...values.map(peak)), unit));
     reset();
     c.onpointermove = (e) => {
       const box = c.getBoundingClientRect();
@@ -119,7 +117,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
         Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a,
       );
       if (Math.abs(x.at - at) > Math.max(60000 * data.step, span * 0.01)) {
-        stats.textContent = when(at) + " · 暂无采样";
+        stats.textContent = when(at) + " · 无数据";
         return;
       }
       stats.textContent =
@@ -173,14 +171,9 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       const points = data.history;
       put(
         "opsSummary",
-        (data.step === 1
-          ? "每分钟采样"
-          : "每 " + data.step + " 分钟均值 · 橙色标出峰值") +
-          " · 保留 30 天 · " +
-          (points.length
-            ? "最近 " + when(points.at(-1).last)
-            : "等待首次采样") +
-          " · 网络统计 en 接口，磁盘为本机存储设备合计",
+        data.step === 1
+          ? ""
+          : "每 " + data.step + " 分钟取平均值，橙色为峰值",
       );
       pane.append(...fields.map((f) => graph(f, points, span)));
       return;
@@ -196,7 +189,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
             " · " +
             data.summary.unread +
             " 条未读"
-        : "仅记录操作与结果，不记录口令、键入内容或剪贴板 · 最近 500 条",
+        : "最近 500 条",
     );
     const selected = $("opsLevel").value;
     if (notifications) {
@@ -319,25 +312,18 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
           ["内存", mem(v.memory) + " / " + mem(v.limit)],
           ["网络收 / 发", mem(v.rx) + " / " + mem(v.tx)],
           ["创建时间", when(v.created)],
-          ["重启策略", v.restart + " · " + v.restarts + " 次"],
+          ["自动重启", (restartNames[v.restart] || v.restart) +
+            (v.restarts ? " · 已重启 " + v.restarts + " 次" : "")],
           ["端口", v.ports.join("，") || "未映射"],
           [
             "挂载",
             v.mounts
               .map(
-                ([type, target, rw]) =>
-                  type + " · " + target + (rw ? " 读写" : " 只读"),
+                ([, target, rw]) => target + (rw ? " 读写" : " 只读"),
               )
               .join("，") || "无",
           ],
-          [
-            "本机镜像",
-            v.stale == null
-              ? "无同名标签"
-              : v.stale
-                ? "同名标签已更换，可重建"
-                : "与运行版本一致",
-          ],
+          ...(v.stale ? [["镜像更新", "已有新镜像，重建容器后生效"]] : []),
         ];
         const list = el("dl");
         for (const [name, text] of lines)

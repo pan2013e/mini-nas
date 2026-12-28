@@ -297,7 +297,7 @@ export function deployer(
     if (volume)
       check(
         volume.Driver === "local" && !Object.keys(volume.Options || {}).length,
-        "拒绝非普通本地卷",
+        "不支持此类型的数据卷",
       );
     if (op === "lock" || op === "unlock") {
       check(current && !r.removed && r.locked === (op === "unlock"));
@@ -331,14 +331,14 @@ export function deployer(
       }
       return { project: p };
     }
-    check(available(t), "该摘要的镜像不在本机，请先由管理员准备镜像");
+    check(available(t), "Mac 上还没有此镜像，下载后才能创建");
     check(
       !all.some(
         (c) =>
           c.Id !== current?.Id &&
           (c.Ports || []).some((q) => q.PublicPort === draft.port),
       ),
-      "宿主机端口已被 Docker 占用",
+      "端口已被 Docker 占用",
     );
     check(
       ![...records.values()].some(

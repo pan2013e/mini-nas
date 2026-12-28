@@ -927,13 +927,13 @@ SOFTWARE.
             <dd>
               <button
                 id="channel"
-                title="浏览器到管理中心的 HTTP 往返时间，点击查看详情"
+                title="查看连接详情"
               >
                 检测中
               </button>
             </dd>
             <dt>已运行</dt>
-            <dd><b id="uptime" title="OrbStack 运行时间"></b></dd>
+            <dd><b id="uptime" title="容器服务运行时间"></b></dd>
           </dl>
           <small id="stamp" role="status"></small>
           <div class="right">
@@ -1012,7 +1012,7 @@ SOFTWARE.
             </article>
             <article>
               <div class="row">
-                <h2>OrbStack 资源</h2>
+                <h2>容器资源</h2>
                 <small>近 2 分钟</small>
               </div>
               <div id="stats"></div>
@@ -1020,7 +1020,6 @@ SOFTWARE.
             <article>
               <div class="row">
                 <h2>存储空间</h2>
-                <small>APFS</small>
               </div>
               <div id="disks"></div>
             </article>
@@ -1067,10 +1066,7 @@ SOFTWARE.
           </section>
           <article id="listSurface"><div class="serviceHead"><span></span><span><span>服务</span><span>状态</span></span><span>名称 / 用途</span><span>端口 / 网络</span><span>镜像 / 来源</span><span></span></div><div id="list"></div></article>
           <div id="topology" hidden></div>
-          <p class="row">
-            <span>本机服务仅供查看。托管应用默认受保护，修改前需验证 root 身份。</span>
-            <small id="nativeTime"></small>
-          </p>
+          <p id="nativeTime" role="status" hidden></p>
         </div>
 
         <dialog id="appSheet" aria-labelledby="sheetTitle">
@@ -1101,7 +1097,11 @@ SOFTWARE.
             </button>
           </section>
           <article class="policyPanel">
-            <div class="row"><h2>目录策略</h2></div>
+            <div class="row">
+              <h2>目录策略</h2>
+              <button id="preview">预览 SMB 配置</button>
+            </div>
+            <p id="shareHelp" hidden>保存的是草稿，需在 Mac 上审批后生效。</p>
             <section id="shareRollout" hidden>
               <div class="sharePhase" role="status" aria-live="polite">
                 <b id="sharePhase"></b>
@@ -1112,22 +1112,20 @@ SOFTWARE.
                 <button id="publishShares" hidden>应用当前策略</button>
               </div>
               <details id="shareDiff" hidden>
-                <summary>查看本次申请</summary>
+                <summary>查看变更</summary>
                 <div id="shareProposal"></div>
               </details>
             </section>
             <div id="policies"></div>
+            <pre id="config" hidden></pre>
           </article>
           <div class="summaryGrid">
             <div class="box storageSummary">
               <div class="row">
-                <h2>SSD 缓存预算</h2>
+                <h2>缓存预算</h2>
                 <small id="budget"></small>
               </div>
               <progress max="32" value="0" id="allocated"></progress>
-              <p>
-                预算仅用于规划，不预留空间。<span id="shareHelp">当前保存为草稿，仅导出已授权的目录。</span>
-              </p>
             </div>
             <div class="box storageSummary" id="fileTasks" hidden>
               <div class="row"><h2>目录维护</h2>
@@ -1138,7 +1136,7 @@ SOFTWARE.
             </div>
           </div>
           <article class="drivePanel" id="drivePanel">
-            <div class="row"><h2>外置硬盘</h2><small id="driveStamp">等待读取</small></div>
+            <div class="row"><h2>外置硬盘</h2><small id="driveStamp" role="status"></small></div>
             <div id="driveList"></div>
             <div id="volumeList"></div>
             <div id="verifyPanel" hidden>
@@ -1148,42 +1146,17 @@ SOFTWARE.
               <p id="verifyTip"></p>
             </div>
           </article>
-          <details class="legendToggle"><summary>存储策略说明</summary><div class="storageLegend">
-            <article>
-              <h3>只写入硬盘 / 阵列</h3>
-              <p>直接落盘，不占 SSD 缓存。适合媒体、归档和备份。</p>
-            </article>
-            <article>
-              <h3>只写入缓存</h3>
-              <p>
-                始终保留在
-                SSD，空间不足时不溢出到阵列。适合服务配置和小型运行目录，重要数据仍需备份。
-              </p>
-            </article>
-            <article>
-              <h3>优先写入缓存</h3>
-              <p>
-                通过 SMB 新建的文件优先写缓存。可设置剩余空间阈值，低于阈值时新文件直写目标盘。已打开的文件不换盘。
-              </p>
-            </article>
-          </div>
-          </details><button id="preview">
-            <svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg>
-            校验并预览
-          </button>
-          <pre class="box" id="config" hidden></pre>
         </div>
         <div id="usersPage" hidden>
           <section class="row pageTitle">
             <div>
               <h1>用户</h1>
-              <small>管理员与 SMB 访问账号</small>
             </div>
             <button id="addUser" class="primary">＋ 新建 SMB 用户</button>
           </section>
           <article class="account row">
             <div>
-              <h2>root <small class="tag">管理中心</small></h2>
+              <h2>root</h2>
               <p>仅用于管理中心，不能访问 SMB。</p>
             </div>
             <button id="changeRoot">修改密码</button>
@@ -1191,9 +1164,8 @@ SOFTWARE.
           <article>
             <div class="row">
               <h2>SMB 用户 <small id="numUsers"></small></h2>
-              <small class="tag">仅供 SMB 使用</small>
             </div>
-            <p>SMB 账号不能登录管理中心或 macOS。</p>
+            <p>仅用于访问共享目录，不能登录管理中心或 macOS。</p>
             <div id="directory"></div>
             <div id="accountNote" role="status"></div>
           </article>
@@ -1277,13 +1249,11 @@ SOFTWARE.
                 </div>
                 <div class="line">
                   <h3>受信任的浏览器</h3>
-                  <p>每项授权有效 30 天。撤销会断开该浏览器的桌面。</p>
                   <div id="trustedRows" aria-live="polite"></div>
                 </div>
               </section>
               <section id="resources" hidden>
                 <h2>存储与缓存</h2>
-                <p id="cacheHint"></p>
                 <div class="fields">
                   <label
                     >缓存卷显示名<input
@@ -1291,69 +1261,52 @@ SOFTWARE.
                       id="cacheName"
                       maxlength="48" /></label
                   ><label
-                    >可分配预算（GiB）<input
+                    >缓存预算（GiB）<input
                       autocomplete="off"
                       id="cacheGiB"
                       min="1"
                       type="number"
-                  /></label>
+                      aria-describedby="cacheHint"
+                  /><small id="cacheHint"></small></label>
                 </div>
-                <div class="line">
-                  <h3>实际执行状态</h3>
-                  <dl class="checks">
-                    <dt>SMB 账号库</dt>
-                    <dd id="dbStatus"></dd>
-                    <dt>文件共享</dt>
-                    <dd>见「存储与共享」</dd>
-                    <dt>缓存转存</dt>
-                    <dd>按目录策略定时执行</dd>
-                    <dt>文件权限</dt>
-                    <dd>由 Samba 和文件系统执行</dd>
-                  </dl>
-                </div>
-                <button id="planShares">编辑目录策略</button>
               </section>
               <section id="links" hidden>
                 <div class="row">
                   <h2>服务检查</h2>
                   <button id="addLink">＋ 添加</button>
                 </div>
-                <p>
-                  只检查本机。留空时检测端口，填写路径后发送 GET 请求。
-                </p>
                 <div id="linkRows"></div>
               </section>
               <section id="appearance" hidden>
                 <h2>Docker 与权限</h2>
                 <p>
-                  可修改名称、图标和只读状态。受保护服务始终锁定。
+                  受保护的服务只能查看，不能在网页中操作。
                 </p>
                 <div id="dockerPrefs"></div>
               </section>
               <section id="monitoring" hidden>
                 <h2>监控与告警</h2>
-                <p>配置告警阈值和优先级。</p>
                 <div id="alarmLimits"></div>
                 <div class="line"><h3>检查项级别</h3><div class="fields" id="alarmLevels"></div></div>
                 <div class="line"><h3>单项例外</h3><p>未指定的项目沿用默认级别。</p>
                 <div id="alarmOverrides"></div>
                 <button id="addException" type="button">＋ 添加例外</button>
                 <datalist id="alarmSuggestions"></datalist></div>
-                <div class="line"><h3>采集器</h3>
-                <label class="alarmCheck"><input id="expectedHost" type="checkbox">缺少 Mac 主机采样时告警</label>
-                <label class="alarmCheck"><input id="expectedHealth" type="checkbox">缺少外部健康快照时告警</label>
+                <div class="line"><h3>数据中断</h3>
+                <label class="alarmCheck"><input id="expectedHost" type="checkbox">收不到 Mac 主机状态时告警</label>
+                <label class="alarmCheck"><input id="expectedHealth" type="checkbox">收不到外部健康检查时告警</label>
                 </div>
               </section>
               <section id="backup" hidden>
                 <div class="row"><h2>备份与恢复</h2><button id="exportKey">下载恢复密钥</button><button class="primary" id="makeBackup" disabled>立即备份</button></div>
-                <p>加密保存配置、登录凭据、目录策略和 Samba 账号。满 366 份后暂停。</p>
-                <label class="exportToggle"><input type="checkbox" id="autoConsoleBackup" />自动备份管理中心配置</label>
-                <small>每小时检查，间隔至少 24 小时。关闭后保留已有备份。</small>
+                <p>包含设置、登录凭据、目录策略和 SMB 账号，不包含照片、共享文件和应用数据。</p>
+                <label class="exportToggle"><input type="checkbox" id="autoConsoleBackup" />每天自动备份</label>
+                <small>满 366 份后暂停。</small>
                 <div class="line"><h3 id="vaultSummary">检查备份组件…</h3><p id="vaultNote" role="status"></p><div id="vaultRows"></div></div>
-                <div class="line"><h3>恢复到新目录</h3>
-                <p>在 Mac 恢复到新目录，核对后再切换。</p>
-                <p>默认目录为 ~/Library/Application Support/Mini NAS/。请将 Archives 里的备份和 Recovery 里的密钥分别另存。未包含照片、共享文件、其他应用卷和签名私钥。</p>
-                <code id="restoreExample"></code></div>
+                <div class="line"><p>备份只保存在这台 Mac 上。请下载备份和恢复密钥，分别存放到其他设备。</p>
+                <details class="restoreHelp"><summary>恢复方法</summary>
+                <p>在 Mac 的项目目录中运行以下命令，恢复到新目录，核对后再切换。</p>
+                <code id="restoreExample"></code></details></div>
               </section>
               <section id="net" hidden>
                 <h2>网络与部署</h2>
@@ -1386,12 +1339,7 @@ SOFTWARE.
                   ></textarea>
                 </label>
                 <div class="row">
-                  <small>不含登录凭据。请将下载的文件保存在可信设备。</small
-                  ><button id="exportEnv">下载 .env 草案</button>
-                </div>
-                <div class="line">
-                  <h3>健康检查</h3>
-                  <div id="healthDetail"></div>
+                  <button id="exportEnv">下载 .env 草案</button>
                 </div>
               </section>
             </article>
@@ -1458,6 +1406,7 @@ SOFTWARE.
     <dialog id="editor">
       <form autocomplete="off" id="edit">
         <h2 id="heading">共享策略</h2>
+        <small id="shareEditHelp" hidden>名称、存储策略和磁盘创建后不能更改。</small>
         <label
           >目录名<input
             readonly
@@ -1470,11 +1419,12 @@ SOFTWARE.
         /></label>
         <label
           >存储策略<select id="mode">
-            <option value="direct">只写入硬盘 / 阵列</option>
-            <option value="ssd">只写入缓存</option>
+            <option value="direct">只写入硬盘</option>
+            <option value="ssd">只写入 SSD 缓存</option>
             <option value="stage">优先写入缓存，定时移入硬盘</option>
           </select></label
         >
+        <small id="modeHint"></small>
         <label id="targetField" hidden>目标数据盘
           <select id="diskTarget">
             <option value="disk1">数据盘 1</option>
@@ -1500,20 +1450,18 @@ SOFTWARE.
           <small id="routeHint" aria-live="polite"></small>
         </div>
         <label id="schedule"
-          >每天在线转存时间（<span id="zone"></span>）<select id="hour"></select
+          >每天转存时间（<span id="zone"></span>）<select id="hour"></select
         ></label>
-        <small id="modeHint"></small>
         <label class="exportToggle"><input type="checkbox" id="replica" />允许手动备份到另一块盘</label>
-        <small>需手动执行。备份仓库不对外共享。</small>
         <label class="exportToggle"
-          ><input type="checkbox" id="exportSMB" />导出到 SMB</label
+          ><input type="checkbox" id="exportSMB" />通过 SMB 共享</label
         >
         <label>Docker 访问
           <select id="dockerAccess">
             <option value="">不提供给容器</option>
             <option value="apps">按应用隔离子目录</option>
-            <option value="ro">整个目录 · 仅允许只读</option>
-            <option value="rw">整个目录 · 可授权读写</option>
+            <option value="ro">整个目录 · 只读</option>
+            <option value="rw">整个目录 · 可读写</option>
           </select>
         </label>
         <small id="dockerAccessHint"></small>
@@ -1522,12 +1470,11 @@ SOFTWARE.
           <div id="members"></div>
         </div>
         <input type="hidden" id="rw" /><input type="hidden" id="ro" />
-        <small id="shareEditHelp" hidden>保存后自动应用。</small>
         <p id="alert" role="alert"></p>
         <div class="row">
           <button type="button" id="del">
             <svg class="ico" aria-hidden="true"><use href="#i-trash-2" /></svg>
-            删除策略</button
+            移除策略</button
           ><span
             ><button type="button" id="cancel">取消</button>
             <button class="primary">保存</button></span
@@ -1606,9 +1553,9 @@ SOFTWARE.
               required
           /></label>
           <label class="retryChoice"><input type="checkbox" autocomplete="off" id="keepMac">信任此浏览器，30 天内自动登录 Mac</label>
-          <small>仅在私人设备上启用。首次保存要再次验证 root 密码。之后持有有效管理登录的人可直接打开 Mac 桌面。</small>
+          <small>仅在私人设备上启用。之后能登录管理中心的人可直接打开 Mac 桌面。</small>
           <label class="retryChoice"><input type="checkbox" autocomplete="off" id="resumeMac">断线后自动登录 Mac</label>
-          <small>可选。仅在当前页面内存中保留 Mac 登录信息，离开桌面或刷新后清除。</small>
+          <small>离开桌面或刷新页面后失效。</small>
           <div class="row">
             <button id="abort" type="button">取消</button
             ><button class="primary">连接</button>

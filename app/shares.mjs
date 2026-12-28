@@ -74,16 +74,16 @@ export function validate(rows, limit = 32) {
       "名称重复、过长或保留。请用中英文、数字、空格、下划线和短横线。",
     );
     names.add(name.toLowerCase());
-    check(typeof r.exportSMB === "boolean", "请确认 SMB 导出设置。");
+    check(typeof r.exportSMB === "boolean", "请确认 SMB 共享设置。");
     const exportSMB = r.exportSMB;
     const rw = exportSMB ? users(r.rw ?? "") : [],
       ro = exportSMB ? users(r.ro ?? "") : [];
     check(["","apps","ro","rw"].includes(r.dockerAccess ?? ""), "不支持的容器授权");
-    check(!(r.dockerAccess==="apps" && exportSMB), "应用专属目录不能同时导出 SMB");
+    check(!(r.dockerAccess==="apps" && exportSMB), "按应用隔离的目录不能同时通过 SMB 共享");
     if (exportSMB)
       check(
         (rw.length || ro.length) && !rw.some((u) => ro.includes(u)),
-        "导出时至少授权一个账号，同一账号不能同时读写和只读。",
+        "共享时至少授权一个账号，同一账号不能同时读写和只读。",
       );
     check(["direct", "ssd", "stage"].includes(mode), "缓存模式无效");
     const target = mode === "ssd" ? "cache" : (r.target ?? "disk1");

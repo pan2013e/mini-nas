@@ -673,7 +673,6 @@ function textTools(r, button, choice) {
   const controls = document.createElement("dialog");
   controls.className = "textBridge";
   controls.innerHTML = `<form method="dialog"><div class="row"><h2>剪贴板</h2><button aria-label="关闭">关闭</button></div>
- <p>${r.desktopBoard ? "图片可双向复制。PNG 最多 8 MiB，" : ""}文本最多 64 KiB。</p>
  <textarea placeholder="可在这里粘贴中文、标点或多行文本" rows="6" spellcheck="false" autocomplete="off" aria-label="剪贴板文本"></textarea>
  <div class="clipPreview" hidden><img alt="剪贴板图片预览"><div class="clipActions"><button type="button" data-action="save">下载 PNG</button><button type="button" data-action="clear">移除预览</button></div></div>
  <div class="clipActions"><button type="button" data-action="read">读取 Mac 剪贴板</button><button type="button" data-action="local">复制到本机</button>
@@ -932,7 +931,7 @@ function textTools(r, button, choice) {
   }
   if (call) {
     const trigger = button("剪贴板", "剪贴板", () =>
-      dialog("快捷键 Ctrl+Shift+C / Ctrl+Shift+V，仅在远程画面内有效。"),
+      dialog(""),
     );
     sync = textSync({
       board: r.desktopBoard,
@@ -1014,9 +1013,9 @@ function textTools(r, button, choice) {
   const panel = document.createElement("dialog");
   panel.className = "quickType";
   panel.innerHTML = `<div class="row"><h2>快速输入</h2><button type="button" aria-label="取消输入">取消</button></div>
-  <textarea autocomplete="off" spellcheck="false" rows="4" aria-label="本地输入" placeholder="先在这里输入或选字，再一次发送到 Mac"></textarea>
+  <textarea autocomplete="off" spellcheck="false" rows="4" aria-label="本地输入" placeholder="输入要发送到 Mac 的文字"></textarea>
   <div class="row"><select aria-label="快速输入格式"><option value="plain">保留原文</option><option value="unicode">中文标点</option><option value="full">全角字符</option></select><button type="button" class="sendText primary">发送到 Mac</button></div>
-  <label class="draftRepeat"><input type="checkbox"> 连续输入，发送后保留本地输入框</label>
+  <label class="draftRepeat"><input type="checkbox"> 发送后继续输入</label>
   <small role="status"></small>`;
   document.getElementById("viewer").append(panel);
   const draft = panel.querySelector("textarea"),
@@ -1028,7 +1027,7 @@ function textTools(r, button, choice) {
     format.value =
       mode === "full" ? "full" : mode === "unicode" ? "unicode" : "plain";
     feedback.textContent =
-      "本地即时输入，Enter 发送，Shift+Enter 换行。请勿输入密码。";
+      "Enter 发送，Shift+Enter 换行。请勿输入密码。";
     send.textContent = "发送到 Mac";
     panel.showModal();
     draft.focus();
@@ -1083,7 +1082,7 @@ function textTools(r, button, choice) {
         }
         send.textContent = "确认粘贴";
         feedback.textContent =
-          "多行、长文本或未获辅助功能权限时需要通过 Mac 剪贴板发送。再次点击会覆盖远端剪贴板。";
+          "这段文字需要通过剪贴板发送，会覆盖 Mac 当前的剪贴板内容。";
         return;
       }
       await insert(text);
@@ -1333,10 +1332,10 @@ function controls(r, anchor) {
           r.hasInputAPI = typeof v.authorized === "boolean";
           r.nativeText = v.authorized === true;
           status.textContent = v.authorized
-            ? "Mac 直接输入已授权"
-            : "Mac 直接输入未授权";
+            ? ""
+            : "Mac 未授权直接输入，快速输入将改用剪贴板。";
         })
-        .catch(() => (status.textContent = "输入助手不可用"));
+        .catch(() => (status.textContent = "Mac 输入组件不可用"));
     }
   };
   document.getElementById("closeOptions").onclick = () => {
@@ -1479,7 +1478,7 @@ function controls(r, anchor) {
     [
       ["auto", "自动 · 高清"],
       ["local", "系统箭头"],
-      ["remote", "VNC 原始光标"],
+      ["remote", "远端光标"],
     ],
     r.cursorMode,
     (v) => {
@@ -1595,7 +1594,7 @@ function controls(r, anchor) {
   ) {
     capture = button(
       "捕获按键",
-      "进入全屏并请求浏览器将支持的快捷键发送到远端。Esc 可退出全屏。",
+      "全屏，并将快捷键发送到 Mac。按 Esc 退出。",
       async () => {
         if (locked) {
           unlock();
@@ -3053,8 +3052,8 @@ export function monitor(r, output) {
   playback.hidden = true;
   const note = document.createElement("p");
   note.textContent = "等待画面更新";
-  panel.append(heading, metrics, playback, note);
-  output.after(panel);
+  output.before(panel);
+  panel.append(heading, output, metrics, playback, note);
   panel.ontoggle = () => {
     if (panel.open) panel.scrollIntoView({ block: "nearest" });
   };
@@ -3124,9 +3123,8 @@ export function monitor(r, output) {
       }
       note.textContent =
         (sampleTime
-          ? "上次 ZRLE 采样 " + sampleTime
-          : "分块计时仅适用于 ZRLE 后台解码") +
-        "。耗时取最近活跃时段均值，不含屏幕刷新。";
+          ? "上次采样 " + sampleTime
+          : "");
     }
     r.wan = latency > 45 || r.slow > 0;
     playback.hidden = !r.videoActive;
@@ -3170,8 +3168,7 @@ export function monitor(r, output) {
           "视频抖动 " +
           v.jitter +
           " ms · 累计丢包 " +
-          v.lost +
-          "。按键至更新为近似值。"
+          v.lost
         : "等待 WebRTC 统计…";
       output.textContent =
         "WebRTC · H.264" +
@@ -3182,7 +3179,6 @@ export function monitor(r, output) {
             " fps" +
             (v.rate !== undefined ? " · " + v.rate.toFixed(1) + " Mb/s" : "")
           : "");
-      output.title = "视频接收速率与解码帧率";
       return;
     }
     prevVideo = null;
@@ -3219,18 +3215,13 @@ export function monitor(r, output) {
     ]
       .filter(Boolean)
       .join(" · ");
-    output.title =
-      r._fbWidth +
-      " × " +
-      r._fbHeight +
-      " · HTTP 往返时间、每秒完成的画面更新数、解压后的协议速率与最近编码。静止画面可为 0。";
   }, 1500);
   return () => {
     detach();
     stopped = true;
     clearInterval(ping);
     clearInterval(sampling);
-    panel.remove();
+    panel.replaceWith(output);
     output.textContent = "";
   };
 }

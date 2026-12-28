@@ -1,4 +1,4 @@
-import { layers } from "/projects.mjs";
+import { layers, restartNames } from "/projects.mjs";
 export function serviceTools({
   $,
   el,
@@ -191,13 +191,6 @@ export function serviceTools({
     area.replaceChildren(legend, ...groups.map(([p, r]) => diagram(p, r, q)));
     if (!groups.length) area.append(el("p", "暂无匹配的服务"));
     if (!area.querySelector("details[open]")) toggle.textContent = "全部展开";
-    area.append(
-      el(
-        "p",
-        "层级按 Compose 声明的 depends_on 绘制。未声明依赖的服务并列显示，连线不代表实时流量。",
-        "mapNote",
-      ),
-    );
   }
   const sheet = $("appSheet"),
     body = $("sheetBody"),
@@ -337,9 +330,7 @@ export function serviceTools({
               : r.locked
                 ? "受保护"
                 : "可管理") +
-            " · " +
-            r.spec.template +
-            " · " +
+            " · 端口 " +
             r.spec.port,
         );
         row.append(button("查看", () => managePage(r)));
@@ -349,7 +340,7 @@ export function serviceTools({
         list.append(
           el(
             "p",
-            "还没有托管应用。在这里创建的应用可独立更新和回滚。现有项目保留原有管理方式。",
+            "还没有从这里创建的应用。",
             "launchNote",
           ),
         );
@@ -357,7 +348,7 @@ export function serviceTools({
       for (const preset of data.presets) {
         const row = line(
           preset.name,
-          find(preset.template).title + " · 当前浏览器",
+          find(preset.template).title,
         );
         row.append(
           button("使用", () =>
@@ -371,7 +362,7 @@ export function serviceTools({
         list.append(
           el(
             "p",
-            "创建时可在预览页保存为模板，或从已有托管应用保存。模板仅保存在此浏览器。",
+            "创建应用时可存为模板。模板仅保存在此浏览器。",
             "launchNote",
           ),
         );
@@ -380,17 +371,15 @@ export function serviceTools({
         list.append(
           line(
             x.tags.join(" · ") || "未标记",
-            x.id + " · " + (x.size / 1048576).toFixed(1) + " MiB",
+            (x.size / 1048576).toFixed(1) + " MiB",
           ),
         );
     } else if (tab==="volumes") {
-      list.append(el("p","AppRuntime 为逻辑分组。原生卷由 OrbStack 管理，实际位置在 Linux 虚拟机内。","launchNote"));
       for(const v of data.volumes) {
         const users=v.users?.length?v.users:[null];
         for(const u of users)list.append(line(
-          v.native&&u?"AppRuntime/"+u.container+"/"+v.name:v.name,
-          (u?u.target+" · "+(u.access==="ro"?"只读":"读写")+" · ":"未挂载 · ")+
-          (v.native?"OrbStack 原生卷 · "+(v.location||v.name):v.driver)
+          v.name,
+          u?u.container+" · "+u.target+" · "+(u.access==="ro"?"只读":"读写"):"未使用"
         ));
       }
     } else
@@ -400,7 +389,7 @@ export function serviceTools({
     actions.append(button("刷新", () => load(() => hub(tab))));
     if (data.enabled)
       actions.append(button("创建容器", () => editor(), "primary"));
-    else body.append(el("p", "本机未启用受限部署。", "launchNote"));
+    else body.append(el("p", "未启用应用创建。", "launchNote"));
   }
   async function change(op, r, extra = {}) {
     if (processing) return;
@@ -408,9 +397,9 @@ export function serviceTools({
     const info = {
       remove: "将停止并删除容器，保留配置和数据卷。",
       unlock: "允许通过本页面更新、启停和移除该应用。",
-      rollback: "只回退 Compose 配置，不回退卷中数据。",
+      rollback: "只回退配置，不回退应用数据。",
       update: "会重建容器，完成后重新开启保护。",
-      create: "只使用批准的镜像和独立网络，创建后自动保护。",
+      create: "创建后自动开启保护。",
     };
     const current = await stepUp(
       moods[op],
@@ -440,7 +429,7 @@ export function serviceTools({
             ? "配置与原数据卷已保留。"
             : answer.locked
               ? "保护已开启。"
-              : "已提交到本机 Docker。",
+              : "操作已提交。",
         ),
       );
       actions.append(
@@ -474,7 +463,7 @@ export function serviceTools({
               : "可管理",
         r.locked ? "lock" : "container",
       ),
-      line(t?.title || r.spec.template, t?.image || "模板已停用"),
+      line(t?.title || r.spec.template, t?.image.split("@")[0] || "模板已停用"),
       line(
         "连接",
         scopeText[r.spec.scope] +
@@ -487,13 +476,13 @@ export function serviceTools({
       ),
       line(
         "资源",
-        r.spec.cpu + " CPU · " + r.spec.memory + " MiB · " + r.spec.restart,
+        r.spec.cpu + " 核 · " + r.spec.memory + " MiB · " + (restartNames[r.spec.restart] || r.spec.restart),
       ),
       line(
         "存储",
         t?.volume&&!r.spec.mounts?.some(m=>m.slot==="data")
-          ? "AppRuntime/"+r.project+"/"+r.project+"-data · OrbStack 原生卷 → "+t.volume
-          : r.spec.mounts?.length?"共享目录":"无持久化卷",
+          ? "独立数据卷"
+          : r.spec.mounts?.length?"共享目录":"不保存数据",
       ),
     );
     for(const m of r.spec.mounts||[]){
@@ -502,11 +491,19 @@ export function serviceTools({
       const target=t?.mountTargets?.find(x=>x.slot===m.slot)?.target||"/mnt/"+m.slot;
       body.append(line(src,target+" · "+(m.access==="ro"?"只读":"读写")+(share?"":" · 未就绪")));
     }
-    if(r.paused)body.append(el("p","存储不可用，应用已暂停。原挂载恢复后自动重连。","launchNote"));
+    if(r.paused)body.append(el("p","存储不可用，应用已暂停，恢复后自动重连。","launchNote"));
     actions.append(button("返回", () => hub()));
     if (r.pending || !data.enabled || (!t && r.removed)) {
       body.append(
-        el("p", "该配置需要本机管理员核对，不会自动重试。", "launchNote"),
+        el(
+          "p",
+          r.pending
+            ? "上次操作未确认完成，请在 Mac 上核对后再继续。"
+            : !data.enabled
+              ? "应用管理未启用，暂时只能查看。"
+              : "模板已停用，无法恢复此应用。",
+          "launchNote",
+        ),
       );
       return;
     }
@@ -528,7 +525,7 @@ export function serviceTools({
     );
     if (!active) {
       body.append(
-        el("p", "未找到匹配的容器，已阻止修改。请刷新服务状态。", "launchNote"),
+        el("p", "未找到对应的容器，请刷新后重试。", "launchNote"),
       );
       return;
     }
@@ -581,7 +578,7 @@ export function serviceTools({
   function editor(initial = {}, r) {
     title(r ? "编辑配置" : "创建容器");
     if (!data.enabled || !data.templates.length) {
-      body.append(el("p", "部署层未启用应用创建或暂时没有批准的模板。"));
+      body.append(el("p", "未启用应用创建，或没有可用的模板。"));
       return;
     }
     const form = el("form", "", "launchForm");
@@ -615,7 +612,7 @@ export function serviceTools({
     if (r) tpl.disabled = name.disabled = true;
     let next = data.lo;
     while (data.ports.includes(next) && next < data.hi) next++;
-    const port = field("宿主机端口", "port", initial.port || next);
+    const port = field("端口", "port", initial.port || next);
     port.type = "number";
     port.min = data.lo;
     port.max = data.hi;
@@ -645,13 +642,11 @@ export function serviceTools({
       "restart",
       initial.restart || "unless-stopped",
       [
-        ["unless-stopped", "除手动停止外自动重启"],
-        ["on-failure:3", "失败时重试 3 次"],
-        ["no", "不自动重启"],
+        ...["unless-stopped", "on-failure:3", "no"].map((k) => [k, restartNames[k]]),
       ],
     );
     const tz = field(
-      "时区 · TZ",
+      "时区",
       "timezone",
       initial.timezone ||
         Intl.DateTimeFormat().resolvedOptions().timeZone ||
@@ -699,8 +694,8 @@ export function serviceTools({
       const project=data.prefix+"-"+(name.value||"应用名称");
       const usesVolume=t.volume&&!rows.some(x=>x.slot.value==="data");
       native.textContent=usesVolume
-        ? "AppRuntime/"+project+"/"+project+"-data · OrbStack 原生卷 → "+t.volume
-        : shares.length?"自定义挂载名对应 /mnt/挂载名。模板指定的位置会显示在下方。":"请先在「存储与共享」为目录开启 Docker 访问。";
+        ? "应用数据保存在独立数据卷中。"
+        : !t.mountable||shares.length?"":"要使用共享目录，请先在「存储与共享」中为其开启 Docker 访问。";
       add.disabled=!t.mountable||!shares.length||rows.length>=8;
       for(const row of rows){
         const s=shares.find(v=>v.name===row.src.value), key=row.slot.value;
@@ -710,7 +705,7 @@ export function serviceTools({
         row.access.options[1].disabled=!!readOnly;
         if(readOnly)row.access.value="ro";
         const src=s?.access==="apps"?[s.name,project,key||"挂载名"].join("/"):row.src.value;
-        const problem=!s?"共享未就绪":key==="data"&&!fixed?"此模板的主卷不可替换":
+        const problem=!s?"共享未就绪":key==="data"&&!fixed?"此模板的数据卷不可替换":
           rows.some(x=>x!==row&&x.slot.value===key)?"挂载名重复":"";
         row.slot.setCustomValidity(problem);
         row.help.textContent=problem||src+" → "+target;
@@ -729,31 +724,23 @@ export function serviceTools({
         el("b", t.description || t.title),
         el(
           "small",
-          t.image.split("@")[0] + " · " + t.image.split("@")[1].slice(0, 19),
+          t.image.split("@")[0],
         ),
         el(
           "small",
-          "TCP " +
-            (port.value || "—") +
-            " → " +
-            t.port +
-            " · " +
-            (rows.length?rows.length+" 个共享挂载":t.volume?"OrbStack 原生卷":"无数据卷"),
+          "端口 " + (port.value || "—") + " → " + t.port,
         ),
       );
       summary.replaceChildren(
         icon(t.web ? "globe" : "database", "#dc5724"),
         card,
       );
-      tip.textContent =
-        "独立桥接网络，可向外联网。" +
-        (scope.value === "local"
-          ? "入口仅供 Mac 本机访问。"
-          : "请确认所在网络可信。") +
-        "部署后自动保护。";
-      if (!t.ready)
-        tip.textContent =
-          "本机尚未准备此镜像。请由主机管理员按登记的摘要下载。";
+      tip.textContent = !t.ready
+        ? "Mac 上还没有此镜像，下载后才能创建。"
+        : scope.value === "local"
+          ? ""
+          : scopeText[scope.value] + "中的设备都能访问此服务，请确认网络可信。";
+      tip.hidden = !tip.textContent;
     };
     form.oninput = update;
     form.onchange = update;
@@ -789,7 +776,7 @@ export function serviceTools({
                 ].includes(k),
             )
           )
-            throw Error("请使用从此页面导出的受限模板 JSON");
+            throw Error("请选择从此页面导出的模板文件");
           editor(v);
         } catch (e) {
           error(e);
@@ -827,18 +814,27 @@ export function serviceTools({
       });
       if (token !== serial || !sheet.open) return;
       title(moods[op] + " · 核对配置");
+      const source = el("details", "", "composeSource");
+      source.append(
+        el("summary", "查看 Compose 配置"),
+        el("pre", JSON.stringify(compose, null, 2), "composePreview"),
+      );
       body.append(
         line(
           compose.name,
-          "受保护 · " +
-            scopeText[spec.scope] +
-            " · TCP " +
+          scopeText[spec.scope] +
+            " · 端口 " +
             spec.port +
             " · " +
+            spec.cpu +
+            " 核 · " +
             spec.memory +
             " MiB",
         ),
-        el("pre", JSON.stringify(compose, null, 2), "composePreview"),
+        ...(spec.mounts || []).map((m) =>
+          line(m.share, "挂载名 " + m.slot + " · " + (m.access === "ro" ? "只读" : "读写")),
+        ),
+        source,
       );
       actions.append(
         button("存为模板", () => keep(spec)),

@@ -9,7 +9,7 @@ try {
   apps = {
     owned: () => null,
     handle: async () => {
-      throw Object.assign(Error("应用部署配置不可用，已停用写操作"), {
+      throw Object.assign(Error("应用部署配置不可用，暂时只能查看"), {
         safe: true,
       });
     },

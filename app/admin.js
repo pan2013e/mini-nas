@@ -88,7 +88,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       });
       users = result.users;
       showUsers();
-      message("accountNote", "已保存到 Samba 账号库。");
+      message("accountNote", "已保存。");
       $("identity").close();
     } catch (e) {
       put("identityError", e.message);
@@ -105,7 +105,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     $("directory").replaceChildren(
       ...users.map((u) => {
         const name = el("div", "");
-        name.append(el("b", u.login), el("small", u.label || "SMB 专用"));
+        name.append(el("b", u.login), el("small", u.label || ""));
         const state = el(
           "span",
           u.enabled ? "已启用" : "已禁用",
@@ -113,7 +113,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
         );
         const line = row(
           name,
-          el("small", "UID " + u.uid),
           state,
           button("编辑", () => identity(u)),
         );
@@ -132,7 +131,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
   }
   async function loadUsers() {
     put("accountNote", "");
-    put("directory", "正在读取 Samba 账号…");
+    put("directory", "正在读取账号…");
     put("numUsers", "");
     try {
       users = (await api("users")).users;
@@ -236,7 +235,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
   }
   $("addLink").onclick = () => {
     const next=(model.approvedProbes||[]).find(s=>![...$("linkRows").children].some(x=>x.dataset.endpoint===JSON.stringify([s.port,s.healthPath||""])));
-    if(!next)return message("prefResult","没有其他已批准的目标，请先在宿主配置中添加。",true);
+    if(!next)return message("prefResult","没有更多可添加的服务，请先在 Mac 上配置。",true);
     linkRow(next);
     mark();
   };
@@ -310,7 +309,9 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
           ? (op === "create" ? "备份已创建并通过校验" : "完整性校验通过") +
               " · " +
               data.checked
-          : "最新 30 份 · 仅保存在本机",
+          : data.count > data.items.length
+            ? "仅列出最近 " + data.items.length + " 份"
+            : "",
       );
       const example = name || data.items[0]?.name;
       put(
@@ -350,7 +351,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       key ? "下载恢复密钥" : "下载加密备份",
       key
         ? "该密钥能解密所有本机备份。请单独保管，勿存放在同步目录或共享电脑上。"
-        : "核对管理员身份后下载 " + name,
+        : name,
     );
     if (current===null || current==="") return;
     try {
@@ -397,8 +398,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
   const sources = {
     docker: "Docker 服务",
     container: "容器异常",
-    host: "Mac 主机采样",
-    service: "服务探测",
+    host: "Mac 主机状态",
+    service: "服务检查",
     health: "外部健康检查",
     backup: "自动备份失败",
     badLogin: "多次登录失败",
@@ -520,18 +521,18 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       "desktopHint",
       model.desktopAllowed
         ? "关闭会断开所有网页桌面。"
-        : "部署层已关闭远程桌面。",
+        : "此设备未开放远程桌面。",
     );
     put(
       "passHint",
       model.initial
-        ? "仍在使用初始管理口令。"
-        : "仅用于管理中心。",
+        ? "仍在使用初始密码，请尽快修改。"
+        : "",
     );
     $("cacheGiB").max = cap;
     put(
       "cacheHint",
-      "部署上限 " + cap + " GiB。调整预算不会改变 APFS 配额或现有文件。",
+      "最多 " + cap + " GiB。仅用于规划，不预留空间。",
     );
     $("linkRows").replaceChildren();
     ui.shortcuts.forEach(linkRow);
@@ -541,15 +542,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     $("hosts").value = network.hosts.join("\n");
     $("hostUid").value = model.uid;
     $("cachePath").value = model.cachePath;
-    put(
-      "healthDetail",
-      model.health
-        ? (model.health.label || model.health.status) +
-            " · " +
-            ((model.health.details || model.health.issues).join("、") ||
-              "检查正常")
-        : "未接入可选健康检查。",
-    );
     dirty = false;
     $("apply").classList.remove("primary");
   }
@@ -566,7 +558,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
   function showBrowsers({ browsers = [] }) {
     const list = $("trustedRows");
     list.replaceChildren();
-    if (!browsers.length) list.textContent = "暂无跨登录授权";
+    if (!browsers.length) list.textContent = "没有受信任的浏览器";
     for (const record of browsers) {
       const detail = el("div");
       detail.append(
@@ -615,10 +607,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     $("prefForm").hidden = false;
     $("apply").disabled = false;
     message("prefResult", "");
-    put("dbStatus", "检查中…");
-    api("users")
-      .then((x) => put("dbStatus", "已连接 · " + x.users.length + " 个账号"))
-      .catch(() => put("dbStatus", "暂时不可用"));
   }
   $("apply").onclick = async () => {
     if (!$("net").hidden && !dirty) return;
@@ -652,7 +640,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       $("apply").disabled = false;
     }
   };
-  $("planShares").onclick = () => $("shareTab").click();
   $("exportEnv").onclick = () => {
     const hosts = $("hosts").value.split(/\s+/).filter(Boolean);
     const ip = (x) =>
