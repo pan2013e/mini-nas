@@ -53,7 +53,8 @@ class Cases(unittest.TestCase):
         self.assertEqual((item['target'],item['secondary']),('disk2','disk1'))
         disks['disk1']['free']*=4
         self.assertEqual(place([row],disks,pins)[0]['target'],'disk2')
-        for bad in [dict(row,target='disk1'),dict(row,mode='stage'),dict(row,name='../photos')]:
+        with self.assertRaises(ValueError):place([row,dict(row,name='Photos')],disks,{})
+        for bad in [dict(row,name='Photos'),dict(row,target='disk1'),dict(row,mode='stage'),dict(row,name='../photos')]:
             with self.assertRaises(ValueError):place([bad],disks,pins)
         disks['disk2']['online']=False
         with self.assertRaises(ValueError):place([row],disks,pins)

@@ -7,7 +7,7 @@
 >
 > 请检查路由器端口转发、反向代理、隧道、Tailscale Funnel 和 Tailnet 访问规则，避免从公网或访客网络访问管理页面、API、远程桌面和 SMB。即使已启用 HTTPS 和密码，也不要放宽网络隔离。
 
-面向 Mac 和 OrbStack 的自托管控制台。按 Compose 项目查看容器，区分 Mac 主机与 Linux 虚拟机负载，规划 SMB 共享，也可以在浏览器中连接已有的 macOS 屏幕共享。前端资源全部本地提供。
+面向 Mac 和 OrbStack 的自托管控制台。按 Compose 项目查看容器，区分 Mac 主机与 Linux 虚拟机负载，管理 SMB 共享和缓存策略，也可以在浏览器中连接已有的 macOS 屏幕共享。前端资源全部本地提供。
 
 ![使用虚构示例数据的控制台](docs/dashboard.png)
 
@@ -17,7 +17,7 @@
 
 [代码审查指南](docs/review.md) 说明设计意图、权限边界和故障预期。[验证清单](docs/validation.md) 列出可在隔离环境中重现的检查。
 
-[管理端复核与升级](docs/console-review.md) 说明近期权限、助手和备份范围的变化。
+准备提供文件服务时，先阅读[绑定、审批和首次启动](docs/storage.md)以及[日志与本地统计](docs/observability.md)。管理页保存的是草稿，SMB 由独立服务执行已批准的策略。
 
 ## 配置化安装
 
@@ -36,7 +36,7 @@ docker compose ps
 tr -d '\r\n' < secrets/access.txt | pbcopy
 ```
 
-打开 [本机控制台](https://127.0.0.1:10443/)，核对初始化时打印的证书指纹，再使用管理账号 `root` 和初始口令登录。首次登录后建议在「用户」中修改密码。自签名证书有效期一年。同一浏览器内打开新页面会复用有效管理登录，期限不因访问而延长。退出、修改 root 密码、会话到期或 API 重启后需重新登录。
+打开 [本机控制台](https://127.0.0.1:10443/)，核对初始化时打印的证书指纹，再使用管理账号 `root` 和初始口令登录。首次登录后请在「用户」中修改初始密码，再管理账号、导出共享或操作容器。自签名证书有效期一年。同一浏览器内打开新页面会复用有效管理登录，期限不因访问而延长。退出、修改 root 密码、会话到期或 API 重启后需重新登录。
 
 如果使用 LAN，在首次运行初始化脚本前将 `.env` 中的 `LAN_IP` 和 `CONSOLE_HOSTS` 改成保留的内网 IP 及对应的主机名和端口。脚本不会替换已有证书或口令。证书里的地址需要与访问地址匹配。不要将控制台映射到公网。
 
@@ -57,7 +57,7 @@ tr -d '\r\n' < secrets/access.txt | pbcopy
 
 ## 页面与登录
 
-支持直接打开 `/settings/monitoring`、`/operations`、`/notifications`、`/audit`、`/dashboard`、`/services`、`/storage`、`/users`、`/desktop`。设置子页为 `/settings/general`、`/settings/storage`、`/settings/services`、`/settings/docker` 、`/settings/network` 和 `/settings/backup`。刷新时会恢复当前页、Docker 筛选、项目展开状态和滚动位置。表单草稿和凭据不会随页面恢复。刷新远程桌面仍需重新通过 Mac 屏幕共享认证。Nginx 仅对这些页面的 GET/HEAD 请求返回应用入口。
+支持直接打开 `/settings/monitoring`、`/operations`、`/notifications`、`/audit`、`/dashboard`、`/services`、`/storage`、`/users`、`/desktop`。设置子页为 `/settings/general`、`/settings/storage`、`/settings/services`、`/settings/docker` 、`/settings/network` 和 `/settings/backup`。刷新时会恢复当前页、Docker 筛选、项目展开状态和滚动位置。表单草稿和凭据不会随页面恢复。刷新远程桌面会重新进行 Mac 认证，已单独授权[受信任浏览器自动登录](#登录与桌面信任)时可自动完成。Nginx 仅对这些页面的 GET/HEAD 请求返回应用入口。
 
 管理、SMB 和远程认证表单要求先与输入框交互再允许编辑。没有修改浏览器全局的密码管理器设置。共享设备使用完毕后请明确退出账户。
 
@@ -170,7 +170,7 @@ VNC 默认「自动调节」综合浏览器到管理 API 的 HTTP 往返时间�
 
 Mac 弹窗可分别为画面、收听和麦克风选择「本次登录允许」或「信任 30 天」。每个功能从首次批准时间单独计时。后者依赖 HTTPS 安全 Cookie 和服务端记录。跨登录仍需管理中心登录和 Mac 身份验证。换浏览器、换地址、清除 Cookie、授权过期后需要重新确认。可以在「设置 → 常规 → 受信任的浏览器」撤销，对应桌面会断开。修改管理员密码或停用网页桌面也会清除授权。收听和麦克风每次仍需主动开启，浏览器或 macOS 的系统权限由系统决定。
 
-桌面网络中断后会重新取得连接票据，按 1、2、4、8、15、30 秒间隔重试。浏览器报告离线时等待网络恢复。手动断开和认证被拒时不继续尝试。Mac 登录框可勾选「断线后自动登录 Mac」，只在当前页面内存暂存登录信息，不写入网页存储。离开、刷新或重试耗尽后清除。未勾选时重连后会停在 Mac 登录框。管理会话本身已失效时请重新登录。
+桌面网络中断后会重新取得连接票据，按 1、2、4、8、15、30 秒间隔重试。浏览器报告离线时等待网络恢复。手动断开和认证被拒时不继续尝试。Mac 登录框可勾选「断线后自动登录 Mac」，只在当前页面内存暂存登录信息，不写入网页存储。离开、刷新或重试耗尽后清除。两种自动登录都未启用时，重连后会停在 Mac 登录框。管理会话本身已失效时请重新登录。
 
 直接标点和后续按键复用同一条 WebSocket，网关按顺序交给输入助手和屏幕共享服务。较高延迟时提前发出增量画面请求，每次最多预取一次。性能诊断中的按键耗时统计按键到下一次画面更新的间隔，其他动画也会触发更新，数值仅供参考。统计不保留键值。快速输入可勾选「连续输入」，在本机预览、选字和分段发送，避免每个字都等待远程回显。
 
@@ -243,7 +243,7 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 详见[SMB 客户端行为与验收](docs/smb-contract.md)。共享内的文件保持统一路径，普通用户无需选择缓存或硬盘。
 
-存储策略与 SMB 导出相互独立。每个目录可选只写硬盘或阵列、只写缓存、优先缓存并定时转存。新目录默认仅本机使用，不必配置用户。勾选「导出到 SMB」后再分配用户权限。取消勾选并保存后清除该目录的授权，Samba 预览也会排除它。旧版显式标记为 SMB 的目录保留设置，其他旧目录默认不导出。
+存储策略与 SMB 导出相互独立。每个目录可选只写数据盘、只写缓存、优先缓存并定时转存。新目录默认仅本机使用，不必配置用户。勾选「导出到 SMB」后再分配用户权限。取消勾选并保存后清除该目录的授权，Samba 预览也会排除它。旧版显式标记为 SMB 的目录保留设置，其他旧目录默认不导出。
 
 只有缓存的目录也需要备份。不要在应用运行时定时搬移数据库或运行目录。控制台不修改 Docker 卷和挂载。
 
@@ -261,9 +261,11 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 Samba 账号通过 `smbpasswd` 和 `pdbedit` 保存在原生 tdbsam 数据库，密码不放在策略 JSON 中。账号名与 UID 保持稳定，禁用不会删除文件。管理账号 root 不写入 Samba。账号组件启动时会禁用外部恢复的 root 或 UID 0 记录，配置和预览均明确设置 `invalid users = root`。预览时排除禁用用户，跳过没有可用账号的共享，并通过 `testparm` 做配置语法检查。
 
-默认部署只保存策略草稿，不发布 TCP 445、不创建共享目录、不搬移文件。存储页显示只读外置盘清单和可选验盘进度。硬盘直写、定时转存目录可以选择数据盘 1 或 2，缓存常驻目录只使用缓存卷。盘号是逻辑标识，不能据此推断物理盘位。
+默认部署只保存策略草稿，不发布 TCP 445、不创建共享目录、不搬移文件。存储页显示只读外置盘清单和可选验盘进度。硬盘直写、定时转存目录可以选择自动选盘、数据盘 1 或 2，缓存常驻目录只使用缓存卷。盘号是逻辑标识，不能据此推断物理盘位。
 
-[存储和 Samba 隔离测试](docs/storage.md)介绍如何用独立容器验证实际 SMB3 授权、模拟掉盘、测试离线转存及检查 OrbStack 跨 APFS 卷行为。部署流程包含按卷 UUID 绑定、Samba 独立运行、缓存与硬盘合并视图、在线缓存转存及按需 restic 版本副本。文件服务需单独批准和启动。
+[存储服务指南](docs/storage.md)介绍如何用独立容器验证实际 SMB3 授权、模拟掉盘、测试离线转存及检查 OrbStack 跨 APFS 卷行为。部署流程包含按卷 UUID 绑定、Samba 独立运行、缓存与硬盘合并视图、在线缓存转存及按需 restic 版本副本。文件服务需单独批准和启动。
+
+新审批默认使用 [TierFS](storage/tierfs/README.md)。可单独启用[中英文名称查找加速](docs/storage.md#大目录与名称查找)。同一共享内，缓存和硬盘上的文件通过统一路径访问。首次选盘后固定位置，现有目录不能通过改名或修改策略隐式换盘。
 
 ### 数据维护
 
@@ -300,6 +302,8 @@ Nginx 对声明为无头浏览器的 User-Agent 和含 Headless 的 Sec-CH-UA �
 
 ### 运维、监控与 Docker
 
+[日志与本地统计](docs/observability.md)列出管理端审计、历史指标、存储任务结果和 TierFS 计数器的保存位置。在部署目录运行 `python3 -B host/storagectl.py metrics` 可以只读查看当前运行的 TierFS 共享快照。
+
 - 资源历史每分钟采样。1、6、24 小时查看分钟数据，7 天按 10 分钟、30 天按 1 小时聚合。长周期保留均值与峰值，缺测不填零。网络速率根据 en 接口累计字节差计算，磁盘速率来自 IOBlockStorageDriver 计数，不等于单个容器的用量。首个速率值需要至少两次采样。
 - 通知中心保留最近 200 条记录，按提示、警告、严重分级。当前事件按检查项去重，级别升降和恢复会单独记录。默认将 Docker 中断及自动备份失败列为严重，将单个容器、服务、采样或外部检查异常列为警告。管理员安全事件保留为提示。设置 → 监控与告警可调整 CPU 温度、内存、磁盘两档阈值及各类检查的级别，并按容器名或健康检查标识添加例外。仅站内通知。
 - 操作审计保留最近 500 条本机记录，记录登录结果、设置、账号、容器、下载与桌面授权等重要操作。不会记录口令、剪贴板、按键、音频或原始日志。审计保存在管理中心数据目录，有主机写入权限的用户仍可修改，未作为防篡改存证。
@@ -315,7 +319,7 @@ Nginx 对声明为无头浏览器的 User-Agent 和含 Headless 的 Sec-CH-UA �
 
 SIMD 模块已内嵌到 `app/zrle.mjs`，部署无需编译器或外网。修改 `wasm/unpack.c` 后用带 wasm32 支持的 Clang 运行 `node scripts/build-zrle.mjs`。同一编译器版本可加 `--check` 校验。使用 `node scripts/check-animation.mjs` 验证三种路径的像素摘要与异常输入。仅解码 Worker 的响应策略允许 `wasm-unsafe-eval`，主页面保留脚本限制。
 
-可选的浏览器回归测试需要 Chrome 和 playwright-core 1.66.1。安装应用依赖后，在仓库根目录运行 `npm install --no-save --package-lock=false playwright-core@1.66.1` 和 `node scripts/check-desktop.mjs`。脚本只使用合成帧和模拟输入，检查连续 ZRLE 解码、画面一致性、Windows 修饰键、滚轮、触控和手机输入法，不使用正式账号或连接真实桌面。运行 `TOUCH_ONLY=1 DESKTOP_DELAY_MS=100 node scripts/check-desktop.mjs` 可为模块与票据请求分别加入 100 毫秒的模拟等待，查看发起桌面 WebSocket 之前的冷启动耗时。
+可选的浏览器回归测试需要 Chrome 和 playwright-core 1.66.1。安装应用依赖后，在仓库根目录运行 `npm ci --prefix scripts` 和 `node scripts/check-desktop.mjs`。脚本只使用合成帧和模拟输入，检查连续 ZRLE 解码、画面一致性、Windows 修饰键、滚轮、触控和手机输入法，不使用正式账号或连接真实桌面。运行 `TOUCH_ONLY=1 DESKTOP_DELAY_MS=100 node scripts/check-desktop.mjs` 可为模块与票据请求分别加入 100 毫秒的模拟等待，查看发起桌面 WebSocket 之前的冷启动耗时。
 
 浏览器客户端使用 [noVNC](https://github.com/novnc/noVNC) 和 [ws](https://github.com/websockets/ws)。内联图标来自 [Lucide](https://lucide.dev/) 与 [Simple Icons](https://simpleicons.org/)，许可说明见 HTML 源文件。品牌名称和图标归各自所有者。
 

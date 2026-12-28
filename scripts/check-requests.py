@@ -1,10 +1,29 @@
 import sys,unittest,time,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host'))
-from storage_jobs import execute_request,request_id,read
+from storage_jobs import execute_request,request_id,read,task_state
+from unittest.mock import patch
 from drive_state import atomic
 
 class SingleUse(unittest.TestCase):
+    @patch('storage_jobs.subprocess.run')
+    def test_expired_request_is_not_the_previous_success(self,launch):
+        launch.return_value.returncode=0
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"storage-runtime").mkdir()
+            atomic(root/'storage-runtime/policy/bindings.json',
+                   dict(approvedRevision=4,planHash='test',uuids={'disk1':'U'}))
+            guard=dict(planHash='test',volumes={'disk1':'U'})
+            atomic(root/'storage-runtime/last-backup.json',dict(id='a'*32,revision=4,state='done',time=100))
+            atomic(root/'data/files-request.json',dict(id='b'*32,revision=4,time=150))
+            with patch('storage_jobs.time.time',return_value=749):
+                self.assertEqual(task_state(root,guard)['backup'],'pending')
+            with patch('storage_jobs.time.time',return_value=750):
+                state=task_state(root,guard)
+                self.assertEqual((state['backup'],state['backupAt']),('expired',150))
+                self.assertFalse(execute_request(root,4,self.fail))
+
     def test_claim(self):
         calls=[]
         with tempfile.TemporaryDirectory() as tmp:

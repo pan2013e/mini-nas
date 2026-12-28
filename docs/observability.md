@@ -1,0 +1,54 @@
+# 日志与本地统计
+
+下面的路径以部署目录为准。管理中心的系统历史、Samba 的运行日志、TierFS 的计数器和文件恢复记录各自独立。只为排查温度、吞吐或任务结果时，不需要复制账号库、状态卷、整个部署目录或凭据。
+
+## TierFS 快照
+
+在部署目录中运行以下命令。只查询已运行的文件服务，不启动共享、不创建卷、不发起转存，也不强制刷新。
+
+```sh
+python3 -B host/storagectl.py metrics
+```
+
+- `not-approved` 表示没有审批清单，`disabled` 表示审批没有开启统计，`stopped` 表示文件服务未运行。
+- `running` 返回按共享名排列的 `snapshots`。命令在运行容器中根据发布清单关联名称，快照本身不写共享名。只有实际挂在 TierFS 上的已发布共享出现在这里。某项为 `null` 表示还没有可读快照。
+- Docker 卷名为 `<项目名>_file_state`。容器内路径为 `/work/tierfs-<共享名 UTF-8 字节的 SHA-256 小写摘要>/metrics.json`。不要到机械盘或缓存卷的共享文件夹里寻找这个文件。
+
+[TierFS 计数器](../storage/tierfs/stats.h)在文件系统进程内使用原子计数。每个挂载约五分钟覆盖一次快照，正常退出时再尝试写一次。先写同目录临时文件，再原子改名。文件权限为 0600，当前格式小于 768 字节。不会上传，也没有额外网络服务。进程重启后从零计数，首次覆盖前可能读到上次运行的快照。查看 `at`，不要把跨重启的差值当作吞吐。异常退出时最后几分钟可能没有记录。
+
+| 字段 | 含义 |
+|---|---|
+| `version`、`at` | 格式版本、生成时的 Unix 秒数 |
+| `reads`、`writes`、`written` | 读、写回调次数与成功写入字节数，不含读字节数 |
+| `attributes`、`lists` | 属性查询及目录读取回调次数。一次目录浏览可能触发多次回调 |
+| `open`、`direct` | 当前登记的打开文件句柄数、选择数据层创建的次数 |
+| `moves`、`moved` | 挂载进程完成的转存次数和字节数 |
+| `skipped`、`errors`、`sealed` | 挂载进程统计到的部分跳过、错误和封锁状态。调度器在发出请求前跳过的文件另见转存结果 |
+
+它不记录用户名、文件名、文件内容或逐次访问明细，也不统计请求延迟分位数、逐文件删除数或所有系统错误。它不能证明没有故障或数据已经落盘。
+
+单独运行 TierFS 默认关闭，显式设置 `TIER_TELEMETRY=1` 开启。受管文件服务首次审批默认开启。要关闭，在本机 `local/storage.json` 中把 `tierTelemetry` 设为布尔值 `false`，按[重新审批和启动流程](storage.md)生效。下次实际挂载时清除该视图的旧快照。未挂载的旧视图不会自动清理。名称加速由另一个开关 `tierNameHints` 控制。
+
+## 运行与任务记录
+
+| 位置 | 内容与保留方式 |
+|---|---|
+| `stats/host.json` | 最近一次主机采样，含已启用的存储、硬盘与本机服务状态 |
+| `stats/drive-samples.json` | SMART 最新读数和最多 24 小时的温度历史 |
+| `stats/guard/check.json` | 卷身份、采样时间和存在时的共享草稿摘要，供启动与运行核验 |
+| `data/metrics.sqlite` | 运维历史。分钟、十分钟、小时三个粒度分别保留约 24 小时、7 天、30 天。旧版 `history.json` 可用于首次导入 |
+| `data/audit.json` | 最近 500 条管理操作，包含操作对象等本地信息，不是 SMB 文件访问明细 |
+| `data/notifications.json`、`data/incidents.json` | 最近 200 条通知、当前告警状态 |
+| `storage-runtime/last-move.json` | 宿主控制器上一次有结果的在线转存汇总，按目录区分移动、占用、近期修改、冲突、隔离或未发布 |
+| `data/files-request.json`、`storage-runtime/last-backup.json` | 最近的手动目录备份请求和已领取请求的运行结果。十分钟未领取会过期 |
+| `storage-runtime/policy/`、`storage-runtime/files.json` | 已批准的部署策略与 Compose 清单，不是可丢弃的日志 |
+
+在部署目录查看管理组件标准输出。文件服务需已审批，项目名取自本机配置。Samba 自身的诊断也可能写到容器内 `/var/log/samba/`，容器重建后可能丢失。
+
+```sh
+docker compose logs --tail 100 api accounts
+project=$(python3 -c 'import json; print(json.load(open("local/storage.json"))["project"])')
+docker compose -p "$project" -f storage-runtime/files.json logs --tail 100 files
+```
+
+**不要清理状态卷来解决日志占用。** `binding`、`publish`、`replace`、`rename`、`incomplete-*` 等用于绑定身份、恢复事务和拦截不完整写入，有些包含相对路径。它们必须与数据一起保护。普通服务日志、任务结果和审计文件也可能含有路径、目录名或账号名，分享前先脱敏。

@@ -9,7 +9,7 @@ _Static_assert(sizeof(struct tier_backing_map)==16,"FUSE ABI");
 #define TIER_BACKING_OPEN _IOW(229,1,struct tier_backing_map)
 #define TIER_BACKING_CLOSE _IOW(229,2,uint32_t)
 static int requested,device=-1;
-static unsigned registrations,detached,reused,misses;
+static unsigned registrations,misses;
 
 static void setup_reads(struct fuse_conn_info *conn,struct fuse_config *cfg){
     if(!requested)return;
@@ -34,7 +34,6 @@ static void attach_read(Handle *h,const struct stat *st,struct fuse_file_info *f
         // Never mix an inode in the ordinary mode with a newly mapped open.
         if(!eligible||!q->backing)return;
         h->backing=q->backing;
-        reused++;
         break;
     }
     if(!h->backing&&!eligible)return;
@@ -59,5 +58,4 @@ static void detach_read(Handle *h){
     for(Handle *q=pins[h->ino%257];q;q=q->next)if(q->backing==h->backing)return;
     uint32_t id=h->backing;
     if(ioctl(device,TIER_BACKING_CLOSE,&id)<0){perror("TierFS detach");SEAL();}
-    else detached++;
 }

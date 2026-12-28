@@ -79,12 +79,17 @@ def place(rows, available, pinned):
     """Allocate a directory once. A missing pin must never cause rebalancing."""
     result=[]
     reserve=2**30
+    seen=set()
     for source in rows:
         row=dict(source)
         name=row['name']
         require(isinstance(name,str) and re.fullmatch(r'[^\W_][\w -]{0,47}',name) and
                 len(name.encode())<=80,'invalid name')
         key=name.casefold()
+        require(key not in seen,'ambiguous share spelling')
+        seen.add(key)
+        if key in pinned:
+            require(pinned[key].get('name')==name,'share spelling changed or unverified')
         target='cache' if row['mode']=='ssd' else row.get('target','disk1')
         if target=='auto':
             target=pinned.get(key,{}).get('target')
@@ -104,7 +109,7 @@ def place(rows, available, pinned):
             row['secondary']=second
         for k in {target,second,'cache' if row['mode']=='stage' else None}-{None}:
             require(available.get(k,{}).get('online') and available[k]['free']>reserve,'offline or low space: '+k)
-        entry=dict(target=target,mode=row['mode'],secondary=second or pinned.get(key,{}).get('secondary'))
+        entry=dict(name=name,target=target,mode=row['mode'],secondary=second or pinned.get(key,{}).get('secondary'))
         if key in pinned:
             old=pinned[key]
             require(all(old[k]==entry[k] for k in ('mode','target')),'existing layout requires explicit data migration')
@@ -159,7 +164,23 @@ def manifest(cfg, slots, use_view, replicas):
                 entrypoint=['flock','-n','/work/write.lock','python3','-B','/storage/maintenance.py'],
                 profiles=['maintenance'])
     return dict(services={'files':smb,'maintenance':worker},networks={'files_only':{'internal':True}},
-                volumes={'credentials':{'external':True,'name':cfg['project']+'_samba'},'file_state':{}})
+                volumes={'credentials':{'external':True,'name':cfg['project']+'_samba'},'file_state':{'external':True,'name':cfg['project']+'_file_state'}})
+
+
+def state_ref(project, fresh=False):
+    """Compose must never recreate a lost journal volume during recovery."""
+    name=project+'_file_state'
+    if fresh:
+        # A fresh installation cannot inherit a previous project's state.
+        nonce=secrets.token_hex(32)
+        subprocess.run(['docker','volume','create','--label','mini-nas.state='+nonce,name],
+                       stdout=subprocess.DEVNULL,check=True)
+    meta=json.loads(subprocess.check_output(['docker','volume','inspect',name]))[0]
+    label=(meta.get('Labels') or {}).get('mini-nas.state')
+    require(meta['Name']==name and meta.get('CreatedAt'),'unidentified file_state volume')
+    if fresh:
+        require(label==nonce,'pre-existing state volume; restore its approved policy')
+    return hashlib.sha256(json.dumps([name,meta['CreatedAt'],label]).encode()).hexdigest()
 
 
 def approve(cfg, revision):
@@ -170,6 +191,15 @@ def approve(cfg, revision):
     current=bound(ids)
     previous=read(POLICY/'bindings.json') if (POLICY/'bindings.json').exists() else {}
     pins=previous.get('pins',{})
+    if previous:
+        for old in read(POLICY/'shares.json')['shares']:
+            key=old['name'].casefold()
+            require(key in pins,'incomplete placement history')
+            pins[key].setdefault('name',old['name'])
+    else:
+        require(not (RUN/'files.json').exists() and not (POLICY/'shares.json').exists(),
+                'missing prior approval')
+    known=set(pins)
     plan['shares']=place(plan['shares'],current,pins)
     require(plan['shares'],'empty plan')
     slots=set()
@@ -177,6 +207,10 @@ def approve(cfg, revision):
         slots.add(r['target'])
         if r['mode']=='stage': slots.add('cache')
         if r.get('replica'): slots.add(r['secondary'])
+        if r['name'].casefold() not in known:
+            for k in ([r['target'],'cache'] if r['mode']=='stage' else [r['target']]):
+                require(not os.path.lexists(Path(ids[k]['mount'])/'MiniNAS'/r['name']),
+                        'untracked existing folder or volume alias')
     for k in slots:
         p=Path(ids[k]['mount'])/'MiniNAS'
         require(not p.is_symlink() and (p/'.mini-nas-volume').read_text()==ids[k]['token'],'bad volume marker')
@@ -206,11 +240,47 @@ def approve(cfg, revision):
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
                 KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
     spec=manifest(dict(cfg,_viewCount=sum(bool(r['exportSMB']) for r in plan['shares'])),slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
+    ref=state_ref(cfg['project'],fresh=not previous)
+    require(previous.get('stateRef',ref)==ref,'state volume replaced')
+    binding['stateRef']=ref
     remember(RUN, False)
     atomic(POLICY/'shares.json',plan)
     atomic(POLICY/'bindings.json',binding)
     atomic(RUN/'files.json',spec)
     print('Approved',revision,{r['name']:(r['target'],r.get('secondary')) for r in plan['shares']})
+
+
+def metrics(cfg):
+    """Read the last snapshot in the approved running container. No mount or flush."""
+    if not (RUN/'files.json').is_file():
+        return {'status':'not-approved'}
+    if not read(POLICY/'bindings.json').get('tierTelemetry'):
+        return {'status':'disabled'}
+    if not subprocess.check_output(command(cfg,'ps','-q','files'),timeout=10).strip():
+        return {'status':'stopped'}
+    raw=subprocess.check_output(command(cfg,'exec','-T','files','python3','-B','-c',"""
+import hashlib,json,os,stat
+from pathlib import Path
+results={}
+for name in json.loads(Path('/run/samba/published.json').read_text()):
+    key=hashlib.sha256(name.encode()).hexdigest()
+    if not Path('/run/samba/tier-'+key).is_mount():continue
+    path=Path('/work/tierfs-'+key)/'metrics.json'
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        results[name]=None
+        continue
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size>=768:
+            raise ValueError('invalid snapshot')
+        sample=json.loads(f.read(768))
+    fields='version at reads writes written attributes lists open direct moves moved skipped errors sealed'
+    results[name]={k:v for k,v in sample.items() if k in fields.split() and type(v) is int}
+print(json.dumps(results))
+"""),timeout=15)
+    return {'status':'running','snapshots':json.loads(raw)}
 
 
 def cli():
@@ -221,7 +291,7 @@ def cli():
     bindcmd.add_argument('slot',choices=SLOTS)
     bindcmd.add_argument('path')
     bindcmd.add_argument('uuid')
-    for k in ['status','start','stop','maintain','recover','tick']:sub.add_parser(k)
+    for k in ['status','metrics','start','stop','maintain','recover','tick']:sub.add_parser(k)
     sub.add_parser('approve').add_argument('revision',type=int)
     sub.add_parser('backup').add_argument('--name')
     check=sub.add_parser('verify-write')
@@ -234,6 +304,9 @@ def cli():
     args=parser.parse_args()
     cfg=read(CONFIG) if CONFIG.exists() else {}
     action=args.action
+    if action=='metrics':
+        print(json.dumps(metrics(cfg),indent=2,ensure_ascii=False))
+        return
     if action=='status':
         print(json.dumps(bound(cfg.get('bindings',{})),indent=2))
         return
@@ -264,6 +337,8 @@ def cli():
         approve(cfg,args.revision)
         return
     binding=read(POLICY/'bindings.json')
+    require(binding.get('stateRef'),'re-approve storage to pin the original state volume')
+    require(binding['stateRef']==state_ref(cfg['project']),'state volume replaced')
     require(binding['planHash']==hashlib.sha256(PLAN.read_bytes()).hexdigest(),'plan changed')
     current=bound(cfg['bindings'])
     for k,identity in binding['uuids'].items():
@@ -273,6 +348,7 @@ def cli():
         worker(action,args.name,args.slot,args.relative,args.sha256)
         return
     if action in ('versions','restore'):
+        require(not run('ps','-q','files',capture=True),'stop SMB before version maintenance')
         worker(action,args.slot,*([args.snapshot] if action=='restore' else []))
         return
     def verify():

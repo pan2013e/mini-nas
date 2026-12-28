@@ -283,6 +283,14 @@ def run(now=False):
     require(type(settle) is int and 1<=settle<=86400,"invalid idle time")
     quarantine=Path('/run/samba/quarantine.json')
     excluded=set(json.loads(quarantine.read_text())) if quarantine.exists() else set()
+    # An intentionally inactive export has no view. Never turn the loss
+    # of a previously published FUSE mount into a silent skip.
+    published=None
+    if os.environ.get('STORAGE_PROFILE')=='approved':
+        names=json.loads(Path('/run/samba/published.json').read_text())
+        require(isinstance(names,list) and names and all(isinstance(n,str) for n in names),
+                'missing published shares')
+        published=set(names)
     with (STATE/'online.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         local=datetime.now(ZoneInfo(config['timeZone']))
@@ -299,6 +307,9 @@ def run(now=False):
                 continue
             if row['name'] in excluded:
                 results[row['name']]=dict(unsafe=1,quarantined=True)
+                continue
+            if published is not None and row['name'] not in published:
+                results[row['name']]=dict(unpublished=1)
                 continue
             results[row['name']]=transfer(row,config,settle=settle,pace=pace)
             if not now and row['name'] not in record['completed']:

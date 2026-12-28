@@ -129,13 +129,13 @@ const path = require("node:path");
           });
         }
         if (key === "health") return r.fulfill({ body: "ok" });
-        if (!/^(storage|services|docker|[a-z-]+\.(m?js|css))$/.test(key))
+        if (!/^(dashboard|storage|services|docker|[a-z-]+\.(m?js|css))$/.test(key))
           return r.abort();
         return r.fulfill({
           path: path.join(
             __dirname,
             "../app",
-            ["storage", "services", "docker"].includes(key)
+            ["dashboard","storage", "services", "docker"].includes(key)
               ? "index.html"
               : key,
           ),
@@ -245,6 +245,37 @@ const path = require("node:path");
       await page.click('[data-scope="docker"]');
       assert.equal(await page.locator("#list .tile").count(), 1);
       assert.equal(await page.locator("#list .nativeService").count(), 0);
+      host.storage.tasks = { revision: plan.revision, ready:true, backup:"expired" };
+      await page.goto("https://storage.test/storage");
+      await page.waitForSelector("#fileTaskStatus");
+      assert.match(await page.innerText("#fileTaskStatus"), /已过期，未执行/);
+      if (width === 1280 && process.env.CAPTURE_DIR) {
+        const gb=2**30;
+        Object.assign(host,{ram:16*gb,used:6.1*gb,cpu:.15,gpu:.08,watts:8.4,fan:1720,
+          swap:0,cpuTemp:46.2,gpuTemp:42.1,chip:"Apple M4",cores:10});
+        delete host.storage.check;
+        host.storage.tasks.backup="idle";
+        host.storage.slots.disk1={online:true,free:1900*gb,size:2794*gb};
+        Object.assign(host.storage.disks[0],{layout:"GPT",partitions:2});
+        host.storage.disks[0].smart.model="NAS HDD";
+        Object.assign(status.ui,{name:"Mini NAS",cacheName:"NAS-Cache",cacheMounted:true});
+        Object.assign(status,{cpu:12,memory:2.6*gb,ram:8*gb,smb:true,up:387920,
+          network:{hosts:[],lan:"192.0.2.10",tail:"100.64.0.10"},
+          disks:[{name:"Macintosh HD",total:230*gb,free:107*gb},{name:"NAS-Cache",total:32*gb,free:28*gb}],
+          samples:Array.from({length:60},(_,i)=>[12+4*Math.sin(i*.8)+19*Math.pow(Math.sin(i*.17),8),30+4*Math.sin(i*.21)])});
+        status.containers=["console","photos","library"].flatMap(project=>
+          ["web","worker","db"].map(service=>({...status.containers[0],name:project+"-"+service+"-1",project,service})));
+        plan.shares=[
+          {name:"家庭照片",mode:"stage",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:16,minFreeGiB:4,hour:2},
+          {name:"影片",mode:"direct",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:0},
+          {name:"应用数据",mode:"ssd",exportSMB:false,target:"cache",size:8},
+        ];
+        for (const [route,filename,selector] of [["dashboard","dashboard","#simpleShares"],["storage","folders","#policies"]]){
+          await page.goto("https://storage.test/"+route);
+          await page.waitForSelector(selector+" .shareRow");
+          await page.screenshot({path:path.join(process.env.CAPTURE_DIR,filename+".png"),fullPage:true,animations:"disabled"});
+        }
+      }
       assert.deepEqual(errors, []);
       console.log(width, "storage UI ok");
       await page.close();

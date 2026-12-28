@@ -117,9 +117,23 @@ class Boot(unittest.TestCase):
         remember(self.base,True)
         self.assertTrue(resume(self.base,False,lambda:calls.append(1)))
         self.assertFalse(resume(self.base,True,self.fail))
+    def test_missing_or_replaced_state_volume(self):
+        import subprocess, json
+        def meta(label):
+            return json.dumps([dict(Name='lab_file_state',CreatedAt='same-second',Labels={'mini-nas.state':label})])
+        with patch.object(storagectl.subprocess,'check_output',side_effect=[
+                meta('original'),meta('replacement'),subprocess.CalledProcessError(1,['inspect'])]), \
+                patch.object(storagectl.subprocess,'run') as create:
+            ref=storagectl.state_ref('lab')
+            self.assertNotEqual(ref,storagectl.state_ref('lab'))
+            with self.assertRaises(subprocess.CalledProcessError):
+                storagectl.state_ref('lab')
+            create.assert_not_called()
+
     def test_published_manifest(self):
         self.cfg.update(project='lab',addresses=['127.0.0.1'])
         doc=storagectl.manifest(self.cfg,{'disk1','cache'},True,False)
+        self.assertEqual(doc['volumes']['file_state'],dict(external=True,name='lab_file_state'))
         self.assertEqual(doc['services']['files']['build']['target'],'runtime')
         names=storagectl.manifest(dict(self.cfg,tierNameHints=True),{'disk1','cache'},True,False)
         for v in names['services'].values():

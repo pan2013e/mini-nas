@@ -431,3 +431,55 @@ def nested_deletes():
     stop(proc)
     print('NATIVE nested delete, old handles, same-name recreation and DOS attribute updates PASS')
 nested_deletes()
+
+def same_layer_saves():
+    for layer,tree in enumerate((hot,data)):
+        (tree/'good').write_bytes(b'saved')
+        t=tree/'edit'
+        t.write_bytes(b'partial')
+        marker=state/f'incomplete-{layer}-{t.stat().st_ino}'
+        proc=start(fault=True,extra={'FAIL_FILE_SYNC':'1'})
+        with (mount/'edit').open('r+b') as f:
+            try:os.fsync(f.fileno())
+            except OSError as e:assert e.errno==errno.EIO
+            else:raise AssertionError('file sync fault missing')
+        assert marker.is_file()
+        (mount/'edit').rename(mount/'inspect')
+        try:os.replace(mount/'inspect',mount/'good')
+        except OSError as e:assert e.errno in (errno.EIO,errno.EEXIST)
+        else:raise AssertionError('incomplete source replaced good file')
+        assert (tree/'good').read_bytes()==b'saved' and (tree/'inspect').read_bytes()==b'partial'
+        assert move('inspect').returncode!=0
+        stop(proc)
+        marker.unlink()
+        (tree/'inspect').unlink()
+        (tree/'good').unlink()
+    print('NATIVE failed file sync, same-layer replacement on either layer PASS')
+same_layer_saves()
+
+def rebound_directory():
+    proc=start(fault=True,extra={'FAIL_SECOND_SYNC':'1'})
+    folder=mount/'Album'
+    folder.mkdir()
+    (folder/'photo').write_bytes(b'photo')
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY)
+    assert os.listdir(fd)==['photo']
+    os.fsync(fd)
+    folder.rename(mount/'Trip')
+    folder.mkdir()
+    (folder/'unrelated').touch()
+    assert move('Trip/photo').returncode==0
+    # Force fsyncdir before the rewind can repair the handle.
+    try:os.fsync(fd)
+    except OSError as e:assert e.errno==errno.EIO
+    else:raise AssertionError('new second branch omitted from directory sync')
+    os.lseek(fd,0,os.SEEK_SET)
+    assert os.listdir(fd)==['photo']
+    os.close(fd)
+    (folder/'unrelated').unlink()
+    folder.rmdir()
+    (mount/'Trip/photo').unlink()
+    (mount/'Trip').rmdir()
+    stop(proc)
+    print('NATIVE renamed directory, reused old name, new branch fsync and rewind PASS')
+rebound_directory()

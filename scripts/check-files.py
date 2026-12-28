@@ -77,6 +77,9 @@ def check(tmp,cache_lab=None,disk_lab=None):
                        dict(daily,name='Hot',mode='ssd',target='cache',ro='reader')])
         cfg['_viewCount']=len(shares)
     if driver=='tierfs' and not physical and not scale:
+        inactive=dict(row,name='Inactive',rw='disabled',ro='',replica=False)
+        inactive.pop('secondary')
+        shares.insert(0,inactive)
         shares.append(dict(row,name='BadTree',replica=False,secondary=None))
         shares[-1].pop('secondary')
     if scale:
@@ -121,6 +124,8 @@ def check(tmp,cache_lab=None,disk_lab=None):
              '-p','445','-m','SMB3','-c',cmd],timeout=15,env=dict(os.environ,PASSWD=password),stdout=sp.PIPE)
         assert proc.returncode==0 and b'NT_STATUS_' not in proc.stdout,proc.stdout
         return proc.stdout.decode('utf-8','replace')
+    state_id=ctl.state_ref(project,fresh=True)
+    assert ctl.state_ref(project)==state_id
     run('docker','volume','create',accounts)
     try:
         run('docker','run','--rm','--network','none','-i','-v',accounts+':/var/lib/samba',
@@ -247,11 +252,19 @@ assert sum((d/'metrics.json').is_file() for d in dirs)>=32
         smb('put /etc/hosts held')
 
         container=cid()
+        if driver=='tierfs' and not physical:
+            state='/work/tierfs-'+hashlib.sha256(b'Team').hexdigest()
+            run('docker','exec',container,'tierfs','--move',state,'FLUSH_STATS')
+            report=ctl.metrics(cfg)
+            assert report['snapshots']['Team']['writes']>0,report
+            assert 'Inactive' not in report['snapshots'] and 'BadTree' not in report['snapshots']
+            print('PASS aggregate telemetry for published views')
         def python(code):
             return output('docker','exec','-w','/storage',container,'python3','-B','-c',code)
         python("import os;[os.utime('/volumes/cache/Team/'+p,(1000,1000)) for p in ['held','test']]")
         if driver=='tierfs' and not physical and not scale:
             assert json.loads(python("print(open('/run/samba/quarantine.json').read())"))==['BadTree']
+            assert 'Inactive' not in json.loads(python("print(open('/run/samba/published.json').read())"))
             print('PASS bad share quarantined, healthy shares served',flush=True)
             smb('put /etc/hosts partial')
             checksum=hashlib.sha256((src.parent/'partial').read_bytes()).hexdigest()
@@ -314,7 +327,11 @@ console.log('PASS TDB read barrier, encrypted restore and pdbedit during live di
 ''')
             smb('put /etc/hosts recent')
             python("import os;os.utime('/volumes/cache/Team/recent',(1000,1000))")
-            result=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))['Team']
+            moved=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))
+            if driver=='tierfs' and not physical and not scale:
+                assert moved['Inactive']=={'unpublished':1} and moved['BadTree']['quarantined']
+                print('PASS inactive share does not block next transfer')
+            result=moved['Team']
             print('Online move with real SMB handle:',result,flush=True)
             if driver=='tierfs' and not physical and not scale:
                 assert result['unsafe']==1 and (src.parent/'partial').exists(),result
@@ -429,6 +446,24 @@ online.run(True)
             assert 'File views unmounted and drained' in output(*ctl.command(cfg,'logs','files'))
             print('PASS graceful shutdown',flush=True)
         signal(True)
+        if driver=='tierfs' and not physical and not scale:
+            # Keep the test volume and incomplete marker intact. Temporarily
+            # detach one binding and verify even explicit start refuses to reset it.
+            path='/work/tierfs-'+hashlib.sha256(b'Team').hexdigest()
+            def rename_state(a,b):
+                run('docker','run','--rm','--read-only','--network','none',
+                    '-v',project+'_file_state:/work',runtime,'mv',a,b)
+            for missing in (path,path+'/binding'):
+                rename_state(missing,missing+'.saved')
+                try:
+                    for operation in ('verify-ready','reconcile','prepare','maintain'):
+                        failed=sp.run(ctl.command(cfg,'run','--no-deps','--rm','maintenance',operation),
+                                      capture_output=True,timeout=25)
+                        assert failed.returncode and (b'TierFS state' in failed.stderr or
+                            b'/binding' in failed.stderr),failed.stderr[-400:]
+                finally:
+                    rename_state(missing+'.saved',missing)
+            print('PASS lost state and missing binding refuse start, maintenance and recovery')
         worker('maintain')
         assert not (tmp/'disk2/MiniNAS/.versions').exists()
         signal(True)
@@ -468,7 +503,7 @@ online.run(True)
             sp.run(['docker','rm','-f',guard_id],stdout=sp.DEVNULL)
         if driver=='tierfs':
             sp.run(['docker','volume','rm',ipc],stdout=sp.DEVNULL)
-        run('docker','volume','rm',accounts)
+        run('docker','volume','rm',accounts,project+'_file_state')
 
 with tempfile.TemporaryDirectory(dir=Path.cwd(),prefix='.disposable-files-') as tmp:
     if os.getenv('EXTERNAL_APFS_LAB'):

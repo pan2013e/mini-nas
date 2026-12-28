@@ -120,7 +120,8 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
         throw Error("invalid free space threshold");
       const second = cold || "/run/samba/empty-" + id;
       if (!cold && create !== "mount") fs.mkdirSync(second, { mode: 0o700 });
-      fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+      const managed=process.env.STORAGE_PROFILE==="approved";
+      if (!managed) fs.mkdirSync(state, { recursive: true, mode: 0o700 });
       if (!fs.lstatSync(state).isDirectory()) throw Error("unsafe TierFS state");
       if (create !== "mount") fs.mkdirSync(path, {mode: 0o700});
       const env = { PATH: "/usr/bin:/bin", TIER_CACHE_ID: volumeKeys[0],
@@ -130,6 +131,13 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
       if (cold) env.TIER_DATA_ID = volumeKeys[1];
       else env.TIER_SINGLE = "1";
       const key = createHash("sha256").update(JSON.stringify([name,hot,cold,volumeKeys])).digest("hex");
+      if (managed) {
+        const record=fs.lstatSync(state+"/binding");
+        if (!record.isFile() || record.nlink!==1 || record.size!==64 ||
+            fs.readFileSync(state+"/binding","utf8")!==key)
+          throw Error("missing or changed TierFS binding");
+        env.TIER_REQUIRE_BINDING="1";
+      }
       const args = [hot,second,state,path,key,String(minBytes/1048576),
         String(bindings.settleSeconds ?? 600),"0",String(bindings.moveMiB ?? 64),"100"];
       const idle=bindings.settleSeconds ?? 600;

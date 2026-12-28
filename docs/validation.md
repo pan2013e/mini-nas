@@ -6,14 +6,15 @@
 |---|---|---|
 | 身份、策略、授权上限 | `node --test test/*.test.mjs` | 保护规则、账号隔离、会话与文件边界 |
 | 组件故障 | `python3 -B scripts/check-isolation.py` | 暂停代理后首页有界降级，单个服务退出不重建其他容器，错误目录不影响只读状态 |
-| 启动顺序 | `python3 -B scripts/check-startup.py` | 审批匹配、启动意图和有限重试 |
+| 启动顺序 | `python3 -B scripts/check-startup.py` | 审批匹配、状态卷缺失与同名替换、启动意图和有限重试 |
+| 目录备份请求 | `python3 -B scripts/check-requests.py` | 请求只执行一次，过期请求不会显示为之前的成功 |
 | 转存时段 | `python3 -B scripts/check-schedule.py` | 错过时段后当天补跑、重复检查和手动操作 |
 | 离线自检 | `python3 -B scripts/check-tiercheck.py` | 名称冲突、链接、短写标记、日志损坏，不改动副本 |
-| 分层与故障 | `TIER_PASSTHROUGH=read bash storage/tierfs/check.sh` | 并发改名、打开句柄、卷标记失效、空间耗尽、损坏记录、双向覆盖、并发句柄、8 个覆盖中断场景、延迟探测期间撤卷、强制终止后重挂 |
+| 分层与故障 | `TIER_PASSTHROUGH=read bash storage/tierfs/check.sh` | 同层不完整覆盖、文件同步失败、改名后的目录句柄、卷标记失效、空间耗尽、损坏记录、双向覆盖、并发句柄、8 个覆盖中断场景、延迟探测期间撤卷、强制终止后重挂 |
 | 短混合负载 | `bash storage/tierfs/soak.sh 8` | 特殊文件名、稀疏写入、读写与转存、开关本地统计 |
 | 内存 | `bash storage/tierfs/memory.sh` | 对照缓存模式，检查 Valgrind 和文件描述符，短测不能排除慢泄漏 |
 | Samba | `UNIFIED_VIEW=1 bash scripts/check-smb.sh` | 读写、只读、拒绝、私有目录、低空间直写、临时文件覆盖、改密后其他会话存活和跨层目录改名。加 `TEST_DRIVER=unionfs` 可检查兼容路径 |
-| 真实 SMB 客户端 | 先构建上行 integration 镜像，再运行下方两行。脚本自动构建测试 accounts 镜像，也可用 TEST_ACCOUNTS_IMAGE 指定已构建的新版镜像 | 打开文件跳过，关闭后可重试。核对部分转存、异常目录隔离、短写标记、配置备份解包和恢复账号、卷身份改变后停止和恢复 |
+| 隔离 SMB 客户端 | 先构建上行 integration 镜像，再运行下方两行。脚本自动构建测试 accounts 镜像，也可用 TEST_ACCOUNTS_IMAGE 指定已构建的新版镜像 | 打开文件跳过，关闭后可重试。核对状态目录及绑定丢失、未发布共享跳过、只读遥测、部分转存、异常目录隔离、短写标记、配置备份解包和恢复账号、卷身份改变后停止和恢复 |
 | 自动调档 | `node scripts/check-adaptive.mjs` | 大屏、小窗口、旧助手、拥塞、手动选择 |
 | 浏览器交互 | `node scripts/check-desktop.mjs` 和 `node scripts/check-audio-prompts.mjs` | 合成 VNC、移动端、输入、提示优先级、自动消失和手动关闭 |
 | 编解码 | `node scripts/check-media.mjs "$helper" --large` | 合成 3072 × 1728 实际解码、降档和回升。去掉 `--large` 测试 2560 × 1440 和 60 fps 目标 |
@@ -29,7 +30,7 @@ TEST_RUNTIME=mini-nas-review:runtime python3 -B scripts/check-files.py
 
 - 记录提交、测试环境、样本时长、画面尺寸及实际观测值。区分目标帧率和解码帧率、网络 RTT 和输入到显示的耗时、编解码负载和存储负载。
 - 进程终止、标记丢失、临时文件系统写满可以覆盖部分恢复分支。无法模拟硬盘写缓存、桥接芯片故障、线缆断开或重新枚举的全部行为。
-- 可在单独的验收任务中使用已备份的测试盘，检查随机 I/O、长时间混合读写、重启顺序、多客户端锁与真实设备恢复。在验收之前，候选存储实现不适合承载唯一副本。
+- 可在单独的验收任务中使用已备份的测试盘，检查随机 I/O、长时间混合读写、重启顺序、多客户端锁与真实设备恢复。测试通过后仍需独立备份重要数据。
 
 ### 移动端 WebRTC
 
@@ -100,3 +101,8 @@ docker run --rm -i --network none lab-files:sdk python3 - < storage/names/fold.p
 docker build --target runtime-names -t lab-files:names storage
 sh storage/tierfs/check.sh
 ```
+
+
+## 更新 README 示例图
+
+在安装了测试依赖和 Chrome 的独立副本中，先用 `captures=$(mktemp -d)` 创建临时目录，再用 `CAPTURE_DIR="$captures" node scripts/check-storage-ui.cjs` 生成多种尺寸的预览。核对其中的 `dashboard.png` 和 `folders.png` 后只更新这两张示例图。页面和接口均来自本地模拟，禁止用真实部署的截图替代。

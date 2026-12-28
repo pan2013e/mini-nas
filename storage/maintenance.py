@@ -38,18 +38,51 @@ def prepare(plan, create=True):
             require(p.is_dir() and not p.is_symlink(),'invalid folder')
 
 
+def state_binding(row,bindings):
+    name=row['name']
+    slots=(['cache'] if row['mode']=='stage' else [])+[row['target']]
+    roots=[str(ROOT/s/name) for s in slots]
+    key=[name,roots[0],roots[1] if len(roots)>1 else None,[bindings['volumes'][s] for s in slots]]
+    expected=hashlib.sha256(json.dumps(key,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+    return STATE/('tierfs-'+hashlib.sha256(name.encode()).hexdigest()),expected,slots
+
+
+def check_state(plan,bindings,initialize=False):
+    if bindings.get('stageDriver')!='tierfs':
+        return
+    for row in plan['shares']:
+        state,expected,slots=state_binding(row,bindings)
+        paths=[ROOT/s/row['name'] for s in slots]
+        if initialize and not os.path.lexists(state):
+            # Only create a binding before the first data directory exists.
+            # Existing trees may have had outstanding transactions or short writes.
+            require(not any(os.path.lexists(p) for p in paths),
+                    'missing original TierFS state for existing data')
+            state.mkdir(mode=0o700)
+            with (state/'binding').open('xb') as f:
+                f.write(expected.encode())
+                f.flush()
+                os.fsync(f.fileno())
+            for path in (state,STATE):
+                with opened(path) as d:os.fsync(d)
+        else:
+            require(all(p.is_dir() and not p.is_symlink() for p in paths),
+                    'missing original folder; restore before resuming')
+        require(state.is_dir() and not state.is_symlink(),'missing TierFS state')
+        with opened(state/'binding',READ) as fd:
+            info=os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and
+                    os.read(fd,65)==expected.encode(),'wrong TierFS binding')
+
+
 def verify_write(row,bindings,slot,relative,expected):
     """Called only under the offline write lock. Require an independent digest."""
     parts=relative.split('/')
     require(all(x not in ('','.','..') for x in parts) and len(parts)<=65,'invalid relative path')
     require(re.fullmatch('[0-9a-f]{64}',expected),'supply original SHA-256')
     name=row['name']
-    slots=(['cache'] if row['mode']=='stage' else [])+[row['target']]
+    state,expected_id,slots=state_binding(row,bindings)
     require(slot in slots,'wrong layer')
-    state=STATE/('tierfs-'+hashlib.sha256(name.encode()).hexdigest())
-    roots=[str(ROOT/s/name) for s in slots]
-    key=[name,roots[0],roots[1] if len(roots)>1 else None,[bindings['volumes'][s] for s in slots]]
-    expected_id=hashlib.sha256(json.dumps(key,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
     require((state/'binding').read_text()==expected_id,'wrong TierFS binding')
     guard(bindings)
     with ExitStack() as stack:
@@ -87,6 +120,7 @@ def main(argv):
       const normalized=validate(rows,JSON.parse(fs.readFileSync('/policy/bindings.json')).cacheGiB);
       if(normalized.some((r,i)=>r.name!==rows[i].name || r.target!==rows[i].target || r.target==='auto')) process.exit(2);
     """],check=True)
+    check_state(plan,bindings,initialize=argv==['prepare'])
     if argv and argv[0] in ('maintain','backup','reconcile','verify-write'):
         from tiercheck import pending
         for state in STATE.glob('tierfs-*'):

@@ -26,7 +26,7 @@ static int meta_open(const char *,int);
 static int companion(int,const char *,struct fuse_file_info *);
 static int hot=-1,cold=-1,statefd=-1,latch=-1;
 static int pages,multi,vector_read,vector_write,metadata;
-static atomic_ulong attrs,lists,pluses;
+static atomic_ulong attrs,lists;
 #include "paths.h"
 #include "fast.h"
 #include "stats.h"
@@ -303,30 +303,30 @@ static int read_cb(const char*p,char*b,size_t n,off_t o,struct fuse_file_info *f
     if(r<0)COUNT(t_errors,1);
     return r<0?-errno:(int)r;
 }
+static void mark_incomplete(Handle *h){
+    COUNT(t_errors,1);
+    // The name is the durable blocking key. The relative path is a
+    // private diagnostic hint only. Never use it to clear a record.
+    int layer=h->layer==hot?0:1;
+    char item[80],proc[64],path[PATH_MAX];
+    snprintf(item,sizeof item,"incomplete-%d-%llu",layer,(unsigned long long)h->ino);
+    int f=openat(statefd,item,O_WRONLY|O_NOFOLLOW|O_CREAT|O_EXCL,0600);
+    if(f>=0){
+        snprintf(proc,sizeof proc,"/proc/self/fd/%d",h->fd);
+        ssize_t len=readlink(proc,path,sizeof path);
+        size_t prefix=strlen(base[layer]);
+        if(len>(ssize_t)prefix && len<(ssize_t)sizeof path &&
+           !memcmp(path,base[layer],prefix) && path[prefix]=='/'){
+            ssize_t n=len-(ssize_t)prefix;
+            if(write(f,path+prefix,n)!=n)SEAL();
+        }
+        if(fsync(f)||fsync(statefd))SEAL();
+        close(f);
+    }else if(errno!=EEXIST)SEAL();
+}
 static int checked(struct fuse_file_info *fi,ssize_t r,size_t n){
-    Handle *h=(Handle*)(uintptr_t)fi->fh;
     COUNT(t_writes,1);if(r>0)COUNT(t_write_bytes,r);
-    if(r<0||(size_t)r<n){
-        COUNT(t_errors,1);
-        // The name is the durable blocking key. The relative path is a
-        // private diagnostic hint only. Never use it to clear a record.
-        int layer=h->layer==hot?0:1;
-        char item[80],proc[64],path[PATH_MAX];
-        snprintf(item,sizeof item,"incomplete-%d-%llu",layer,(unsigned long long)h->ino);
-        int f=openat(statefd,item,O_WRONLY|O_NOFOLLOW|O_CREAT|O_EXCL,0600);
-        if(f>=0){
-            snprintf(proc,sizeof proc,"/proc/self/fd/%d",h->fd);
-            ssize_t len=readlink(proc,path,sizeof path);
-            size_t prefix=strlen(base[layer]);
-            if(len>(ssize_t)prefix && len<(ssize_t)sizeof path &&
-               !memcmp(path,base[layer],prefix) && path[prefix]=='/'){
-                ssize_t n=len-(ssize_t)prefix;
-                if(write(f,path+prefix,n)!=n)SEAL();
-            }
-            if(fsync(f)||fsync(statefd))SEAL();
-            close(f);
-        }else if(errno!=EEXIST)SEAL();
-    }
+    if(r<0||(size_t)r<n)mark_incomplete((Handle*)(uintptr_t)fi->fh);
     return (int)r;
 }
 // Writes through an already open handle bypass the namespace lock. Drain
@@ -354,7 +354,16 @@ static int flush_cb(const char*p,struct fuse_file_info*fi){
     (void)p; int d=dup(raw(fi));if(d<0)return -errno;return close(d)?-errno:0;
 }
 static int fsync_cb(const char*p,int data,struct fuse_file_info*fi){
-    (void)p;LIVE();return (data?fdatasync(raw(fi)):fsync(raw(fi)))?-errno:0;
+    (void)p;LIVE();
+    pthread_rwlock_t *guard=write_guard(fi);
+    pthread_rwlock_rdlock(guard);
+    int rc=(data?fdatasync(raw(fi)):fsync(raw(fi)))?-errno:0;
+#ifdef MINI_TEST_FAULTS
+    if(!rc&&getenv("FAIL_FILE_SYNC"))rc=-EIO;
+#endif
+    if(rc)mark_incomplete((Handle*)(uintptr_t)fi->fh);
+    pthread_rwlock_unlock(guard);
+    return rc;
 }
 // One immutable snapshot per enumeration. Stable offsets work across
 // repeated short readdir calls and concurrent creates or deletes.
@@ -492,6 +501,37 @@ static int snapshot(Dir*d,const char*p){
     }
     return 0;
 }
+// Namespace lock held. A directory may acquire its second branch after
+// opendir, even under a renamed ancestor. Resolve the pinned FD, never a
+// replacement at the saved spelling. An unprovable identity is an error.
+static int missing_branch(Dir *d){
+    int src=d->branch[0]>=0?hot:cold;
+    int dst=src==hot?cold:hot;
+    struct stat held,current;
+    if(fstat(d->fd,&held))return -errno;
+    const char *path=d->name;
+    char proc[64],resolved[PATH_MAX];
+    if(inspect(src,path,&current)||held.st_ino!=current.st_ino||held.st_dev!=current.st_dev){
+        snprintf(proc,sizeof proc,"/proc/self/fd/%d",d->fd);
+        ssize_t n=readlink(proc,resolved,sizeof resolved);
+        const char *root=base[src==hot?0:1];
+        size_t prefix=strlen(root);
+        if(n<=(ssize_t)prefix||n>=(ssize_t)sizeof resolved||
+           memcmp(root,resolved,prefix)||resolved[prefix]!='/')return -ESTALE;
+        resolved[n]=0;
+        path=resolved+prefix;
+        if(inspect(src,path,&current)||held.st_ino!=current.st_ino||
+           held.st_dev!=current.st_dev)return -ESTALE;
+    }
+    return file_at(dst,path,O_DIRECTORY|O_RDONLY,0,0);
+}
+static int refresh_branches(Dir *d){
+    if(only||(d->branch[0]>=0&&d->branch[1]>=0))return 0;
+    int extra=missing_branch(d);
+    if(extra<0)return extra==-ENOENT?0:extra;
+    d->branch[d->branch[0]<0?0:1]=extra;
+    return 0;
+}
 static int opendir_cb(const char*p,struct fuse_file_info*fi){RD(list_open(p,fi));}
 static int readdir_cb(const char*p,void*b,fuse_fill_dir_t fill,off_t o,struct fuse_file_info*fi,enum fuse_readdir_flags flags){
     (void)p;(void)flags;LIVE();if(o<0)return -EINVAL;
@@ -503,18 +543,7 @@ static int readdir_cb(const char*p,void*b,fuse_fill_dir_t fill,off_t o,struct fu
     int rc=atomic_load(&blocked)?-EIO:0;
     if(!rc&&!o&&d->rev!=atomic_load(&epoch)){
         drop_list(d->view);d->view=NULL;d->reused=0;
-        // An initially single-layer directory may now span both branches.
-        // Do not follow a replacement under a reused name after rename.
-        if(d->branch[0]<0||d->branch[1]<0){
-            int missing=d->branch[0]<0?0:1;
-            struct stat old,current;
-            if(!fstat(d->fd,&old)&&!inspect(missing?hot:cold,d->name,&current)&&
-               current.st_dev==old.st_dev&&current.st_ino==old.st_ino){
-                int extra=file_at(missing?cold:hot,d->name,O_DIRECTORY|O_RDONLY,0,0);
-                if(extra>=0)d->branch[missing]=extra;
-                else if(extra!=-ENOENT)rc=extra;
-            }
-        }
+        rc=refresh_branches(d);
     }
     if(!rc)rc=snapshot(d,d->name);
     UNLOCK();
@@ -533,7 +562,6 @@ static int readdir_cb(const char*p,void*b,fuse_fill_dir_t fill,off_t o,struct fu
                (S_ISDIR(full.st_mode)||(S_ISREG(full.st_mode)&&full.st_nlink==1))&&
                d->rev==atomic_load(&epoch)){
                 st=full;extra=FUSE_FILL_DIR_PLUS;
-                COUNT(pluses,1);
             }
         }
         if(fill(b,e->name,(extra||e->type)?&st:NULL,(off_t)j+1,extra))break;
@@ -551,13 +579,35 @@ static int fsyncdir_cb(const char*p,int data,struct fuse_file_info*fi){
     (void)p;(void)data;LIVE();
     Dir *d=(Dir*)(uintptr_t)fi->fh;
     pthread_mutex_lock(&d->lock);
+    READ_LOCK();
+    int rc=atomic_load(&blocked)?-EIO:refresh_branches(d);
     int branches[2]={d->branch[0],d->branch[1]};
+    UNLOCK();
     pthread_mutex_unlock(&d->lock);
+    if(rc)return rc;
+#ifdef MINI_TEST_FAULTS
+    if(getenv("FAIL_SECOND_SYNC")&&branches[1]>=0)return -EIO;
+#endif
     for(int i=0;i<2;i++)if(branches[i]>=0&&fsync(branches[i]))return -errno;
     return 0;
 }
 
 #include "replace.h"
+static int rename_same(int root,const char *a,const char *b,unsigned flags){
+    int src=parent_fd(root,a,0);
+    if(src<0)return src;
+    // Common editor saves stay in one directory. A pinned source parent
+    // already identifies the destination; do not traverse both layers again.
+    size_t parent_len=(size_t)(leaf(a)-a);
+    if(parent_len==(size_t)(leaf(b)-b)&&!memcmp(a,b,parent_len)){
+        int rc=syscall(SYS_renameat2,src,a+parent_len,src,b+parent_len,flags)?-errno:0;
+        close(src);return rc;
+    }
+    int dst=parent_fd(root,b,1);
+    if(dst<0){close(src);return dst;}
+    int rc=syscall(SYS_renameat2,src,leaf(a),dst,leaf(b),flags)?-errno:0;
+    close(src);close(dst);return rc;
+}
 static int rename_path(const char *a,const char*b,unsigned flags){
     if(!valid_path(a)||!valid_path(b))return -EINVAL;
     if(flags&~RENAME_NOREPLACE)return -EOPNOTSUPP;
@@ -590,19 +640,17 @@ static int rename_path(const char *a,const char*b,unsigned flags){
         return status;
     }
     if(other!=-ENOENT)return other;
-    int src=parent_fd(root,a,0);
-    if(src<0)return src;
-    // Common editor saves stay in one directory. A pinned source parent
-    // already identifies the destination; do not traverse both layers again.
-    size_t parent_len=(size_t)(leaf(a)-a);
-    if(parent_len==(size_t)(leaf(b)-b)&&!memcmp(a,b,parent_len)){
-        int rc=syscall(SYS_renameat2,src,a+parent_len,src,b+parent_len,flags)?-errno:0;
-        close(src);return rc;
-    }
-    int dst=parent_fd(root,b,1);
-    if(dst<0){close(src);return dst;}
-    int rc=syscall(SYS_renameat2,src,leaf(a),dst,leaf(b),flags)?-errno:0;
-    close(src);close(dst);return rc;
+    const struct stat *source=ha?&t:&s;
+    if(!S_ISREG(source->st_mode)||(flags&RENAME_NOREPLACE))
+        return rename_same(root,a,b,flags);
+    pthread_rwlock_t *guard=&io_stripes[source->st_ino%127];
+    pthread_rwlock_wrlock(guard);
+    // An incomplete file may be renamed for inspection but must never
+    // displace an existing inode. Check atomically in the lower filesystem.
+    if(!whole(root==cold,source->st_ino))flags|=RENAME_NOREPLACE;
+    int rc=atomic_load(&blocked)?-EIO:rename_same(root,a,b,flags);
+    pthread_rwlock_unlock(guard);
+    return rc;
 }
 static int rename_cb(const char*a,const char*b,unsigned flags){WR(rename_path(a,b,flags));}
 // Keep the inspected parent for unlinkat. For nested paths, opening a
@@ -717,8 +765,8 @@ static int companion(int fd,const char *path,struct fuse_file_info *fi){
     if(!S_ISDIR(st.st_mode)||only)return -ENOENT;
     if(fi&&fi->fh){
         Dir *d=(Dir*)(uintptr_t)fi->fh;
-        if(d->branch[0]<0||d->branch[1]<0)return -ENOENT;
-        int next=dup(d->branch[1]);
+        if(d->branch[0]<0||d->branch[1]<0)return missing_branch(d);
+        int next=dup(d->branch[d->fd==d->branch[0]?1:0]);
         return next<0?-errno:next;
     }
     if(!path)return -EBADF;
@@ -945,13 +993,14 @@ int main(int argc,char **argv){
     if(argc>9)rate=number(argv[9]);
     if(asprintf(&log_path,"%s/rename",base[2])<0)return 2;
     journal=log_path;
-    int owner=openat(statefd,"binding",O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
+    int existing=getenv("TIER_REQUIRE_BINDING")!=NULL;
+    int owner=existing?-1:openat(statefd,"binding",O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
     if(owner>=0){
         if(write(owner,binding,64)!=64||fsync(owner)||fsync(statefd))return 2;
         close(owner);
     }else{
         char id[65];
-        if(errno!=EEXIST)return 2;
+        if(!existing&&errno!=EEXIST)return 2;
         owner=openat(statefd,"binding",O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
         if(owner<0||read(owner,id,sizeof id)!=64||memcmp(id,binding,64))return 2;
         close(owner);

@@ -1665,6 +1665,7 @@ function drawFileTasks(status) {
     running: "备份中",
     done: "上次备份已完成",
     failed: "备份未完成，请检查连接和后台日志",
+    expired: "本次请求已过期，未执行备份。请重新提交。",
     unknown: "上次操作状态未知",
   };
   put(
@@ -1689,7 +1690,8 @@ function drawFileTasks(status) {
           " · 最近修改 " +
           sum("recent") +
           " · 变化或冲突 " +
-          (sum("changed") + sum("conflict") + sum("unsafe"))
+          (sum("changed") + sum("conflict") + sum("unsafe")) +
+          (sum("unpublished") ? " · 未发布 " + sum("unpublished") : "")
       : "",
   );
 }

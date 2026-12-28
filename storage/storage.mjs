@@ -175,7 +175,7 @@ export function compile(
           ? "\n  vfs objects = tiernames" : "") +
         "\n  force group = users\n  force create mode = 0660\n  force directory mode = 0770",
     );
-  return { config, signature: JSON.stringify([[...fingerprints], [...paths]]) };
+  return { config, published: active.map(r=>r.name), signature: JSON.stringify([[...fingerprints], [...paths]]) };
 }
 
 const live = process.env.STORAGE_PROFILE === "approved";
@@ -295,7 +295,7 @@ function serve() {
     live || Object.keys(networkInterfaces()).every((name) => name === "lo"),
     "validation requires network_mode: none",
   );
-  const { config, signature } = load(true);
+  const { config, signature, published } = load(true);
   if (live && signature !== load().signature) throw Error("storage changed during admission");
   const file = "/run/samba/verified.conf";
   fs.writeFileSync(file, config, { mode: 0o600, flag: "wx" });
@@ -304,6 +304,8 @@ function serve() {
     checkLease(JSON.parse(fs.readFileSync("/policy/bindings.json","utf8")),
       JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
     confirmViews();
+    fs.writeFileSync("/run/samba/published.json", JSON.stringify(published),
+      {mode:0o600,flag:"wx"});
   }
   const child = spawn(
     "capsh",

@@ -35,13 +35,19 @@ def task_state(root, guard):
     status=read(root/'storage-runtime/last-backup.json')
     req=read(root/'data/files-request.json')
     state=status.get('state','idle') if status.get('revision')==rev else 'idle'
-    if request_id(req,rev,now) and req['id']!=status.get('id'):
-        state='pending'
+    stamp=status.get('time') if state!='idle' else None
+    if req.get('revision')==rev and req.get('id')!=status.get('id'):
+        if request_id(req,rev,now):
+            state,stamp='pending',req['time']
+        elif type(req.get('time')) is int and now-req['time']>=600:
+            state,stamp='expired',req['time']
+        else:
+            state,stamp='unknown',None
     if state=='running' and now-status.get('time',0)>86400:
         state='unknown'
     moved=read(root/'storage-runtime/last-move.json')
     return dict(revision=rev, ready=online and enabled, backup=state,
-                backupAt=status.get('time'),moved=moved.get('result',{}) if moved.get('revision')==rev else {})
+                backupAt=stamp,moved=moved.get('result',{}) if moved.get('revision')==rev else {})
 
 
 def execute_request(root, revision, backup):
