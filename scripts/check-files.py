@@ -95,7 +95,7 @@ def check(tmp,cache_lab=None,disk_lab=None):
     def signal(ok):
         atomic(ctl.GUARD/'check.json',dict(at=int(time.time()),volumes=ids if ok else {},planHash=digest))
     signal(True)
-    spec=ctl.manifest(cfg,set(ctl.SLOTS),True,True)
+    spec=ctl.manifest(cfg,set(ctl.SLOTS),True,True,isolated=True)
     services=spec['services']
     for service in services.values():
         service['image']=runtime
@@ -103,7 +103,6 @@ def check(tmp,cache_lab=None,disk_lab=None):
         services['files']['image']='mini-nas-storage:bench'
         services['files']['tmpfs'].append('/fixture-benchmark')
     # Ensure an internal network only and zero published host ports.
-    del services['files']['ports']
     services['files']['healthcheck']['interval']='2s'
     assert not any(x.get('ports') for x in services.values())
     assert spec['networks']['files_only']['internal']

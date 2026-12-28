@@ -66,9 +66,8 @@ def check(root):
     ctl.admission=lambda *args:normal_admission(*args,probe=ctl.bound)
     original_manifest=ctl.manifest
     def isolated(*args):
-        spec=original_manifest(*args)
+        spec=original_manifest(*args,isolated=True)
         files=spec['services']['files']
-        del files['ports']
         files['healthcheck']['interval']='2s'
         for service in spec['services'].values():
             service['image']=runtime

@@ -151,6 +151,7 @@ def start(ctl,cfg,plan,binding,prepare):
     run(ctl,cfg,'up','--no-build','--pull','never','-d','--wait','--wait-timeout','300',
         '--no-deps','--force-recreate','files',timeout=340)
     verify(ctl,cfg,binding)
+    ctl.verify_ports(cfg)
     result=json.loads(run(ctl,cfg,'exec','-T','files','cat','/run/samba/published.json'))
     ctl.require(isinstance(result,list) and result and all(isinstance(n,str) for n in result),
                 'publication unavailable')
@@ -173,6 +174,7 @@ def message(error):
         ('state volume','文件状态卷身份异常，已停止应用。'),
         ('container marker','OrbStack 无法核对存储目录，请检查磁盘和卷访问权限。'),
         ('marker','卷标记核验失败，请检查原卷。'),
+        ('SMB port','SMB 端口未就绪，检查绑定地址和端口占用。'),
         ('not ready','主机采样未就绪，请稍后重试。'),
         ('image unavailable','本机缺少已部署的文件服务镜像。')]:
         if text in reason:return note

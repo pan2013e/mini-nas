@@ -146,5 +146,18 @@ class Boot(unittest.TestCase):
             for m in v['volumes']:
                 if m['type']=='bind':self.assertIs(m['bind']['create_host_path'],False)
         self.assertEqual(doc['services']['files']['ports'],['127.0.0.1:445:445/tcp'])
+        self.assertFalse(doc['networks']['files_only'].get('internal'))
+        self.assertEqual(doc['networks']['files_only']['driver_opts']['com.docker.network.bridge.enable_ip_masquerade'],'false')
+        lab=storagectl.manifest(self.cfg,{'disk1'},False,False,isolated=True)
+        self.assertTrue(lab['networks']['files_only']['internal'])
+        self.assertNotIn('ports',lab['services']['files'])
+
+    def test_unpublished_and_wildcard_ports_fail(self):
+        cfg=dict(self.cfg,project='lab',addresses=['127.0.0.1'])
+        spec=storagectl.manifest(cfg,{'disk1'},False,False)
+        atomic(self.base/'files.json',spec)
+        for output in ('{"445/tcp":null}','{"445/tcp":[{"HostIp":"0.0.0.0","HostPort":"445"}]}'):
+            with patch.object(storagectl,'RUN',self.base),patch.object(storagectl.subprocess,'check_output',side_effect=['container',output]):
+                with self.assertRaisesRegex(ValueError,'mapping mismatch'):storagectl.verify_ports(cfg)
 
 if __name__=='__main__':unittest.main()

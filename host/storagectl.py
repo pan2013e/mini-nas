@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
+import time
 from storage_start import admission, check_roots, remember, resume
 import subprocess
 import sys
@@ -123,7 +125,7 @@ def command(config, action, *args):
     return ['docker','compose','-p',config['project'],'-f',str(RUN/'files.json'),action,*args]
 
 
-def manifest(cfg, slots, use_view, replicas):
+def manifest(cfg, slots, use_view, replicas, *, isolated=False):
     def mount(source,target,ro=False):
         source=str(source)
         require('$' not in source,'unsupported path')
@@ -164,8 +166,36 @@ def manifest(cfg, slots, use_view, replicas):
                 volumes=common+([mount(KEY,'/key/password',True)] if replicas else []),
                 entrypoint=['flock','-n','/work/write.lock','python3','-B','/storage/maintenance.py'],
                 profiles=['maintenance'])
-    return dict(services={'files':smb,'maintenance':worker},networks={'files_only':{'internal':True}},
+    if isolated:
+        smb.pop('ports')
+        network={'internal':True}
+    else:
+        # Internal Docker networks suppress host port forwarding. Use a
+        # dedicated bridge without outbound IP masquerading for SMB only.
+        network={'name':cfg['project']+'_smb_access','driver':'bridge',
+                 'driver_opts':{'com.docker.network.bridge.enable_ip_masquerade':'false'}}
+    return dict(services={'files':smb,'maintenance':worker},networks={'files_only':network},
                 volumes={'credentials':{'external':True,'name':cfg['project']+'_samba'},'file_state':{'external':True,'name':cfg['project']+'_file_state'}})
+
+
+def verify_ports(cfg):
+    spec=read(RUN/'files.json')
+    if spec['networks']['files_only'].get('internal') and not spec['services']['files'].get('ports'):
+        return  # Offline fixtures have no published endpoints.
+    container=subprocess.check_output(command(cfg,'ps','-q','files'),timeout=10,text=True).strip()
+    require(container,'SMB port unavailable')
+    bound=json.loads(subprocess.check_output(['docker','inspect','--format','{{json .NetworkSettings.Ports}}',container],
+                                             timeout=10)) or {}
+    endpoints={(p.get('HostIp'),p.get('HostPort')) for p in bound.get('445/tcp') or []}
+    require(endpoints=={(ip,'445') for ip in cfg['addresses']},'SMB port mapping mismatch')
+    for attempt in range(5):
+        try:
+            for ip in cfg['addresses']:
+                with socket.create_connection((ip,445),timeout=2):pass
+            return
+        except OSError:
+            if attempt==4:raise ValueError('SMB port unavailable')
+            time.sleep(1)
 
 
 def state_ref(project, fresh=False):
@@ -392,6 +422,7 @@ def cli():
         try:
             run('up','--no-build','--pull','never','-d','--wait','--wait-timeout','300','--no-deps','--force-recreate','files')
             verify()
+            verify_ports(cfg)
         except Exception:
             run('stop','files')
             raise
