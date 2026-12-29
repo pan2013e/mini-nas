@@ -247,6 +247,8 @@ COMPOSE_FILE=compose.yaml:compose.clipboard.yaml docker compose up -d --no-deps 
 
 详见[SMB 客户端行为与验收](docs/smb-contract.md)。共享内的文件保持统一路径，普通用户无需选择缓存或硬盘。
 
+Mac 上如果能看到文件却遇到“文件不存在”，请查看[macOS 兼容挂载说明](docs/smb-reliability.md#macos-可选挂载方式)。该选项只影响客户端本次连接，频繁查询文件属性时会更慢。
+
 存储策略与 SMB 导出相互独立。每个目录可选只写数据盘、只写缓存、优先缓存并定时转存。新目录默认仅本机使用，不必配置用户。勾选「通过 SMB 共享」后再分配用户权限。取消勾选并保存后清除该目录的授权，Samba 预览也会排除它。旧版显式标记为 SMB 的目录保留设置，其他旧目录默认不导出。
 
 只有缓存的目录也需要备份。不要在应用运行时定时搬移数据库或运行目录。控制台不修改 Docker 卷和挂载。
