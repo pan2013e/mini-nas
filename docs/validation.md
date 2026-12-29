@@ -177,3 +177,9 @@ python3 scripts/check-smb-small.py "$LAB_DIR" --seed 1000 --count 80
 ```
 
 用两个不同的临时服务对照相同数据量、后端、账号权限、签名、网络路径和客户端缓存策略。不得把回环缓存命中的速度当作物理磁盘或局域网吞吐。同时执行 `storage/tierfs/check.sh` 中的七目录并发测试，确认摘要淘汰、父目录改名、规范等价名和大小写别名均不会造成错误的缺失结果。
+
+### 目录通知、源截短与主机审批
+
+- `scripts/check-windows-save.sh` 通过私有 SMB3 连接运行双监听器回归。分别检验旧名立即复用、延迟复用、仅改名、真实删除、复用后删除、跨目录移出后复用以及不复用。保留监听的静默观察期，不能在收到首对改名通知时提前判定成功。
+- `scripts/check-files.py` 在隔离的 Team 共享中检测实际暂存文件出现，再把第一份 16 MiB 合成源截短至 4 KiB。要求该项 changed，同批第二份文件到达目标，下一轮发布第一份的最新版本。独立 TierFS 测试构建另注入源读取和目标写入故障，覆盖异常 EOF、回放和摘要不一致。
+- `python3 -B scripts/check-guard-read.py` 与 `node --test test/shares.test.mjs` 检查审批读取边界。持续缺失、损坏或身份异常不可使用缓存继续运行。
