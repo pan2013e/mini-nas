@@ -8,7 +8,7 @@ from smbprotocol.session import Session
 from smbprotocol.tree import TreeConnect
 from smbprotocol.open import Open, SMB2QueryInfoRequest, SMB2QueryInfoResponse, SMB2SetInfoRequest
 from smbprotocol.file_info import FileRenameInformation
-from smbprotocol.create_contexts import SMB2CreateRequestLeaseV2
+from smbprotocol.create_contexts import SMB2CreateRequestLeaseV2, SMB2CreateEABuffer, SMB2CreateContextRequest
 from smbprotocol.exceptions import SMBResponseException
 
 if not __debug__ or os.getenv('SAVE_FIXTURE')!='disposable':raise SystemExit('use check-web-apply.py')
@@ -146,7 +146,7 @@ print('PASS real open conflict retained both versions',flush=True)
 # non-persistent DH2Q request on a transient file, keep R/W but not H.
 from smbprotocol.create_contexts import SMB2CreateDurableHandleRequestV2
 from smbprotocol.file_info import FileDispositionInformation
-from smbprotocol.header import Commands
+from smbprotocol.header import Commands, NtStatus
 from smbprotocol.structure import BytesField, Structure
 import struct
 import unicodedata
@@ -268,10 +268,70 @@ def ensure_locking(root):
     else:raise AssertionError('WRITE_OWNER should be denied')
 
 
+def explorer_eas(parent):
+    # Explorer requests FILE_OVERWRITE_IF with ExtA when a destination
+    # already exists. Rejection must preserve the old payload, including
+    # when a valid user EA precedes the unsupported one.
+    def create(path, disposition, attrs, keys):
+        contexts=[]
+        for key in keys:
+            ea=SMB2CreateEABuffer()
+            ea['ea_name']=key+b'\x00'
+            ea['ea_value']=b'x'*402
+            contexts.append(ea)
+        if contexts:
+            buffer=SMB2CreateContextRequest()
+            buffer['buffer_name']=SMB2CreateEABuffer.NAME
+            buffer['buffer_data']=SMB2CreateEABuffer.pack_multiple(contexts)
+            contexts=[buffer]
+        f=Open(tree,path)
+        f.create(2,0x120197,attrs,3,disposition,0x44,create_contexts=contexts)
+        try:
+            assert f.write(b'new')==3
+            f.flush()
+        finally:f.close()
+
+    normal=b'org.example.testprops'
+    reserved=b'org.netatalk.Metadata'
+    for leaf,attrs in [('.DS_Store',0x22),('photo.jpg',0x20)]:
+        path=parent+'\\'+leaf
+        for keys in ([reserved],[normal,reserved.upper()]):
+            try:create(path,2,attrs,keys)
+            except SMBResponseException as exc:assert exc.status==NtStatus.STATUS_EAS_NOT_SUPPORTED,exc
+            else:raise AssertionError('unsupported EA created a file')
+            assert leaf not in directory(parent)
+        empty=handle(path,0x120197,create=True)
+        empty.close()
+        old=handle(path)
+        stamp=old.last_write_time
+        old.close()
+        try:create(path,5,attrs,[reserved])
+        except SMBResponseException as exc:assert exc.status==NtStatus.STATUS_EAS_NOT_SUPPORTED,exc
+        else:raise AssertionError('empty file unexpectedly replaced')
+        old=handle(path)
+        try:assert old.end_of_file==0 and old.last_write_time==stamp
+        finally:old.close()
+        delete(path)
+        put(path,b'original photo data')
+        for disposition in (4,5):
+            for keys in ([reserved],[normal,reserved.lower()]):
+                try:create(path,disposition,attrs,keys)
+                except SMBResponseException as exc:assert exc.status==NtStatus.STATUS_EAS_NOT_SUPPORTED,exc
+                else:raise AssertionError('unsupported EA replaced a file')
+                assert read(path)==b'original photo data'
+        create(path,5,attrs,[normal])
+        assert read(path)==b'new'
+        delete(path)
+        create(path,2,attrs,[])
+        assert read(path)==b'new'
+    print('PASS private EA rejection before creation or truncation, ordinary EA and data writes')
+
+
 root='Windows-Test'
 directory(root,True)
 root=os.environ['SAVE_DIRECTORY'].replace('/','\\')
 directory(root,True)
+explorer_eas(root)
 ensure_locking(root)
 print('PASS deny-delete modes 0/3, byte lock, adjacent write, unlock and WRITE_OWNER')
 durable_create(root+'\\normal.dat',b'normal',False)

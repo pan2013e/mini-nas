@@ -83,6 +83,25 @@ static NTSTATUS save_set_acl(vfs_handle_struct *h, files_struct *fsp,
     return status;
 }
 
+// smbd 4.23 applies ExtA *after* creating/truncating the destination.
+// Preflight Samba's private EA names before handing off a mutating CREATE.
+// Never drop an EA or report a successful copy with missing metadata.
+static NTSTATUS preflight_create_eas(const struct ea_list *eas)
+{
+    bool unsupported = false;
+    for (const struct ea_list *e = eas; e; e = e->next) {
+        fstring key;
+        if (!e->ea.name) return NT_STATUS_INVALID_PARAMETER;
+        fstrcpy(key, "user.");
+        fstrcat(key, e->ea.name);
+        if (!samba_private_attr_name(key)) continue;
+        if (!strequal(key, "user.org.netatalk.Metadata"))
+            return NT_STATUS_ACCESS_DENIED;
+        unsupported = true;
+    }
+    return unsupported ? NT_STATUS_EAS_NOT_SUPPORTED : NT_STATUS_OK;
+}
+
 // Do not grant a client a cached handle that can outlive Close and race
 // the next rename. Samba still checks every share mode and byte-range lock.
 static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
@@ -93,6 +112,15 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
         files_struct **out,int *info,const struct smb2_create_blobs *in_blobs,
         struct smb2_create_blobs *out_blobs)
 {
+    if (eas && disposition != FILE_OPEN) {
+        NTSTATUS status = preflight_create_eas(eas);
+        if (!NT_STATUS_IS_OK(status)) {
+            trace_event(h, "ea_refused", NULL, name->base_name, NULL, NULL,
+                        req ? req->mid : 0, 0, access, sharing, 0, 0,
+                        disposition, NT_STATUS_V(status));
+            return status;
+        }
+    }
     struct smb2_lease adjusted;
     // A new lease on a transient save file must not follow the old
     // temporary name after rename. Never modify an actual reconnect or
