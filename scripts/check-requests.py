@@ -24,6 +24,20 @@ class SingleUse(unittest.TestCase):
                 self.assertEqual((state['backup'],state['backupAt']),('expired',150))
                 self.assertFalse(execute_request(root,4,self.fail))
 
+    @patch("storage_jobs.subprocess.run")
+    def test_upload_status_is_bound_and_expires(self, launch):
+        launch.return_value.returncode=0
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"storage-runtime").mkdir()
+            guard=dict(planHash='generation',volumes={})
+            atomic(root/'storage-runtime/policy/bindings.json',
+                   dict(approvedRevision=4,planHash='generation',uuids={},stageDriver='tierfs'))
+            alerts={'Test':{'interrupted':1}}
+            for key,age,expected in [('generation',1,alerts),('generation',721,None),('other',1,None)]:
+                atomic(root/'storage-runtime/uploads.json',dict(planHash=key,at=int(time.time())-age,alerts=alerts))
+                self.assertEqual(task_state(root,guard)['uploads'],expected)
+
     def test_launch_agent_entry(self):
         # Run the actual CLI and its child, not just the imported handler.
         with tempfile.TemporaryDirectory() as tmp:

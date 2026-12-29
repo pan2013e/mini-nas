@@ -1634,8 +1634,21 @@ let backupQueuedUntil = 0;
 function drawFileTasks(status) {
   if (!$("fileTasks") || !plan) return;
   const selected = plan.shares.filter((r) => r.replica);
+  const notices = [];
+  if (status?.revision === plan.revision && status.uploadWatch) {
+    if (!status.uploads) notices.push("写入状态暂不可用");
+    for (const [name, info] of Object.entries(status.uploads ?? {})) {
+      const reasons = [];
+      if (info.incomplete) reasons.push(`写入失败 ${info.incomplete}，请核对原件`);
+      if (info.interrupted) reasons.push(`断线待核验 ${info.interrupted}，缓存暂留 24 小时`);
+      if (info.expired) reasons.push(`暂留到期 ${info.expired}，完整性未确认`);
+      if (reasons.length) notices.push([name, ...reasons].join(" · "));
+    }
+  }
+  $("fileUploadStatus").hidden = !notices.length;
+  put("fileUploadStatus", notices.join(" / "));
   $("fileTasks").hidden =
-    !selected.length && !plan.shares.some((r) => r.mode === "stage");
+    !notices.length && !selected.length && !plan.shares.some((r) => r.mode === "stage");
   const approved = status?.revision === plan.revision && status?.ready;
   const label = Date.now() < backupQueuedUntil ? "pending" : status?.backup;
   $("fileBackup").disabled =
@@ -1666,6 +1679,7 @@ function drawFileTasks(status) {
     ["conflict", "同名冲突"],
     ["unpaired", "附属文件不完整"],
     ["metadata", "属性不兼容"],
+    ["incomplete", "写入或同步失败"],
     ["unsafe", "无法安全移动"],
     ["unpublished", "目录未就绪"],
   ].filter(([k]) => sum(k)).map(([k, text]) => text + " " + sum(k));
@@ -1675,7 +1689,9 @@ function drawFileTasks(status) {
       ? "上次转存 " +
           sum("moved") +
           " 个文件" +
-          (later ? " · " + later + " 个使用中，下次再转存" : "") +
+          (later ? " · 占用或近期变更 " + later : "") +
+          (sum("interrupted") ? " · 断线暂留 " + sum("interrupted") : "") +
+          (sum("temporary") ? " · 临时文件暂留 " + sum("temporary") : "") +
           (blocked.length ? " · 需检查：" + blocked.join("、") : "")
       : "",
   );

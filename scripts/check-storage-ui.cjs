@@ -308,12 +308,18 @@ const path = require("node:path");
       await page.click('[data-scope="docker"]');
       assert.equal(await page.locator("#list .tile").count(), 1);
       assert.equal(await page.locator("#list .nativeService").count(), 0);
-      host.storage.tasks = { revision: plan.revision, ready:true, backup:"expired" };
+      host.storage.tasks = { revision: plan.revision, ready:true, backup:"expired",
+        uploadWatch:true, uploads:{Team:{interrupted:2,incomplete:1,expired:3}},
+        moved:{Team:{moved:4,temporary:2,interrupted:1,incomplete:1}} };
       await page.goto("https://storage.test/storage");
       await page.waitForSelector("#fileTaskStatus");
       assert.match(await page.innerText("#fileTaskStatus"), /已过期，未执行/);
+      assert.match(await page.innerText("#fileUploadStatus"), /Team.*写入失败 1.*断线待核验 2.*暂留到期 3/);
+      assert.match(await page.innerText("#fileMoveStatus"), /上次转存 4.*临时文件暂留 2/);
+      host.storage.tasks.uploads={};
       plan.apply={state:"idle",pending:false};
       await page.reload();
+      await page.waitForSelector("#fileUploadStatus",{state:"hidden"});
       await page.waitForSelector("#shareRollout");
       await page.click("#new");
       assert.equal(await page.innerText("#edit .primary"),"保存并应用");

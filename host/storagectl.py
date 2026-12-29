@@ -491,6 +491,18 @@ def cli():
     if action in ('tick','move-online'):
         from datetime import datetime
         from zoneinfo import ZoneInfo
+        # One bounded, aggregate-only sample from the shared state volume.
+        # Never open the contents of a data volume to paint the dashboard.
+        if binding.get('stageDriver')=='tierfs' and (running or published):
+            try:
+                owner='files' if running else next(v for v in views if run('ps','-q',v,capture=True))
+                data=subprocess.check_output(command(cfg,'exec','-T',owner,'python3','-B',
+                    '/storage/upload_state.py'),timeout=12,text=True,stderr=subprocess.DEVNULL)
+                alerts=json.loads(data)
+                require(isinstance(alerts,dict),'invalid upload status')
+                atomic(RUN/'uploads.json',dict(at=int(time.time()),planHash=binding['planHash'],alerts=alerts))
+            except (ValueError,RuntimeError,OSError,StopIteration,subprocess.SubprocessError):
+                print('Upload status unavailable',file=sys.stderr)
         now=datetime.now(ZoneInfo(binding['timeZone']))
         eligible=[r for r in rows if r['mode']=='stage' and (r['exportSMB'] or r.get('dockerAccess'))]
         if not eligible or (action=='tick' and not any(r['hour']<=now.hour for r in eligible)):
