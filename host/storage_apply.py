@@ -63,7 +63,19 @@ def serve(root,run):
     if not (run/'files.json').is_file():return
     marker=run/'web-tick.json'
     now=int(time.time())
-    if 0<=now-request(marker).get('at',0)<300:return
+    if 0<=now-request(marker).get('at',0)<300:
+        # A cheap state check on the regular launchd pulse. Expensive volume
+        # admission remains mandatory on every actual recovery attempt.
+        if not request(run/'desired.json').get('approval'):return
+        cfg=request(root/'local/storage.json')
+        if cfg.get('autoRecover') is not True:return
+        project=cfg.get('project','')
+        if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,60}',project):return
+        status=subprocess.run(['docker','inspect','--type','container','-f','{{.State.Running}}',
+                               project+'-files-1'],capture_output=True,text=True,timeout=8)
+        if status.returncode==0 and status.stdout.strip()=='true':return
+        call('tick')
+        return
     atomic(marker,dict(at=now))
     call('tick')
 

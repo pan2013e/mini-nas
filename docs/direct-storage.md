@@ -15,3 +15,9 @@
 Samba 的 tiernames 模块提供 Mac 客户端文件 ID 适配、Windows 保存行为和扩展属性处理。底层文件系统仍为 APFS，不需要 TierFS 或缓存卷。依赖 TierFS 的名称提示和断线上传标记不再提供。中文、Finder 标签、资源叉、文件改名与重用旧名应在独立文件夹验证。部分 macOS 客户端在混用 NFC 与 NFD 拼写时可能出现找不到文件。可试用 scripts/mount-macos-share.command 为单次挂载指定 nomdatacache，代价是更多元数据请求。
 
 运行 `node --test test/*.test.mjs` 和 `python3 -B scripts/check-web-apply.py` 测试目录策略、在线新增和中断恢复。安装 Python 的 smbprotocol 后，运行 `python3 -B scripts/check-direct-smb.py` 验证临时 Samba 服务器上的 SMB3 读写、只读、未导出目录、持续打开文件及卷身份变化。测试使用独立数据和临时账号。旧版带 TierFS 的实验请在 aa19ce8 对应的隔离环境复现。
+
+## 共享目录标识与故障恢复
+
+Samba 运行期间，监控进程持有数据盘根目录和每个已导出目录的只读文件描述符，包含在线新增的目录。每次检查比较已打开目录和实际路径，拒绝替换、符号链接和失效挂载。这样可以避免 VirtioFS 回收空闲目录的 Linux 标识。不要在硬盘底层直接删除或替换已共享的目录。
+
+站点配置 local/storage.json 启用 autoRecover 后，存储启动和策略应用成功时会记住授权。登录后的宿主任务定期检查容器状态。异常退出后会核对策略、状态卷、磁盘 UUID、卷标记和 APFS 目录身份。核验通过后才尝试启动，上限为连续三次，稳定运行五分钟后恢复重试额度。目录或硬盘被替换时，先核实数据与授权，避免直接强制启动。主动维护时用 `python3 -B host/storagectl.py stop` 暂停自动恢复，用 `python3 -B host/storagectl.py recover` 重新核验已有目录并恢复服务。仅在 Docker 页面停止容器可能被宿主任务重新启动。

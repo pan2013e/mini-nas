@@ -41,6 +41,30 @@ function directory(root, name) {
   return path;
 }
 
+// VirtioFS can forget an idle lookup and assign a new guest inode number.
+// Pin each approved directory, including online additions, for the lifetime
+// of this server. A different object at the same pathname still fails.
+export class DirectoryPins {
+  handles = new Map();
+  identity(path) {
+    let fd=this.handles.get(path);
+    if (fd===undefined) {
+      fd=fs.openSync(path,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
+      this.handles.set(path,fd);
+    }
+    const held=fs.fstatSync(fd,{bigint:true});
+    const current=fs.lstatSync(path,{bigint:true});
+    check(current.isDirectory() && current.dev===held.dev && current.ino===held.ino,
+          "approved directory replaced");
+    return held.dev+":"+held.ino;
+  }
+  close() {
+    for(const fd of this.handles.values())fs.closeSync(fd);
+    this.handles.clear();
+  }
+}
+const pins = new DirectoryPins();
+
 // Require both a valid Samba identity and an explicit, stable UID mapping.
 function identities() {
   const text = execFileSync("pdbedit", ["-Lv"], {
@@ -101,11 +125,14 @@ export function compile(
     if (!fingerprints.has(row.target)) {
       check(!seen.has(id), "duplicate volume");
       seen.add(id);
-      fingerprints.set(row.target, volume(root, id));
+      const verified=volume(root,id);
+      fingerprints.set(row.target,options.pins?.identity(root) ?? verified);
     }
     const path = directory(root, row.name);
-    const inode = fs.statSync(path);
-    const key = inode.dev + ":" + inode.ino;
+    const key=options.pins ? options.pins.identity(path) : (() => {
+      const st=fs.statSync(path,{bigint:true});
+      return st.dev+":"+st.ino;
+    })();
     check(
       ![...paths.values()].some((folder) => folder.key === key),
       "aliased folder",
@@ -206,7 +233,7 @@ function load(create = false) {
     }
   }
   const members = identities();
-  return {...compile(plan, b, members, "/volumes", {live}), adding, plan};
+  return {...compile(plan, b, members, "/volumes", {live,pins}), adding, plan};
 }
 
 // A password change alone leaves Samba's existing sessions authenticated.
@@ -336,10 +363,11 @@ function serve() {
         fs.renameSync("/run/samba/published.next","/run/samba/published.json");
         return;
       }
-      console.error("Storage or account signature changed. Closing SMB.");
+      console.error(config !== next.config ? "SMB access policy changed. Closing SMB." : "SMB directory identity changed. Closing SMB.");
     } catch (error) {
       const reason = error.path === "/guard/check.json" ? "host approval" :
-        error.code === "ENOENT" ? "missing storage input" : "storage validation";
+        error.code === "ENOENT" ? "missing storage input" :
+        error.message === "approved directory replaced" ? "approved directory replaced" : "storage validation";
       console.error("Closing SMB after failed %s (%s).", reason, error.code ?? "invalid");
     }
     clearInterval(watch);
@@ -348,6 +376,7 @@ function serve() {
   child.once("exit", (code) => {
     clearInterval(watch);
     clearInterval(credentials);
+    pins.close();
     process.exitCode = code ?? 0;
   });
 }

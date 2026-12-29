@@ -119,6 +119,23 @@ def fingerprint(runtime):
     digest = hashlib.sha256()
     for item in ('policy/bindings.json', 'policy/shares.json', 'files.json'):
         digest.update(hashlib.sha256((runtime/item).read_bytes()).digest())
+    # The Mac sees stable APFS file IDs across guest cache evictions. Pin
+    # these in the restart approval, never the transient Linux mount IDs.
+    policy=json.loads((runtime/'policy/shares.json').read_bytes())
+    spec=json.loads((runtime/'files.json').read_bytes())
+    roots={m['target']:Path(m['source']) for m in
+           spec.get('services',{}).get('files',{}).get('volumes',[])
+           if m.get('type')=='bind' and m['target'].startswith('/volumes/')}
+    for share in policy.get('shares',[]):
+        if not share['exportSMB']:continue
+        root=roots['/volumes/'+share['target']]
+        name=share['name']
+        require(name not in ('','.','..') and '/' not in name,'unsafe folder')
+        for path in (root,root/name):
+            st=path.lstat()
+            require(stat.S_ISDIR(st.st_mode) and st.st_dev==root.parent.stat().st_dev,
+                    'offline or replaced folder')
+            digest.update(json.dumps([st.st_ino,getattr(st,'st_birthtime',None)]).encode())
     return digest.hexdigest()
 
 

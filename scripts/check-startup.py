@@ -16,7 +16,7 @@ class Boot(unittest.TestCase):
         self.policy=dict(planHash='P',uuids={},volumes={})
         self.lease=dict(at=100,planHash='P',volumes={})
         self.probe={}
-        for i,k in enumerate(('cache','disk1')):
+        for i,k in enumerate(('disk2','disk1')):
             p=self.base/k
             token=str(i)*32
             (p/'MiniNAS').mkdir(parents=True)
@@ -82,7 +82,7 @@ class Boot(unittest.TestCase):
 
     def test_lease(self):
         self.guard()
-        for opts in ({'at':0},{'at':110},{'at':None},{'planHash':'old'},{'volumes':{'cache':'cache','disk1':'other'}}):
+        for opts in ({'at':0},{'at':110},{'at':None},{'planHash':'old'},{'volumes':{'disk2':'disk2','disk1':'other'}}):
             with self.assertRaises(ValueError):self.guard(**opts)
         self.probe['disk1']['online']=False
         with self.assertRaises(ValueError):self.guard()
@@ -91,7 +91,7 @@ class Boot(unittest.TestCase):
         f.write_text('0'*32)
         with self.assertRaises(ValueError):self.guard()
         f.unlink()
-        f.symlink_to(self.base/'cache/MiniNAS/.mini-nas-volume')
+        f.symlink_to(self.base/'disk2/MiniNAS/.mini-nas-volume')
         with self.assertRaises(OSError):self.guard()
         (self.base/'disk1/MiniNAS').rename(self.base/'offline')
         with self.assertRaises(OSError):self.guard()
@@ -104,6 +104,23 @@ class Boot(unittest.TestCase):
         remember(self.base,True)
         atomic(self.base/'files.json',dict(changed=True))
         with self.assertRaises(ValueError):run()
+    def test_real_replacement_blocks_recovery(self):
+        root=self.base/'disk1/MiniNAS'
+        path=root/'Code'
+        path.mkdir()
+        spec=storagectl.manifest(dict(self.cfg,project='lab',addresses=['127.0.0.1']),{'disk1'},False,False)
+        atomic(self.base/'files.json',spec)
+        atomic(self.base/'policy/shares.json',dict(shares=[dict(name='Code',target='disk1',exportSMB=True)]))
+        remember(self.base,True)
+        (path/'example').touch()
+        self.assertTrue(resume(self.base,False,lambda:None))
+        path.rename(root/'Old')
+        path.mkdir()
+        with self.assertRaises(ValueError):resume(self.base,False,self.fail)
+        path.rmdir()
+        path.symlink_to(root/'Old')
+        with self.assertRaises(ValueError):resume(self.base,False,self.fail)
+
     def test_bounded(self):
         calls=[]
         remember(self.base,True)
@@ -132,15 +149,11 @@ class Boot(unittest.TestCase):
 
     def test_published_manifest(self):
         self.cfg.update(project='lab',addresses=['127.0.0.1'])
-        doc=storagectl.manifest(self.cfg,{'disk1','cache'},True,False)
+        doc=storagectl.manifest(self.cfg,{'disk1','disk2'},True,False)
         self.assertEqual(doc['volumes']['file_state'],dict(external=True,name='lab_file_state'))
-        self.assertEqual(doc['services']['files']['build']['target'],'runtime')
-        names=storagectl.manifest(dict(self.cfg,tierNameHints=True),{'disk1','cache'},True,False)
-        for v in names['services'].values():
-            self.assertEqual(v['build']['target'],'runtime-names')
-            self.assertEqual(v['image'],'mini-nas-storage:runtime-names')
-        with self.assertRaises(ValueError):
-            storagectl.manifest(dict(self.cfg,tierNameHints='yes'),{'disk1','cache'},True,False)
+        self.assertEqual(doc['services']['files']['build']['target'],'direct')
+        self.assertNotIn('devices',doc['services']['files'])
+        self.assertNotIn('cap_add',doc['services']['files'])
         for v in doc['services'].values():
             self.assertEqual(v['restart'],'no')
             for m in v['volumes']:
