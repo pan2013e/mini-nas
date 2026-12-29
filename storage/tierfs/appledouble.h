@@ -22,11 +22,11 @@ static uint32_t ad_be32(const unsigned char *p){
 static int ad_format(int fd,uint64_t size){
     unsigned char b[26+12*64];
     if(size<38)return 0;
-    if(exact_io(fd,(char*)b,26,0,0))return -EIO;
+    if(exact_io(fd,(char*)b,26,0,0,NULL))return -EIO;
     if(ad_be32(b)!=AD_MAGIC||ad_be32(b+4)!=0x20000)return 0;
     unsigned n=(b[24]<<8)|b[25];
     if(!n||n>64||size<26+12*n)return 0;
-    if(exact_io(fd,(char*)b+26,12*n,26,0))return -EIO;
+    if(exact_io(fd,(char*)b+26,12*n,26,0,NULL))return -EIO;
     int recognized=0;
     for(unsigned i=0;i<n;i++){
         const unsigned char *e=b+26+i*12;
@@ -121,7 +121,7 @@ static int ad_recover(int logfd){
         int b=file_at(cold,paths[i],O_RDONLY,0,0);
         uint32_t sum=0;
         int rc=(b<0||(have[i]&&a<0))?-EIO:
-               checked_blocks(a,b,t.st_size,1,0,&sum);
+               checked_blocks(a,b,t.st_size,1,0,&sum,NULL);
         if(!rc&&a>=0)rc=ad_attrs(a,b);
         if(!rc&&r.committed&&sum!=m->crc)rc=-EIO;
         if(a>=0)close(a);
@@ -175,7 +175,8 @@ static int ad_move(const char *p){
         if((rc=eligible(st+i))||(rc=ready_item(paths[i],st+i)))break;
         src[i]=file_at(hot,paths[i],O_RDONLY,0,0);
         if(src[i]<0){rc=src[i];break;}
-        if(fstat(src[i],&s)||!unchanged(&st[i],&s)){rc=-EAGAIN;break;}
+        if(fstat(src[i],&s)){rc=-EIO;break;}
+        if(!unchanged(&st[i],&s)){rc=-EAGAIN;break;}
         struct ad_member *m=&r.part[i];
         m->source=s.st_ino;m->size=s.st_size;m->sec=s.st_mtim.tv_sec;
         m->nsec=s.st_mtim.tv_nsec;m->uid=s.st_uid;m->gid=s.st_gid;m->mode=s.st_mode;
@@ -204,13 +205,14 @@ static int ad_move(const char *p){
     ad_cut("intent");
     for(int i=0;i<2;i++){
         struct ad_member *m=&r.part[i];
-        if((rc=transfer_blocks(src[i],tmp[i],st[i].st_size,0,1)))goto done;
-        if(fstat(src[i],&s)||!unchanged(&st[i],&s)){rc=-EAGAIN;goto done;}
+        if((rc=transfer_blocks(src[i],tmp[i],&st[i],0,NULL)))goto done;
+        if(fstat(src[i],&s)){rc=-EIO;goto done;}
+        if(!unchanged(&st[i],&s)){rc=-EAGAIN;goto done;}
         if((rc=mirror_meta(src[i],tmp[i]))||(rc=ad_attrs(src[i],tmp[i])))goto done;
         struct timespec times[2]={st[i].st_atim,st[i].st_mtim};
         if(futimens(tmp[i],times)||fsync(tmp[i])||fstat(tmp[i],&s)||
            !ad_matches(m,&s,m->target)||s.st_nlink!=1){rc=-EIO;goto done;}
-        if((rc=checked_blocks(src[i],tmp[i],st[i].st_size,1,1,&m->crc)))goto done;
+        if((rc=transfer_blocks(src[i],tmp[i],&st[i],1,&m->crc)))goto done;
         ad_cut(i?"verified":"data");
     }
     WRITE_LOCK();

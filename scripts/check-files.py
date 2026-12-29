@@ -440,6 +440,10 @@ for root in ('cache','disk1'):
             smb('get A-apple.bin /tmp/main;get ._A-apple.bin /tmp/meta;del ._orphan;del ._Other;del Other')
             print('PASS SMB3 AppleDouble pair, ordinary ._ file retained and orphan reported',flush=True)
             if not physical:
+                if not scale:
+                    signal(True)
+                    run('docker','exec','-i','-e','TRUNCATE_FIXTURE=private-team',container,
+                        'python3','-Bu','-',input=(root/'scripts/check-move-truncate.py').read_bytes())
                 offline_content=upload_pair('B-apple.bin')
         if os.getenv('STORAGE_BENCH')=='1':
             import storage_bench

@@ -15,18 +15,29 @@ static int paired(int d,const char *p){
     struct stat st;
     return inspect(d,side,&st)!=-ENOENT;
 }
-static int exact_io(int fd,char *buf,size_t len,off_t pos,int writing){
+// Only a clean EOF on a live, pinned source can be a concurrent truncate.
+// Never downgrade failed reads, short destination data or replay mismatches.
+static int early_eof(int fd,off_t pos,const struct stat *source){
+    struct stat now;
+    if(!source||fstat(fd,&now)||!S_ISREG(now.st_mode)||
+       now.st_dev!=source->st_dev||now.st_ino!=source->st_ino||
+       now.st_size>=source->st_size||now.st_size>pos)return -EIO;
+    return intact()?-EAGAIN:-ESTALE;
+}
+
+static int exact_io(int fd,char *buf,size_t len,off_t pos,int writing,const struct stat *source){
     while(len){
         ssize_t n=writing?pwrite(fd,buf,len,pos):pread(fd,buf,len,pos);
         if(n<0&&errno==EINTR)continue;
-        if(n<=0)return n<0?-errno:-EIO;
+        if(n<0)return -errno;
+        if(!n)return writing?-EIO:early_eof(fd,pos,source);
         len-=n;buf+=n;pos+=n;
     }
     return 0;
 }
 // In addition to the mandatory byte comparison, retain a content check
 // for replay after one of the two source names has been removed.
-static int checked_blocks(int src,int dst,off_t size,int compare,int cap,uint32_t *sum){
+static int checked_blocks(int src,int dst,off_t size,int compare,int cap,uint32_t *sum,const struct stat *source){
     uint32_t crc=~0U,table[256];
     if(sum){
         for(unsigned i=0;i<256;i++){
@@ -46,9 +57,9 @@ static int checked_blocks(int src,int dst,off_t size,int compare,int cap,uint32_
         if(atomic_load(&blocked)){rc=-EIO;break;}
         size_t chunk=(size-pos)>BUF?BUF:(size_t)(size-pos);
         uint64_t started=tick();
-        if(src>=0&&(rc=exact_io(src,a,chunk,pos,0)))break;
+        if(src>=0&&(rc=exact_io(src,a,chunk,pos,0,source)))break;
         if(compare){
-            if(exact_io(dst,b,chunk,pos,0)||(src>=0&&memcmp(a,b,chunk))){rc=-EIO;break;}
+            if(exact_io(dst,b,chunk,pos,0,NULL)||(src>=0&&memcmp(a,b,chunk))){rc=-EIO;break;}
             if(sum)for(size_t i=0;i<chunk;i++)crc=table[(crc^(unsigned char)b[i])&255]^(crc>>8);
         }else{
             // Keep the full second pass even for holes. Zero pages in
@@ -66,7 +77,7 @@ static int checked_blocks(int src,int dst,off_t size,int compare,int cap,uint32_
                     if(!memcmp(a+until,zero,more))break;
                     until+=more;
                 }
-                if((rc=exact_io(dst,a+start,until-start,pos+start,1)))goto end_copy;
+                if((rc=exact_io(dst,a+start,until-start,pos+start,1,NULL)))goto end_copy;
                 start=until;
             }
 
@@ -85,8 +96,8 @@ end_copy:
     if(sum&&!rc)*sum=~crc;
     free(a);free(b);return rc;
 }
-static int transfer_blocks(int src,int dst,off_t size,int compare,int cap){
-    return checked_blocks(src,dst,size,compare,cap,NULL);
+static int transfer_blocks(int src,int dst,const struct stat *source,int compare,uint32_t *sum){
+    return checked_blocks(src,dst,source->st_size,compare,1,sum,source);
 }
 struct publish {
     char id[65],path[PATH_MAX],temp[64];
@@ -182,7 +193,7 @@ static int recover_copy(void){
     if(!h&&!d){
         if(a.st_size!=b.st_size||t.st_nlink!=2)return -ESTALE;
         int s=file_at(hot,r.path,O_RDONLY,0,0),o=file_at(cold,r.path,O_RDONLY,0,0);
-        int e=(s<0||o<0)?-EIO:transfer_blocks(s,o,a.st_size,1,0);
+        int e=(s<0||o<0)?-EIO:checked_blocks(s,o,a.st_size,1,0,NULL,NULL);
         if(s>=0)close(s);
         if(o>=0)close(o);
         if(e)return e;
@@ -208,7 +219,8 @@ static int transfer(const char *p){
     if(!e){
         src=file_at(hot,p,O_RDONLY,0,0);
         if(src<0)e=src;
-        else if(fstat(src,&other)||!unchanged(&st,&other))e=-EAGAIN;
+        else if(fstat(src,&other))e=-EIO;
+        else if(!unchanged(&st,&other))e=-EAGAIN;
     }
     UNLOCK();
     if(e==-EMLINK&&strncmp(leaf(p),"._",2)){
@@ -230,14 +242,15 @@ static int transfer(const char *p){
     r.target=dst.st_ino;
     if((e=save_publish(&r))){SEAL();goto done;}
     recorded=1;
-    if((e=transfer_blocks(src,tmp,st.st_size,0,1)))goto done;
-    if(fstat(src,&other)||!unchanged(&st,&other)){e=-EAGAIN;goto done;}
+    if((e=transfer_blocks(src,tmp,&st,0,NULL)))goto done;
+    if(fstat(src,&other)){e=-EIO;goto done;}
+    if(!unchanged(&st,&other)){e=-EAGAIN;goto done;}
     if((e=mirror_meta(src,tmp)))goto done;
     struct timespec stamp[2]={st.st_atim,st.st_mtim};
     if(futimens(tmp,stamp)||fsync(tmp)||fstat(tmp,&dst)){e=-EIO;goto done;}
     if(dst.st_size!=st.st_size || dst.st_uid!=st.st_uid || dst.st_gid!=st.st_gid ||
         (dst.st_mode&0777)!=(st.st_mode&0777)){e=-EIO;goto done;}
-    if((e=transfer_blocks(src,tmp,st.st_size,1,1)))goto done;
+    if((e=transfer_blocks(src,tmp,&st,1,NULL)))goto done;
     WRITE_LOCK();
     if((e=ready_file(p,&st)))goto unlock;
 #ifdef TK_USER_AGENT
