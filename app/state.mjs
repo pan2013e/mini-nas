@@ -173,7 +173,7 @@ export function options(base, source) {
   try {
     config({ ...base, ...result });
   } catch {
-    throw Error("请检查时区、缓存名、服务端口、健康检查路径与图标。");
+    throw Error("请检查时区、服务端口、健康检查路径与图标。");
   }
   return result;
 }
