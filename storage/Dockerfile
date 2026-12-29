@@ -42,6 +42,9 @@ RUN tar -xzf /tmp/samba.tar.gz
 WORKDIR /storage/samba-4.23.15
 COPY names/configure /tmp/configure
 RUN sh /tmp/configure
+FROM names-sdk AS notify-build
+COPY names/build-smbd names/notify-4.23.15.patch /tmp/
+RUN sh /tmp/build-smbd
 FROM names-sdk AS names-build
 COPY names/check.c names/fold.py tierfs/fold.h tierfs/fold-table.h /tmp/
 RUN cc -O2 -fPIC -shared /tmp/check.c -o /tmp/fold-check.so && python3 /tmp/fold.py --check && python3 /tmp/fold.py --han >/tmp/han.h
@@ -49,6 +52,10 @@ COPY names/compile names/cadence.h names/directories.h names/observe.h names/lis
 RUN sh /tmp/compile
 FROM runtime AS runtime-names
 COPY --from=names-build /tmp/tiernames.so /usr/lib/samba/vfs/
+COPY --from=notify-build /tmp/smbd /usr/local/sbin/smbd
+RUN test "$(command -v smbd)" = /usr/local/sbin/smbd && smbd -V
 FROM integration AS integration-names
 COPY --from=names-build /tmp/tiernames.so /usr/lib/samba/vfs/
+COPY --from=notify-build /tmp/smbd /usr/local/sbin/smbd
+RUN test "$(command -v smbd)" = /usr/local/sbin/smbd && smbd -V
 FROM runtime AS standard

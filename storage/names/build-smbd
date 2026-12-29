@@ -1,0 +1,31 @@
+set -eu
+# Rebuild the program from the checksum-pinned Samba SDK and link it
+# against Alpine's unmodified libraries. No change to the shared libraries,
+# kernel watches, SMB change filters, lease handling or client timing.
+test "$(smbd -V)" = 'Version 4.23.15'
+echo 'b44991231e78bd3d59cc2274690a02700518dc9f4395e3ba55e03198bb4cb08b  source3/smbd/notify_inotify.c' | sha256sum -c -
+# Match Alpine's process title and Avahi configuration. The SDK image
+# contains libbsd-dev, unlike the runtime which uses Samba's replacement.
+sed -i "/^#define HAVE_SETPROCTITLE/d" bin/default/include/config.h
+patch -p1 < /tmp/notify-4.23.15.patch
+echo '8c7f4d7b407813b341980f3ae95cff482adaf84634184135f1ae985be77598e4  source3/smbd/notify_inotify.c' | sha256sum -c -
+liblist=$(readelf -d /usr/sbin/smbd | sed -n 's/.*Shared library: \[\(.*\)\].*/-l:\1/p')
+cc -O2 -Wall -Wno-unused-parameter -DPIC -fPIC -D_GNU_SOURCE -DHAVE_CONFIG_H=1 -D__STDC_WANT_LIB_EXT1__=1 -D_SAMBA_BUILD_=4 -DAD_DC_BUILD_IS_ENABLED=0 \
+ -Ibin/default/include -Ibin/default/source3 -Isource3 -Isource3/include -Ibin/default/source3/include \
+ -Isource3/lib -Isource3/smbd -Ithird_party/quic/libquic -Ithird_party/quic/modules/include/uapi -Ilib/replace -Ibin/default/lib/replace -Ilib -Ilibcli -Ibin/default/lib -Ibin/default -I. -Isource4 -I/usr/include/samba-4.0 \
+ -Ilib/talloc -Ilib/tevent -Ilib/tdb/include -Ilib/ldb/include -Ilibcli/security -Ilib/util/charset -Ilib/param \
+ -Wl,-z,relro,-z,now -Wl,-rpath,/usr/lib/samba -fstack-protector-strong -D_FORTIFY_SOURCE=2 -DWITH_AVAHI_SUPPORT=1 -fPIE -pie -Wl,-E -Dinotify_watch=mini_inotify_watch \
+ source3/smbd/server.c source3/smbd/smbd_cleanupd.c lib/cmdline/cmdline_s3.c source3/smbd/notify_inotify.c -o /tmp/smbd -L/usr/lib/samba $liblist
+/tmp/smbd --version
+
+# Fail the build on a lost distribution import, including a Samba ABI
+# mismatch. The locally built inotify backend replaces this one symbol.
+imports() { nm -D "$1" | awk '$1=="U" {print $2}' | sort -u; }
+imports /usr/sbin/smbd > /tmp/stock.imports
+imports /tmp/smbd > /tmp/local.imports
+grep -q '^inotify_watch@' /tmp/stock.imports
+! grep -q '^inotify_watch@' /tmp/local.imports
+sed '/^inotify_watch@/d' /tmp/stock.imports > /tmp/required.imports
+comm -23 /tmp/required.imports /tmp/local.imports > /tmp/missing.imports
+test ! -s /tmp/missing.imports
+strip --strip-unneeded /tmp/smbd

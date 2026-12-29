@@ -1,0 +1,26 @@
+--- a/source3/smbd/notify_inotify.c
++++ b/source3/smbd/notify_inotify.c
+@@ -344,0 +345,20 @@
++	/*
++	 * A move out of the watched directory may have no matching TO on
++	 * this watch. If the basename reappears, report the old departure
++	 * before the new arrival. Do not emit a later delete for the new
++	 * object. Keep the normal orphan timer for unrelated names.
++	 */
++	if (e->mask & (IN_CREATE | IN_MOVED_TO)) {
++		for (w = in->watches; w != NULL; w = next) {
++			struct inotify_event *from = w->moved_from_event;
++			next = w->next;
++			if (w->wd != e->wd || from == NULL ||
++			    ((e->mask & IN_MOVED_TO) && from->cookie == e->cookie) ||
++			    strcmp(from->name, e->name) != 0) {
++				continue;
++			}
++			trigger_orphaned_moved_from(w);
++			TALLOC_FREE(w->moved_from_event);
++		}
++	}
++
+@@ -351,0 +372,2 @@
++				/* The orphan timer is a talloc child of FROM. */
++				TALLOC_FREE(w->moved_from_event);

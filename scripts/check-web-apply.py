@@ -145,6 +145,9 @@ if(!answer.apply.pending)throw Error('not queued');
             print('PASS scoped observation',len(events),'events')
             sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
                     '-e','SAVE_FIXTURE=disposable',os.environ['TEST_WIN_CLIENT'],'python3','-Bu','-'],
+                   input=(repo/'scripts/smb-notify-order.py').read_bytes(),env=env,timeout=45,check=True)
+            sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
+                    '-e','SAVE_FIXTURE=disposable',os.environ['TEST_WIN_CLIENT'],'python3','-Bu','-'],
                    input=(repo/'scripts/smb-interruption.py').read_bytes(),env=env,timeout=30,check=True)
             for _ in range(50):
                 alerts=json.loads(docker('exec',cid(),'python3','-B','/storage/upload_state.py'))
