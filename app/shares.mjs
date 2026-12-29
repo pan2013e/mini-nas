@@ -172,7 +172,21 @@ export function update(data, limit = 32, members = []) {
   persist(file, next);
   return { ...next, diskTargets: true };
 }
-// Preview only. Never mount storage, create accounts or activate smbd from this process.
+// Keep the volume query on a Windows overlapped watch handle within the
+// three UTF-16 units used by GetFileInformationByHandle. A longer label can
+// leave ERROR_MORE_DATA for ReadDirectoryChangesW (libuv/libuv#5523).
+// The validated share name, path and permissions remain unchanged.
+function watchVolume(name) {
+  if (name.length <= 3) return "";
+  let label = "";
+  for (const ch of name) {
+    if (label.length + ch.length > 3) break;
+    label += ch;
+  }
+  return "\n  volume = " + label.trimEnd();
+}
+
+// Used both for validation and by the isolated SMB runtime.
 export function render(rows, limit = 32) {
   return (
     "[global]\n  server role = standalone server\n  server min protocol = SMB3_00\n  server signing = mandatory\n  map to guest = Never\n  invalid users = root\n  restrict anonymous = 2\n  load printers = no\n  usershare allow guests = no\n" +
@@ -185,6 +199,7 @@ export function render(rows, limit = 32) {
           r.name +
           "]\n  path = /shares/" +
           r.name +
+          watchVolume(r.name) +
           "\n  guest ok = no\n  access based share enum = yes\n  read only = yes\n  valid users = " +
           ids +
           "\n" +

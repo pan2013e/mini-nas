@@ -19,6 +19,18 @@ assert.deepEqual(
   [20, 12, 0],
 );
 assert.match(render(out), /write list = editor/);
+// Share names remain exact. Short aliases are labels only, and cannot
+// split a surrogate pair or interfere with path rewriting at startup.
+for (const [name, expected] of [
+  ["A", null], ["NAS", null], ["资料", null], ["Test", "Tes"],
+  ["视频文件", "视频文"], ["AB 123", "AB"], ["𠀀𠀁数据", "𠀀"], ["A𠀀B", "A𠀀"],
+]) {
+  const text = render([{ ...rows[2], name }]);
+  assert.ok(text.includes("[" + name + "]\n  path = /shares/" + name + "\n"));
+  const volume = text.match(/^  volume = (.+)$/m)?.[1] ?? null;
+  assert.equal(volume, expected);
+  assert.ok((volume ?? name).length <= 3);
+}
 for (let extra of [
   { size: 21 },
   { name: "../foo" },
