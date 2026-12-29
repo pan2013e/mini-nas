@@ -3424,3 +3424,68 @@ label.row {
   .mountRow {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .mountRow button {justify-self:end}
 }
+
+/* Portal */
+#portalGrid {
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));
+  gap:16px;
+}
+.portalCard {
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  gap:16px;
+  padding:20px;
+  color:var(--ink);
+  text-decoration:none;
+  border:1px solid var(--rule);
+  background:var(--surface);
+  box-shadow:var(--shadow);
+  border-radius:var(--r-l);
+  transition:box-shadow .15s,border-color .15s;
+}
+.portalCard:hover { border-color:var(--field); box-shadow:var(--lift) }
+.portalHeading,.portalFoot,.portalState { display:flex; align-items:center; gap:10px }
+.portalHeading { gap:14px }
+.portalHeading > .ico { margin-left:auto; color:var(--muted) }
+.portalCard:hover .portalHeading > .ico { color:var(--accent) }
+.portalIcon {
+  flex:none;
+  display:grid;
+  place-items:center;
+  width:46px;
+  height:46px;
+  border-radius:12px;
+  background:color-mix(in srgb,currentColor 11%,var(--surface));
+}
+.portalIcon .ico { height:27px; width:27px }
+.portalTitle { display:grid; gap:2px; min-width:0; overflow-wrap:anywhere }
+.portalTitle b { font-size:16px; font-weight:650 }
+.portalTitle small { font-size:12px; color:var(--muted) }
+.portalCard p { color:var(--text); margin:0; overflow-wrap:anywhere }
+.portalFoot {
+  border-top:1px solid var(--rule);
+  padding-top:12px;
+  margin-top:auto;
+  color:var(--muted);
+  font-size:12px;
+  min-height:36px;
+}
+.portalScope { margin-left:auto; font-weight:500 }
+.portalState { gap:7px }
+.portalState::before {
+  content:""; width:7px; height:7px; background:var(--muted); border-radius:50%;
+}
+.portalState[data-state="up"]::before { background:var(--ok-dot) }
+.portalState[data-state="down"]::before { background:var(--warn-dot) }
+.portalEdit .row { margin-top:12px; justify-content:flex-end; gap:8px }
+.portalEdit :is(input,select,label) { min-width:0; max-width:100% }
+@media (max-width:620px) {
+  #portalGrid { gap:12px }
+  .portalCard { padding:16px; gap:12px }
+  .portalEdit .fields { grid-template-columns:minmax(0,1fr) }
+}
+@media (min-width: 1024px) and (max-width: 1559px) {
+  #portalGrid:has(> :nth-child(4):last-child) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}

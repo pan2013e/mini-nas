@@ -214,6 +214,43 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     if (!$("net").hidden) return;
     mark();
   };
+  function portalRow(item = {}) {
+    const list=$("portalRows"), section=el("div","","line portalEdit");
+    const name=field("名称",item.name||""), url=field("网页地址",item.url||"","url"),
+      note=field("说明（可选）",item.note||""), glyph=field("图标",item.icon||"globe","icon");
+    name[1].maxLength=48;
+    note[1].maxLength=96;
+    url[1].maxLength=1024;
+    url[1].placeholder="https://";
+    const scope=selectValue({any:"不标注",tailnet:"仅 Tailnet",lan:"仅局域网"},item.scope||"any");
+    const container=el("select");
+    container.add(new Option("不显示状态",""));
+    const names=new Set((model.containers||[]).map(c=>c.name));
+    if(item.container)names.add(item.container);
+    for(const n of [...names].sort()) container.add(new Option(n,n));
+    container.value=item.container||"";
+    const network=el("label","访问范围"), state=el("label","关联容器（可选）");
+    network.append(scope);state.append(container);
+    const grid=el("div","","fields");
+    grid.append(name[0],url[0],note[0],glyph[0],network,state);
+    const move=dir=>{
+      const other=dir<0 ? section.previousElementSibling : section.nextElementSibling;
+      if(!other)return;
+      if(dir<0)other.before(section);else other.after(section);
+      mark();
+    };
+    const controls=row(button("上移",()=>move(-1)),button("下移",()=>move(1)),
+      button("移除",()=>{section.remove();mark();}));
+    section.append(grid,controls);
+    section.read=()=>({name:name[1].value.trim(),url:url[1].value.trim(),note:note[1].value.trim(),
+      icon:glyph[1].value,container:container.value,scope:scope.value});
+    list.append(section);
+    return name[1];
+  }
+  $("addPortal").onclick=()=>{
+    if($("portalRows").childElementCount>=32)return message("prefResult","最多可添加 32 个网页。",true);
+    portalRow().focus();mark();
+  };
   function linkRow(s) {
     const x = el("div", "", "linkForm");
     const defs = [
@@ -529,6 +566,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     );
     $("linkRows").replaceChildren();
     ui.shortcuts.forEach(linkRow);
+    $("portalRows").replaceChildren();
+    (ui.portal || []).forEach(portalRow);
     dockerRows();
     $("bindIP").value = network.lan;
     $("tailIP").value = network.tail || "";
@@ -614,6 +653,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       for (const k of ["timeZone"]) ui[k] = $(k).value.trim();
       for (const k of ["refreshSeconds", "sessionHours"])
         ui[k] = Number($(k).value);
+      ui.portal=Array.from($("portalRows").children,section=>section.read());
       ui.shortcuts = Array.from($("linkRows").children, (x) => {
         const [name, port, path, icon] = Array.from(
           x.querySelectorAll("input,select"),

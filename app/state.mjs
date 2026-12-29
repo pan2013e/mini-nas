@@ -62,6 +62,29 @@ export async function match(pass, record) {
     Buffer.from(record.hash, "hex"),
   );
 }
+// Navigation only. Links never become health checks or server-side fetches.
+export function portalLinks(rows = []) {
+  if (!Array.isArray(rows) || rows.length > 32) throw Error("门户最多可添加 32 个网页。");
+  const seen = new Set();
+  return rows.map((item) => {
+    const {name, url, note = "", icon = "globe", container = "", scope = "any"} = item ?? {};
+    if (typeof name !== "string" || !name.trim() || name.length > 48 ||
+        typeof note !== "string" || note.length > 96 ||
+        typeof icon !== "string" || !/^[a-z0-9-]{1,50}$/.test(icon) ||
+        typeof container !== "string" || !/^[a-zA-Z0-9_.-]{0,128}$/.test(container) ||
+        !["any", "tailnet", "lan"].includes(scope)) throw Error("请检查门户网页名称、说明和访问范围。");
+    if (typeof url !== "string" || url.length > 1024 || !/^https?:\/\//i.test(url) ||
+        /[\u0000-\u0020\\]/.test(url) || !URL.canParse(url))
+      throw Error("请输入完整的 HTTP 或 HTTPS 网页地址。");
+    const target = new URL(url);
+    if (target.username || target.password || !target.hostname)
+      throw Error("网页地址中不能包含账号或密码。");
+    if (seen.has(target.href)) throw Error("门户中已有该网页地址。");
+    seen.add(target.href);
+    return {name:name.trim(),url:target.href,note:note.trim(),icon,container,scope};
+  });
+}
+
 export function defaults(base) {
   const {
     name,
@@ -76,6 +99,7 @@ export function defaults(base) {
     timeZone,
     icons,
     shortcuts,
+    portal: [],
     autoConsoleBackup: false,
     skipRoutineReauth: false,
     revision: 0,
@@ -165,6 +189,7 @@ export function options(base, source) {
     timeZone,
     icons,
     shortcuts,
+    portal: portalLinks(source.portal),
     locked: [...new Set(locked)],
     sessionHours,
     refreshSeconds,

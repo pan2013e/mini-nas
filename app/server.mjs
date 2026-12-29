@@ -641,6 +641,7 @@ async function handle(req, res) {
     (url==="/settings/save" && ((!ui.desktop && data.desktop) ||
       (ui.autoConsoleBackup && !data.autoConsoleBackup) ||
       ui.locked.some(n=>!data.locked?.includes(n)) ||
+      (data.portal!==undefined && JSON.stringify(ui.portal)!==JSON.stringify(data.portal)) ||
       JSON.stringify(ui.shortcuts.map(s=>[s.port,s.healthPath||""]))!==JSON.stringify(data.shortcuts?.map?.(s=>[s.port,s.healthPath||""]))));
   if(elevated){
     if(root.initial)return send(403,{error:"请先修改初始管理密码。"});
@@ -867,7 +868,7 @@ async function handle(req, res) {
     try {
       const next = options(
         settings,
-        { skipRoutineReauth:ui.skipRoutineReauth, ...data, revision: ui.revision + 1 },
+        { skipRoutineReauth:ui.skipRoutineReauth, portal:ui.portal, ...data, revision: ui.revision + 1 },
       );
       next.monitoring = rules(data.monitoring ?? ui.monitoring);
       if (!next.desktop) trust.reset();

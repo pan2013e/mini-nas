@@ -54,6 +54,9 @@ SOFTWARE.
       xmlns="http://www.w3.org/2000/svg"
       style="display: none"
     >
+      <symbol id="i-download-tray" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+      </symbol>
       <symbol
         id="i-layout-dashboard"
         viewBox="0 0 24 24"
@@ -898,6 +901,9 @@ SOFTWARE.
             <button id="home" class="active">
               <svg class="ico" aria-hidden="true"><use href="#i-layout-dashboard" /></svg><span>仪表盘</span>
             </button>
+            <button id="portalTab">
+              <svg class="ico" aria-hidden="true"><use href="#i-panels-top-left" /></svg><span>门户网页</span>
+            </button>
             <button id="dockerTab">
               <svg class="ico" aria-hidden="true"><use href="#i-server" /></svg><span>服务</span>
             </button>
@@ -1028,6 +1034,14 @@ SOFTWARE.
               <progress max="100"></progress><p></p>
             </article>
           </div>
+        </div>
+        <div id="portalPage" hidden>
+          <section class="row">
+            <h1>门户网页</h1>
+            <button id="managePortal"><svg class="ico" aria-hidden="true"><use href="#i-settings-2"/></svg>管理入口</button>
+          </section>
+          <div id="portalGrid"></div>
+          <p id="portalEmpty" hidden>还没有网页入口，点击「管理入口」添加。</p>
         </div>
         <div id="opsPage" hidden>
           <section class="row"><h1>系统运维</h1><div class="opActions">
@@ -1175,6 +1189,7 @@ SOFTWARE.
           <div class="prefGrid">
             <aside id="menu">
               <button data-section="general">常规</button
+              ><button data-section="portalSettings">门户网页</button
               ><button data-section="links">服务检查</button
               ><button data-section="appearance">Docker 与权限</button
               ><button data-section="net">网络与部署</button>
@@ -1242,6 +1257,14 @@ SOFTWARE.
                   <h3>受信任的浏览器</h3>
                   <div id="trustedRows" aria-live="polite"></div>
                 </div>
+              </section>
+              <section id="portalSettings" hidden>
+                <div class="row">
+                  <h2>门户网页</h2>
+                  <button id="addPortal" type="button">＋ 添加网页</button>
+                </div>
+                <p>入口会在新标签页打开。访问范围仅作提示，实际权限由对应服务控制。请勿在网址中填写密码或令牌。</p>
+                <div id="portalRows"></div>
               </section>
               <section id="links" hidden>
                 <div class="row">

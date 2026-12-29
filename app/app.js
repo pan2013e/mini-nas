@@ -151,7 +151,7 @@ async function api(path, data = {}, imageSession) {
       "files/apply":"重新应用共享策略，空闲时生效",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
-      "settings/save":data.skipRoutineReauth!==settings.skipRoutineReauth?"更改二次验证设置":"更改权限或服务检查",
+      "settings/save":data.skipRoutineReauth!==settings.skipRoutineReauth?"更改二次验证设置":"更改权限、门户或服务检查",
     })[path]||"请再次输入管理员密码");
     if(!password||version!==routing)throw Error("操作已取消");
     return api(path,{...data,confirmation:password});
@@ -1102,6 +1102,7 @@ async function refresh(snapshot = null) {
         currentPath === "/operations" ? "monitor" : currentPath.slice(1),
       );
     current = v.containers || [];
+    if (!$("portalPage").hidden) drawPortal();
     nativeRows = Array.isArray(v.host?.native)
       ? v.host.native.map((r) => ({ ...r, native: true, manage: false }))
       : null;
@@ -1167,12 +1168,53 @@ async function refresh(snapshot = null) {
     loading = false;
   }
 }
+let portalKey = "";
+function drawPortal() {
+  const links = [...(settings.portal || [])];
+  if (settings.desktop)
+    links.push({name:"远程桌面",url:"/desktop",note:"连接 Mac 桌面",icon:"monitor",scope:"local"});
+  const entries = links.map(link => [link,current.find(c => c.name === link.container)]);
+  const key = JSON.stringify(entries.map(([link,c]) => [link, c && label(c)]));
+  if (key === portalKey) return;
+  portalKey = key;
+  const colors = {immich:"#e14b68",terminal:"#7956ce","download-tray":"#d44a30",monitor:"#227cc6",folder:"#be771b"};
+  $("portalEmpty").hidden = !!entries.length;
+  $("portalGrid").replaceChildren(...entries.map(([link,c]) => {
+    const target = new URL(link.url,location.href);
+    const card = el("a","","portalCard");
+    card.href=target.href;
+    card.target="_blank";
+    card.rel="noopener noreferrer";
+    const head=el("div","","portalHeading");
+    const badge=el("span","","portalIcon");
+    const glyph=$("i-"+link.icon) ? link.icon : "globe";
+    badge.style.color=colors[glyph] || "#238c80";
+    badge.append(icon(glyph));
+    const text=el("div","","portalTitle");
+    text.append(el("b",link.name),el("small",target.host));
+    head.append(badge,text,icon("arrow-up-right"));
+    card.append(head);
+    if (link.note) card.append(el("p",link.note));
+    const foot=el("div","","portalFoot");
+    if(link.container) {
+      const status=el("span",c?label(c):"状态未知","portalState");
+      status.title="关联容器状态 · "+link.container;
+      status.dataset.state=c ? (okay(c)?"up":"down"):"unknown";
+      foot.append(status);
+    }
+    const scope={tailnet:"仅 Tailnet",lan:"仅局域网",local:"管理中心"}[link.scope];
+    if (scope) foot.append(el("span",scope,"portalScope"));
+    if(foot.childElementCount)card.append(foot);
+    return card;
+  }));
+}
 function tab(id) {
   for (const [area, btn] of [
     ["opsPage", "opsTab"],
     ["shares", "shareTab"],
     ["preferences", "settingsTab"],
     ["usersPage", "userTab"],
+    ["portalPage", "portalTab"],
     ["dockerPage", "dockerTab"],
     ["overview", "home"],
   ]) {
@@ -1188,6 +1230,7 @@ const pages = {
   "/audit": "opsPage",
   "/dashboard": "overview",
   "/services": "dockerPage",
+  "/portal": "portalPage",
   "/storage": "shares",
   "/users": "usersPage",
   "/desktop": "viewer",
@@ -1195,6 +1238,7 @@ const pages = {
 const sections = {
   "/settings/general": "general",
   "/settings/services": "links",
+  "/settings/portal": "portalSettings",
   "/settings/docker": "appearance",
   "/settings/network": "net",
   "/settings/monitoring": "monitoring",
@@ -1286,6 +1330,7 @@ async function navigate(
     return;
   }
   tab(area);
+  if (area === "portalPage") drawPortal();
   const nav=document.querySelector(".navrow nav .active");
   if(nav){
     const row=nav.parentElement;
@@ -1333,6 +1378,8 @@ async function navigate(
   }
 }
 $("home").onclick = () => navigate("/dashboard");
+$("portalTab").onclick = () => navigate("/portal");
+$("managePortal").onclick = () => navigate("/settings/portal");
 $("dockerTab").onclick = $("all").onclick = () => navigate("/services");
 let searchTimer;
 $("shareTab").onclick = $("goShare").onclick = () => navigate("/storage");

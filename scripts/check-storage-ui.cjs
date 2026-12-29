@@ -86,7 +86,11 @@ const path = require("node:path");
           refreshSeconds: 15,
           name: "Test",
           timeZone: "UTC",
-          cacheGiB: 32,
+          portal: [
+            {name:"Immich",url:"https://photos.example.test/",note:"照片与视频",icon:"immich",container:"demo-web-1",scope:"any"},
+            {name:"Meta-Harness",url:"https://mh.example.test/",note:"代码工作区",icon:"terminal",container:"",scope:"any"},
+            {name:"Transmission",url:"https://bt.example.test/",note:"下载与做种",icon:"download-tray",container:"",scope:"tailnet"},
+          ],
         },
         host,
         plan,
@@ -121,6 +125,7 @@ const path = require("node:path");
               if(!body.confirmation)return r.fulfill({status:428,json:{}});
               assert.equal(body.confirmation,"fixture-root");
               status.ui.skipRoutineReauth=body.skipRoutineReauth;
+              status.ui.portal=body.portal;
             }
             return r.fulfill({json:{containers:[],uid:501,cachePath:"/example",cap:32,
               desktopAllowed:true,initial:false,network:status.network,
@@ -165,13 +170,13 @@ const path = require("node:path");
         }
         if (key === "desktop") return r.fulfill({ contentType: "text/html", body: "<title>desktop</title>" });
         if (key === "health") return r.fulfill({ body: "ok" });
-        if (!/^(dashboard|storage|services|docker|[a-z-]+\.(m?js|css))$/.test(key))
+        if (!/^(dashboard|portal|storage|services|docker|[a-z-]+\.(m?js|css))$/.test(key))
           return r.abort();
         return r.fulfill({
           path: path.join(
             __dirname,
             "../app",
-            ["dashboard","storage", "services", "docker"].includes(key)
+            ["dashboard","portal","storage", "services", "docker"].includes(key)
               ? "index.html"
               : key,
           ),
@@ -227,6 +232,37 @@ const path = require("node:path");
         });
       await page.click("#dockerTab");
       assert.equal(new URL(page.url()).pathname, "/services");
+      await page.click("#portalTab");
+      await page.waitForURL("https://storage.test/portal");
+      assert.equal(await page.locator(".portalCard").count(),4);
+      const bt=page.locator(".portalCard").nth(2);
+      assert.match(await bt.innerText(),/仅 Tailnet/);
+      assert.equal(await bt.getAttribute("target"),"_blank");
+      assert.match(await bt.getAttribute("rel"),/noopener/);
+      assert.equal(await bt.getAttribute("href"),"https://bt.example.test/");
+      assert.match(await page.locator(".portalState").first().innerText(),/健康/);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(process.env.PORTAL_SHOTS)await page.screenshot({path:path.join(process.env.PORTAL_SHOTS,"portal-"+width+".png"),fullPage:true});
+      await page.reload();
+      await page.locator("#managePortal").click();
+      await page.waitForSelector("#portalSettings");
+      assert.equal(await page.locator(".portalEdit").count(),3);
+      await page.click("#addPortal");
+      let entry=page.locator(".portalEdit").last();
+      await entry.locator("input").first().fill("Extra");
+      await entry.locator("input[type=url]").fill("https://extra.example.test/");
+      await entry.getByText("上移",{exact:true}).click();
+      assert.equal(await page.locator(".portalEdit").nth(2).locator("input").first().inputValue(),"Extra");
+      await page.locator(".portalEdit").nth(2).getByText("移除",{exact:true}).click();
+      assert.equal(await page.locator(".portalEdit").count(),3);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.click("#apply");
+      await page.click("#stepPassword");
+      await page.fill("#stepPassword","fixture-root");
+      await page.click("#stepUp .primary");
+      await page.waitForFunction(()=>document.querySelector("#prefResult").textContent.includes("已保存"));
+      assert.equal(status.ui.portal[2].url,"https://bt.example.test/");
+      await page.click("#dockerTab");
       await page.click("#appCreate");
       await page.fill('.launchForm [name=name]',"demo");
       await page.click(".mountHead button");
