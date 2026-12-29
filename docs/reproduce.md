@@ -170,3 +170,28 @@ git archive HEAD | tar -x -C "$testdir"
 更新时按改动范围重建对应的组件，保留原有的 Compose 覆盖文件。无需为了文件服务更新重建管理 API 或网络入口。Mac 主机监控任务仍使用原有的 host/sample.py，采样任务会在下一次执行时自动采用新代码。首次启用虚拟屏幕绑定时，先确保已使用所需的非镜像虚拟主屏幕，运行 `swift host/pin-display.swift` 核对名称，再将精确名称作为唯一参数运行同一脚本。绑定写入 local/adaptive-display，只在本次用户手动开启后调整该主屏。移除标记可停止下一次启用。更新媒体助手用 `host/install-media.sh`，保留原本的本机签名、静音及麦克风选项。
 
 部署的网页入口拒绝公开标识为无头的浏览器。隔离测试脚本先在只有回环端口的测试副本中验证拒绝结果，再用测试专用的网页配置进行功能验收。切勿在正式目录运行这些脚本。
+
+## 无缓存复核文件服务镜像
+
+仅在独立 Git 工作树执行。使用临时标签，避免覆盖部署标签。保留 Dockerfile 固定的 Node 基础镜像摘要、Samba SDK 源码校验和和 Alpine 包签名校验。文件服务容器无需安装编译器。
+
+```sh
+image="mini-storage-check:$(git rev-parse --short HEAD)"
+docker build --no-cache --progress=plain --target runtime-names -t "$image" storage
+docker run --rm --network none --read-only --tmpfs /run/samba "$image" sh -ec '
+  smbd --version
+  restic version
+  apk --no-network info -vv | sort
+  sha256sum /usr/bin/tierfs /usr/bin/nas-entry /usr/bin/mini-replay \
+    /usr/lib/libfusemod_nasgate.so /usr/lib/samba/vfs/tiernames.so /storage/*
+'
+```
+
+当默认 Alpine 软件源不可达时，可为这次构建指定受信任的 HTTPS 镜像根目录。以该镜像的 Alpine 根路径为准，不包含发行版、仓库名和架构。该参数只影响此镜像构建及其内部的软件源，不变更宿主机设置。不要在镜像地址中放凭据。
+
+```sh
+docker build --no-cache --progress=plain --target runtime-names \
+  --build-arg "ALPINE_MIRROR=$ALPINE_MIRROR" -t "$image" storage
+```
+
+核对镜像中的 Samba 版本、包清单和二进制摘要，再用新建项目做 SMB 回归。BuildKit 可能重用内容摘要固定的基础镜像和已校验的远端源文件。无缓存构建不锁定第三方仓库今后的包版本，也不能仅凭镜像 ID 判断运行程序是否一致。出现签名、源码摘要或版本不匹配时停止发布。
