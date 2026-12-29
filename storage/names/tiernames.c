@@ -32,7 +32,9 @@ static NTSTATUS real_name(struct vfs_handle_struct *handle,
 #include "observe.h"
 #include "cadence.h"
 #include "save.h"
+#include "listing.h"
 static struct vfs_fn_pointers functions={
+    .readdir_fn=alias_readdir,
     .get_real_filename_at_fn=real_name,
     .fget_nt_acl_fn=save_get_acl,
     .fset_nt_acl_fn=save_set_acl,

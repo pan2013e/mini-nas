@@ -65,6 +65,21 @@ def canonical_han():
             print('[0x%x]=1,'%(cp-0x3400))
     print('};')
 
+    # Non-ASCII characters that decompose, participate in a decomposition,
+    # or can reorder. This table is for cache invalidation, never lookup.
+    ranges=[]
+    for cp in range(128,0x110000):
+        if cp not in slow and not ud.combining(chr(cp)):
+            continue
+        if ranges and ranges[-1][1]+1==cp:
+            ranges[-1][1]=cp
+        else:
+            ranges.append([cp,cp])
+    print('static const struct {unsigned first, last;} canonical_ranges[]={')
+    for first,last in ranges:
+        print('{0x%x,0x%x},'%(first,last))
+    print('};')
+
 
 if __name__=='__main__':
     if sys.argv[1:]==['--check']:
