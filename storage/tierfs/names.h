@@ -1,17 +1,21 @@
-// A bounded, advisory filter for one directory on an exclusively managed view.
+// A bounded, advisory filter for a few active directories on an exclusively managed view.
 // No persistent state, names, inode data, permission or file contents in bits.
 #include "fold.h"
 #include "name-query.h"
 static int name_queries;
-static struct {
+// Multiple clients often interleave creates in different directories.
+// Never extend the lifetime on hit. Reuse the earliest-expiring slot.
+#define HINT_SLOTS 4
+struct name_hint {
     char path[PATH_MAX];
     uint64_t until;
     int usable;
     unsigned char bits[1<<18];
-} hints;
+};
+static struct name_hint hints[HINT_SLOTS];
 static pthread_mutex_t hint_lock=PTHREAD_MUTEX_INITIALIZER;
 
-static int hint_bits(const char *s,int insert){
+static int hint_bits(struct name_hint *hint,const char *s,int insert){
     unsigned a=2166136261U,b=5381;
     const unsigned char *p=(const unsigned char *)s;
     int used=0;
@@ -25,8 +29,8 @@ static int hint_bits(const char *s,int insert){
     }
     if(!used&&!insert)return -1;
     for(int i=0;i<4;i++,a+=b|1){
-        unsigned bit=a&((sizeof hints.bits)*8-1);
-        unsigned char *slot=hints.bits+(bit>>3),mask=1U<<(bit&7);
+        unsigned bit=a&((sizeof hint->bits)*8-1);
+        unsigned char *slot=hint->bits+(bit>>3),mask=1U<<(bit&7);
         if(insert)*slot|=mask;
         else if(!(*slot&mask))return 0;
     }
@@ -37,13 +41,21 @@ static int hint_bits(const char *s,int insert){
 // regular basename, including failed attempts and aliases. Removing a name can
 // only cause a false positive. A changed directory can replace a whole subtree.
 static void hint_add(const char *p){
-    if(name_queries&&hints.usable&&hint_bits(leaf(p),1)<0)hints.usable=0;
+    if(!name_queries)return;
+    // Insert into every live filter: two parent spellings may name the
+    // same lower directory. Cross-directory hits just cost a fallback.
+    const char *name=leaf(p);
+    uint64_t now=tick();
+    for(unsigned i=0;i<HINT_SLOTS;i++){
+        struct name_hint *hint=&hints[i];
+        if(hint->usable&&now<hint->until&&hint_bits(hint,name,1)<0)hint->usable=0;
+    }
 }
 static void hint_reset(void){
-    if(name_queries)hints.until=0;
+    if(name_queries)for(unsigned i=0;i<HINT_SLOTS;i++)hints[i].until=0;
 }
 
-static int hint_scan(int fd){
+static int hint_scan(struct name_hint *hint,int fd){
     if(fd<0)return 1;
     int copy=dirfd_at(fd,".");
     if(copy<0)return 0;
@@ -54,7 +66,7 @@ static int hint_scan(int fd){
         errno=0;
         struct dirent *e=readdir(dir);
         if(!e){ok=!errno;break;}
-        if(hint_bits(e->d_name,1)<0)break;
+        if(hint_bits(hint,e->d_name,1)<0)break;
     }
     if(closedir(dir))return 0;
     return ok;
@@ -166,19 +178,28 @@ static int name_query(const char *p,int cmd,void *arg,struct fuse_file_info *fi,
     pthread_mutex_lock(&d->lock);
     READ_LOCK();
     // Only a newly opened handle can prove the complete set of branches.
-    if(!atomic_load(&blocked)&&d->rev==atomic_load(&epoch)&&strlen(d->name)<sizeof hints.path){
+    if(!atomic_load(&blocked)&&d->rev==atomic_load(&epoch)&&strlen(d->name)<sizeof hints[0].path){
         if((unsigned)cmd!=TN_MISSING){
             answer=confirmed_alias(d,data,(unsigned)cmd==TN_FILE_ALIAS);
             goto done;
         }
         pthread_mutex_lock(&hint_lock);
-        if(tick()>=hints.until||strcmp(hints.path,d->name)){
-            memset(hints.bits,0,sizeof hints.bits);
-            hints.usable=hint_scan(d->branch[0])&&hint_scan(d->branch[1]);
-            strcpy(hints.path,d->name);
-            hints.until=tick()+2000000000ULL;
+        uint64_t now=tick();
+        struct name_hint *hint=&hints[0];
+        for(unsigned i=0;i<HINT_SLOTS;i++){
+            if(now<hints[i].until&&!strcmp(hints[i].path,d->name)){
+                hint=&hints[i];
+                break;
+            }
+            if(hints[i].until<hint->until)hint=&hints[i];
         }
-        if(hints.usable&&!hint_bits(data,0)&&!atomic_load(&blocked))answer=TN_ABSENT;
+        if(now>=hint->until||strcmp(hint->path,d->name)){
+            memset(hint->bits,0,sizeof hint->bits);
+            hint->usable=hint_scan(hint,d->branch[0])&&hint_scan(hint,d->branch[1]);
+            strcpy(hint->path,d->name);
+            hint->until=tick()+2000000000ULL;
+        }
+        if(hint->usable&&!hint_bits(hint,data,0)&&!atomic_load(&blocked))answer=TN_ABSENT;
         pthread_mutex_unlock(&hint_lock);
     }
 done:

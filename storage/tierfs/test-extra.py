@@ -363,6 +363,44 @@ def test_name_query():
     (folder/'Inside').unlink()
     folder.rmdir()
     folder.mkdir()
+    # Warm more directories than fit in the bounded filters. A previous
+    # miss must not mask a create, a cross-parent rename or a moved tree.
+    parents=[folder/('branch-%d'%i) for i in range(7)]
+    for parent in parents:parent.mkdir()
+    for parent in parents:assert ask(parent,'résumé.txt')==0x544e
+    for i,parent in enumerate(parents):
+        dest=parents[(i+1)%len(parents)]
+        assert ask(parent,'cold-%d'%i)==0x544e
+        assert ask(dest,'target-%d'%i)==0x544e
+        item=parent/('Cold-%d'%i)
+        item.write_bytes(b'payload')
+        assert ask(parent,'cold-%d'%i)!=0x544e
+        item=item.rename(dest/('Target-%d'%i))
+        assert ask(dest,'target-%d'%i)!=0x544e and item.read_bytes()==b'payload'
+        item.unlink()
+    for parent in parents[-4:]:assert ask(parent,'missing-name')==0x544e
+    (parents[3]/'résumé.txt').touch()
+    assert ask(parents[3],'RÉSUMÉ.TXT')!=0x544e
+    parents[2].rmdir()
+    parents[3].rename(parents[2])
+    assert ask(parents[2],'RÉSUMÉ.TXT')!=0x544e
+    (parents[2]/'résumé.txt').unlink()
+    parents[3].mkdir()
+    def parallel(i):
+        p=parents[i%len(parents)]
+        q=parents[(i+3)%len(parents)]
+        name='资料-Mix-%d'%i
+        check='rename-'+name
+        ask(p,name)
+        (p/name).write_bytes(str(i).encode())
+        assert ask(p,name.lower())!=0x544e
+        (p/name).rename(q/check)
+        assert ask(q,check.upper())!=0x544e
+        assert (q/check).read_bytes()==str(i).encode()
+        (q/check).unlink()
+    with ThreadPoolExecutor(4) as pool:list(pool.map(parallel,range(240)))
+    for parent in parents:parent.rmdir()
+    print('NATIVE interleaved negative filters, eviction, canonical aliases and renamed trees PASS')
     def race(i):
         name='混合Mix'+str(i)
         p=folder/name
