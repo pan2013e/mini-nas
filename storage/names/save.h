@@ -108,8 +108,7 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
         for (uint32_t i=0;i<in_blobs->num_blobs;i++) {
             const char *tag=in_blobs->blobs[i].tag;
             if (!strcmp(tag,"AAPL")) {
-                if(h->data && h->data!=h)talloc_free(h->data);
-                h->data=h;
+                mark_apple(h);
             }
             if (!strcmp(tag,"DHnQ") || !strcmp(tag,"DH2Q")) durable=true;
             if (!strcmp(tag,"DHnC") || !strcmp(tag,"DH2C")) reconnect=true;
@@ -121,12 +120,12 @@ static NTSTATUS save_open(vfs_handle_struct *h,struct smb_request *req,
     }
     // Windows held H on the alternate Unicode spelling for seconds after
     // unlink of the stored name. Limit the change to fully shared reads.
-    bool alias=lease && req && !reconnect && durable && h->data!=h &&
+    bool alias=lease && req && !reconnect && durable && !apple_tree(h) &&
         sharing==7 && disposition==FILE_OPEN && access==SEC_RIGHTS_FILE_READ &&
         !name->stream_name && !(name->flags&SMB_FILENAME_POSIX_PATH) &&
         get_remote_arch()==RA_VISTA && alternate_read(parent,leaf);
     if (lease && req && !reconnect && (!durable || scratch || alias) &&
-        h->data!=h && get_remote_arch()==RA_VISTA &&
+        !apple_tree(h) && get_remote_arch()==RA_VISTA &&
         CAN_WRITE(h->conn) && !name->stream_name &&
         !(VALID_STAT(name->st) && S_ISDIR(name->st.st_ex_mode)) &&
         !(options & FILE_DIRECTORY_FILE) && !(name->flags & SMB_FILENAME_POSIX_PATH) &&

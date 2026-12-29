@@ -70,7 +70,7 @@ static struct dirent *alias_readdir(vfs_handle_struct *h, files_struct *p, DIR *
     // (including pathname conversion while another share-mode lock is held).
     if (!e || !p || !p->mid || !p->dptr || !p->fsp_flags.is_fsa || p->fsp_flags.posix_open ||
         !p->fsp_flags.is_directory || p->fsp_flags.is_pathref || p->fsp_flags.closing ||
-        h->data == h || !lp_smb3_directory_leases() || get_remote_arch() != RA_VISTA ||
+        apple_tree(h) || !lp_smb3_directory_leases() || get_remote_arch() != RA_VISTA ||
         VFS_FETCH_FSP_EXTENSION(h,p)) return e;
     int saved = errno;
     if (!possible_alias(e->d_name) || !listing_needs_refresh(e->d_name)) {

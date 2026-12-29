@@ -2,11 +2,17 @@
 // One short-lived, per-tree hint for repeated same-directory editor saves.
 // This cache schedules metadata work only. It never supplies a file identity.
 struct save_pair {
+    bool apple;
+    struct mac_names *names;
     char *source;
     char *target;
     uint64_t until;
     uint64_t pending;
 };
+static bool apple_tree(const vfs_handle_struct *h)
+{
+    return h->data == h || (h->data && ((struct save_pair *)h->data)->apple);
+}
 static uint64_t save_time(void)
 {
     struct timespec ts;
@@ -21,7 +27,7 @@ static bool temporary_leaf(const char *s)
 static void saved_pair(vfs_handle_struct *h,const files_struct *p,const char *a,
                        const files_struct *q,const char *b)
 {
-    if (h->data==h || get_remote_arch()!=RA_VISTA || !temporary_leaf(a) ||
+    if (apple_tree(h) || get_remote_arch()!=RA_VISTA || !temporary_leaf(a) ||
         !trace_parent(p) || !trace_parent(q) || strcmp(trace_parent(p),trace_parent(q)) ||
         strchr(a,'/') || strchr(b,'/') || !strcmp(a,b)) return;
     const char *parent=trace_parent(p);
@@ -44,7 +50,7 @@ static bool defer_probe(vfs_handle_struct *h,struct smb_request *req,
                         const char *path,uint32_t access,uint32_t sharing,
                         uint32_t disposition,uint32_t options)
 {
-    if (!req || !req->smb2req || !h->data || h->data==h ||
+    if (!req || !req->smb2req || !h->data || apple_tree(h) ||
         sharing!=7 || access!=(SEC_STD_SYNCHRONIZE|SEC_FILE_READ_ATTRIBUTE) ||
         disposition!=FILE_OPEN || (options&(FILE_DIRECTORY_FILE|FILE_DELETE_ON_CLOSE)))
         return false;
@@ -61,7 +67,7 @@ static bool defer_probe(vfs_handle_struct *h,struct smb_request *req,
 static void mark_save(vfs_handle_struct *h,const char *path,uint32_t access,
                       uint32_t sharing,uint32_t disposition,bool durable)
 {
-    if(!h->data || h->data==h || sharing!=7 || disposition!=FILE_OPEN ||
+    if(!h->data || apple_tree(h) || sharing!=7 || disposition!=FILE_OPEN ||
        access!=(SEC_STD_SYNCHRONIZE|SEC_FILE_READ_ATTRIBUTE|SEC_STD_DELETE))return;
     struct save_pair *pair=h->data;
     if(strcmp(path,pair->source))return;
