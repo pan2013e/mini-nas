@@ -81,7 +81,7 @@ const protectedRow = { ...rows[2], replica: true, target: "auto" };
 assert.equal(validate([protectedRow])[0].replica, true);
 assert.equal(validate([protectedRow])[0].target, "auto");
 assert.throws(() => validate([{ ...protectedRow, replica: "true" }]));
-const { checkLease } = await import("../storage/views.mjs");
+const { checkLease, readGuard } = await import("../storage/views.mjs");
 const approved = {
   planHash: "approved",
   volumes: { disk1: "token" },
@@ -89,6 +89,25 @@ const approved = {
 };
 const lease = { at: 50, planHash: "approved", volumes: { disk1: "sample" } };
 checkLease(approved, lease, 100);
+let attempts = 0;
+const missing = Object.assign(new Error("fixture"), {code:"ENOENT"});
+assert.deepEqual(readGuard(() => {
+  if (++attempts === 1) throw missing;
+  return JSON.stringify(lease);
+}), lease);
+assert.equal(attempts, 2);
+attempts = 0;
+assert.throws(() => readGuard(() => { attempts++; throw missing; }), {code:"ENOENT"});
+assert.equal(attempts, 4);
+attempts = 0;
+assert.throws(() => readGuard(() => { attempts++; return "{"; }), SyntaxError);
+assert.equal(attempts, 1);
+attempts = 0;
+assert.throws(() => readGuard(() => {
+  attempts++;
+  throw Object.assign(new Error("storage error"), {code:"EIO"});
+}), {code:"EIO"});
+assert.equal(attempts, 1);
 for (const bad of [
   { at: 1 },
   { at: 130 },

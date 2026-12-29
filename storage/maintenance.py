@@ -17,8 +17,20 @@ STATE=Path('/work')
 POLICY=Path('/policy')
 
 
+def read_guard():
+    # No cached approvals. Give the bind mount a bounded opportunity to
+    # finish replacing check.json, never retry a bad UUID, token or lease.
+    for attempt in range(4):
+        try:
+            return json.loads(Path('/guard/check.json').read_text())
+        except FileNotFoundError:
+            if attempt == 3:
+                raise
+            time.sleep(.02)
+
+
 def guard(bindings):
-    check=json.loads(Path('/guard/check.json').read_text())
+    check=read_guard()
     require(-5<=time.time()-check['at']<=95 and check['planHash']==bindings['planHash'],
             'missing, stale or changed host approval')
     for slot,token in bindings['volumes'].items():

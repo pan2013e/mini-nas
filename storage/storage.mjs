@@ -1,6 +1,6 @@
 // Standalone Samba worker. No web endpoint, Docker
 // socket, implicit exports, host paths from the browser or disk creation.
-import { nameHints, checkLease, view, beginScan, confirmViews, unmountViews } from "./views.mjs";
+import { nameHints, checkLease, readGuard, view, beginScan, confirmViews, unmountViews } from "./views.mjs";
 import fs from "node:fs";
 import { networkInterfaces } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -188,7 +188,7 @@ function readPolicy(read, create) {
   if (!live || create)
     return { b: read("/policy/bindings.json"), plan: read("/policy/shares.json") };
   for (let i = 0; i < 2; i++) {
-    const guard = read("/guard/check.json");
+    const guard = readGuard();
     let versions;
     try {
       versions = read("/policy/local-add.json").versions;
@@ -210,7 +210,7 @@ function load(create = false) {
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
   const { b, plan } = readPolicy(read, create);
   if (live) {
-    if (create) checkLease(b, read("/guard/check.json"));
+    if (create) checkLease(b, readGuard());
     if (create) {
       const passwd = fs
         .readFileSync("/etc/passwd", "utf8")
@@ -327,7 +327,7 @@ function serve() {
   execFileSync("testparm", ["-s", file], { timeout: 5000, stdio: "pipe" });
   if(live){
     checkLease(JSON.parse(fs.readFileSync("/policy/bindings.json","utf8")),
-      JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
+      readGuard());
     confirmViews();
     fs.writeFileSync("/run/samba/local-add-v1", "1", {mode:0o600,flag:"wx"});
     fs.writeFileSync("/run/samba/published.json", JSON.stringify(published),
@@ -366,8 +366,12 @@ function serve() {
     try {
       const next = load();
       if (config === next.config && signature === next.signature) return confirmViews();
-    } catch {}
-    console.error("Storage, accounts or approvals changed. Closing SMB.");
+      console.error("Storage or account signature changed. Closing SMB.");
+    } catch (error) {
+      const reason = error.path === "/guard/check.json" ? "host approval" :
+        error.code === "ENOENT" ? "missing storage input" : "storage validation";
+      console.error("Closing SMB after failed %s (%s).", reason, error.code ?? "invalid");
+    }
     clearInterval(watch);
     stop();
   }, 2000);

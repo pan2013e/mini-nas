@@ -47,6 +47,19 @@ export async function unmountViews(){
   }
   return false;
 }
+// OrbStack can briefly report ENOENT across an atomic host rename. Only
+// reopen this single file. Never reuse an earlier lease or retry invalid data.
+export function readGuard(read = fs.readFileSync) {
+  for (let i = 0; ; ++i) {
+    try {
+      return JSON.parse(read("/guard/check.json", "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT" || i >= 3) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+
 export function checkLease(bindings, guard, now = Date.now() / 1000) {
   if (
     !Number.isInteger(guard.at) ||
@@ -163,7 +176,7 @@ export function view(name, hot, cold, create, minBytes=0, volumeKeys=[], binding
         if (create === "preflight") return hot;
       }
       if (process.env.STORAGE_PROFILE === "approved") {
-        checkLease(bindings,JSON.parse(fs.readFileSync("/guard/check.json","utf8")));
+        checkLease(bindings,readGuard());
         if(!created){
           fs.writeFileSync(lease,"",{mode:0o600,flag:"wx"});
           created=true;

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-from maintenance import POLICY, STATE, ROOT, check_state, state_binding, guard
+from maintenance import POLICY, STATE, ROOT, check_state, state_binding, guard, read_guard
 from mover import require, opened
 from view_guard import mounts, verify
 
@@ -47,7 +47,7 @@ def policy():
     # Local-only additions may be midway through an atomic revision change.
     for _ in range(3):
         try:
-            guard_hash=read('/guard/check.json')['planHash']
+            guard_hash=read_guard()['planHash']
             transaction=POLICY/'local-add.json'
             if transaction.exists():
                 versions=read(transaction)['versions']
