@@ -4,3 +4,8 @@
 !replicas.py
 !volume_guard.py
 !views.mjs
+!names/
+!names/**
+!tierfs/fold.h
+!tierfs/fold-table.h
+!tierfs/name-query.h

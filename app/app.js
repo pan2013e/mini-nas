@@ -147,7 +147,7 @@ async function api(path, data = {}, imageSession) {
     const version=routing;
     const password=await stepUp("确认管理操作",({
       "users/save":"保存 SMB 账号和权限变更",
-      save:data.remove?"移除目录策略"+(plan?.apply?"并停止共享":"")+"，磁盘文件会保留":"保存目录与权限"+(plan?.apply?"。如有设备正在访问共享，可能要等其断开后生效":""),
+      save:data.remove?"移除目录策略"+(plan?.apply?"并停止共享":"")+"，磁盘文件会保留":data.index===-1?"创建目录并应用共享设置":"保存目录与权限"+(plan?.apply?"。如有设备正在访问共享，可能要等其断开后生效":""),
       "files/apply":"重新应用共享策略，空闲时生效",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
@@ -1661,7 +1661,7 @@ function drawApplication(){
   if(!job){clearTimeout(shareTimer);return;}
   const phase=job.state;
   const messages={
-    idle:"待应用",queued:"排队中",checking:"正在检查",
+    idle:"待应用",queued:"正在提交",checking:"正在检查",
     waiting:"等待空闲",switching:"正在应用",restoring:"正在恢复",
     interrupted:"等待恢复",cancelled:"已取消",failed:"未能应用",expired:"请求已过期",
     partial:"部分生效",done:"已应用"
@@ -1669,7 +1669,7 @@ function drawApplication(){
   panel.dataset.state=phase;
   put("sharePhase",messages[phase]||"状态未知");
   let note=job.message||"";
-  if(phase==="queued")note="可以离开此页面。";
+  if(phase==="queued")note="系统会自动更新进度，可以离开此页面。";
   if(job.cancelling)note="正在取消…";
   if(phase==="done")note=job.published?.length?job.published.length+" 个目录已共享":"没有共享的目录";
   if(phase==="partial")note+=" 已共享 "+job.published.join("、");

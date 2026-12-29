@@ -54,7 +54,7 @@ def prepare_local(row):
     binding=json.loads((POLICY/'bindings.json').read_text())
     plan=json.loads((POLICY/'shares.json').read_text())
     guard(binding)
-    require(binding.get('driver')=='direct' and row['exportSMB'] is False and
+    require(binding.get('driver')=='direct' and not row.get('dockerAccess') and
             row['mode']=='direct' and not row.get('replica') and
             row['target'] in binding['volumes'] and
             row['name'].casefold() not in binding['pins'], 'not a new local directory')
@@ -63,7 +63,7 @@ def prepare_local(row):
       import fs from 'node:fs';
       const {rows}=JSON.parse(fs.readFileSync(0,'utf8'));
       const checked=validate(rows).at(-1), row=rows.at(-1);
-      if(checked.name!==row.name || checked.target!==row.target || checked.exportSMB)
+      if(checked.name!==row.name || checked.target!==row.target || checked.exportSMB!==row.exportSMB)
         process.exit(2);
     """],input=json.dumps(dict(rows=plan['shares']+[row])).encode(),check=True)
     path=ROOT/row['target']/row['name']

@@ -155,9 +155,8 @@ def manifest(cfg, slots, use_view, replicas, *, isolated=False):
              stop_grace_period='45s',
              environment={'STORAGE_PROFILE':'approved'},
              networks=['files_only'],healthcheck={'test':['CMD','smbcontrol','smbd','ping'],'interval':'15s','timeout':'5s','retries':3,'start_period':'240s'})
-    views=int(cfg.get('_viewCount',0))
-    if views:
-        smb.update(pids_limit=180+12*views,mem_limit=str(768+16*views)+'m')
+    # Resource ceilings are independent of the number of Samba share sections.
+    smb.update(pids_limit=256,mem_limit='896m')
     worker=dict(base,network_mode='none',read_only=True,
                 volumes=common+([mount(KEY,'/key/password',True)] if replicas else []),
                 entrypoint=['flock','-n','/work/write.lock','python3','-B','/storage/maintenance.py'],
@@ -254,7 +253,7 @@ def build_approval(cfg, revision, raw, *, web=False):
     if replica:
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
                 KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
-    spec=manifest(dict(cfg,_viewCount=sum(bool(r['exportSMB']) for r in plan['shares'])),slots,False,replica)
+    spec=manifest(cfg,slots,False,replica)
     ref=state_ref(cfg['project'],fresh=not previous and not reserved)
     require(previous.get('stateRef',ref)==ref and reserved.get('stateRef',ref)==ref,
             'state volume replaced')

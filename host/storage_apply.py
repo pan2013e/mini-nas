@@ -246,7 +246,7 @@ def local_candidate(old, new):
     if not rows or len(updated)!=len(rows)+1 or updated[:-1]!=rows:
         return False
     item=updated[-1]
-    return not item.get('dockerAccess') and item.get('exportSMB') is False and item.get('mode')=='direct' and not item.get('replica')
+    return not item.get('dockerAccess') and type(item.get('exportSMB')) is bool and item.get('mode')=='direct' and not item.get('replica')
 
 
 def prepare_addition(ctl,cfg,plan,binding,spec):
@@ -262,7 +262,7 @@ def prepare_addition(ctl,cfg,plan,binding,spec):
     verify(ctl,cfg,current)
     # Older workers cannot coordinate the live approval change.
     try:
-        if run(ctl,cfg,'exec','-T','files','cat','/run/samba/local-add-v1')!='1':
+        if run(ctl,cfg,'exec','-T','files','cat','/run/samba/local-add-v2')!='2':
             return None
     except subprocess.CalledProcessError:
         return None
@@ -273,8 +273,7 @@ def prepare_addition(ctl,cfg,plan,binding,spec):
 
 
 def finish_local(ctl,cfg,record):
-    # The two snapshots are durable before the first live write. On interruption
-    # complete the same addition without stopping a running smbd or touching files.
+    # Both approvals stay available until the live worker acknowledges the addition.
     previous,next_version=record['versions']
     b=next_version['b']
     raw=record['raw'].encode()
@@ -287,6 +286,16 @@ def finish_local(ctl,cfg,record):
     verify(ctl,cfg,b)
     online=running(ctl,cfg)
     if online:
+        expected=[x['name'] for x in next_version['plan']['shares'] if x['exportSMB']]
+        if expected!=record['published']:
+            # Do not report success merely because the desired policy was written.
+            for _ in range(30):
+                live=json.loads(run(ctl,cfg,'exec','-T','files','cat','/run/samba/published.json'))
+                if live==expected:
+                    record['published']=live
+                    break
+                time.sleep(.2)
+            else: raise RuntimeError('Samba did not acknowledge new share')
         remember(ctl.RUN,cfg.get('autoRecover') is True)
     return online
 
@@ -308,12 +317,12 @@ def process(ctl,cfg):
     def commit_local(record):
         try:
             if finish_local(ctl,cfg,record):
-                mark('done','已创建本机目录，现有 SMB 连接不受影响。',record['published'])
+                mark('done','已创建目录，现有 SMB 连接保持在线。',record['published'])
             else:
                 mark('partial','本机目录已创建，SMB 当前已停止。')
             put(local,b'')
         except Exception:
-            mark('interrupted','本机目录已准备，正在等待完成策略同步。')
+            mark('interrupted','目录已准备，正在核实共享状态。')
     if local.exists():
         commit_local(ctl.read(local))
         return
@@ -381,7 +390,7 @@ def process(ctl,cfg):
                     mark('cancelled','已取消，当前策略未更改。')
                     return
                 ctl.require(request(inbox)==q and old==contents(ctl.PLAN),'stale request')
-                mark('switching','正在创建本机目录，保留现有 SMB 连接。')
+                mark('switching','正在创建目录并更新共享，现有连接保持在线。')
                 command=ctl.command(cfg,'exec','-T','files','python3','-B','-c',
                     'import sys,json,maintenance;maintenance.prepare_local(json.load(sys.stdin))')
                 subprocess.run(command,input=json.dumps(plan['shares'][-1]).encode(),check=True,timeout=30)

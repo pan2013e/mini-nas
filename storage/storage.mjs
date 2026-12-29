@@ -136,6 +136,7 @@ export function compile(
       (_, name) =>
         "  path = " +
         paths.get(name).path +
+        "\n  vfs objects = tiernames\n  smbd:sharedelay = 18000" +
         "\n  force group = users\n  force create mode = 0660\n  force directory mode = 0770",
     );
   return { config, published: active.map(r=>r.name), signature: JSON.stringify([[...fingerprints], [...paths]]) };
@@ -143,7 +144,7 @@ export function compile(
 
 const live = process.env.STORAGE_PROFILE === "approved";
 
-// A local-only addition never changes Samba's namespace. The host may be
+// A single-directory addition can keep Samba online. The host may be
 // between atomic writes to the plan, binding and lease. Select a complete
 // generation by its exact approved hash. Never overlook missing volumes.
 function readPolicy(read, create) {
@@ -162,17 +163,17 @@ function readPolicy(read, create) {
       b.planHash === guard.planHash && b.approvedRevision === plan.revision);
     if (current) {
       checkLease(current.b, guard);
-      return current;
+      return {...current,adding:versions.length===2 && current===versions[1]};
     }
   }
   throw Error("no matching approved policy");
 }
 function load(create = false) {
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
-  const { b, plan } = readPolicy(read, create);
+  const { b, plan, adding } = readPolicy(read, create);
   if (live) {
     if (create) checkLease(b, readGuard());
-    if (create) {
+    if (create || adding) {
       const passwd = fs
         .readFileSync("/etc/passwd", "utf8")
         .split("\n")
@@ -205,7 +206,7 @@ function load(create = false) {
     }
   }
   const members = identities();
-  return compile(plan, b, members, "/volumes", {live});
+  return {...compile(plan, b, members, "/volumes", {live}), adding, plan};
 }
 
 // A password change alone leaves Samba's existing sessions authenticated.
@@ -273,7 +274,7 @@ function serve() {
     live || Object.keys(networkInterfaces()).every((name) => name === "lo"),
     "validation requires network_mode: none",
   );
-  const { config, signature, published } = load(true);
+  let { config, signature, published, plan } = load(true);
   if (live && signature !== load().signature) throw Error("storage changed during admission");
   const file = "/run/samba/verified.conf";
   fs.writeFileSync(file, config, { mode: 0o600, flag: "wx" });
@@ -281,7 +282,7 @@ function serve() {
   if(live){
     checkLease(JSON.parse(fs.readFileSync("/policy/bindings.json","utf8")),
       readGuard());
-    fs.writeFileSync("/run/samba/local-add-v1", "1", {mode:0o600,flag:"wx"});
+    fs.writeFileSync("/run/samba/local-add-v2", "2", {mode:0o600,flag:"wx"});
     fs.writeFileSync("/run/samba/published.json", JSON.stringify(published),
       {mode:0o600,flag:"wx"});
   }
@@ -305,7 +306,36 @@ function serve() {
   const watch = setInterval(() => {
     try {
       const next = load();
-      if (config === next.config && signature === next.signature) return;
+      if (config === next.config && signature === next.signature) {
+        plan=next.plan;
+        return;
+      }
+      if (live && next.adding && next.plan.revision===plan.revision+1 &&
+          next.plan.shares.length===plan.shares.length+1 &&
+          JSON.stringify(next.plan.shares.slice(0,-1))===JSON.stringify(plan.shares) &&
+          next.published.length===published.length+1 &&
+          next.published.at(-1)===next.plan.shares.at(-1).name &&
+          next.config.startsWith(config)) {
+        // A new section cannot change the identity of any previously served path.
+        const [volumes,paths]=JSON.parse(signature);
+        const [newVolumes,newPaths]=JSON.parse(next.signature);
+        check(JSON.stringify(volumes)===JSON.stringify(newVolumes) &&
+              JSON.stringify(paths)===JSON.stringify(newPaths.slice(0,-1)), "changed disk or directory");
+        const tmp=file+".next";
+        fs.writeFileSync(tmp,next.config,{mode:0o600,flag:"wx"});
+        const opts={timeout:5000,stdio:"pipe"};
+        execFileSync("testparm",["-s",tmp],opts);
+        const confirmed=load();
+        check(confirmed.adding && confirmed.config===next.config &&
+              confirmed.signature===next.signature,"changed while validating");
+        fs.renameSync(tmp,file);
+        execFileSync("smbcontrol",["-s",file,"smbd","reload-config"],opts);
+        execFileSync("smbcontrol",["-s",file,"smbd","ping"],opts);
+        ({config,signature,published,plan}=next);
+        fs.writeFileSync("/run/samba/published.next",JSON.stringify(published),{mode:0o600,flag:"wx"});
+        fs.renameSync("/run/samba/published.next","/run/samba/published.json");
+        return;
+      }
       console.error("Storage or account signature changed. Closing SMB.");
     } catch (error) {
       const reason = error.path === "/guard/check.json" ? "host approval" :

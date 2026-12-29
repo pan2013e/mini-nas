@@ -5,7 +5,7 @@ from smbprotocol.exceptions import SMBException
 src=pathlib.Path(__file__).resolve().parents[1]
 base=None
 def docker(*args,**kw):return sp.check_output(['docker',*args],text=True,**kw).strip()
-img='mini-nas-storage:direct'
+img=os.getenv('TEST_RUNTIME','mini-nas-storage:direct')
 pw=secrets.token_hex(18)
 with tempfile.TemporaryDirectory(dir=base) as td:
  d=pathlib.Path(td)
@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(dir=base) as td:
  (d/'disk1/.mini-nas-volume').write_text(marker)
  def put(path,data):(d/path).write_text(json.dumps(data))
  put('guard/check.json',dict(planHash='test',at=int(time.time()),volumes=dict(disk1='uuid')))
- put('policy/bindings.json',dict(approvedRevision=1,planHash='test',driver='direct',uuids=dict(disk1='uuid'),volumes=dict(disk1=marker)))
+ put('policy/bindings.json',dict(approvedRevision=1,planHash='test',driver='direct',pins={},uuids=dict(disk1='uuid'),volumes=dict(disk1=marker)))
  put('policy/shares.json',dict(revision=1,shares=[dict(name=name,mode='direct',target='disk1',exportSMB=name!='AppData',rw='editor' if name=='Code' else '',ro='editor' if name=='ReadOnly' else '') for name in ['Code','ReadOnly','AppData']]))
  init="""set -e
 echo 'editor:!:20000:100::/nonexistent:/sbin/nologin' >>/etc/passwd
@@ -52,8 +52,31 @@ exec node /storage/storage.mjs
   try:smbclient.listdir(host+'AppData',**k)
   except (OSError,SMBException) as e:print('unshared denied',type(e))
   else:raise AssertionError()
+  # Hold an unbuffered SMB handle through two online approvals.
+  with smbclient.open_file(root+'\\原有文件.txt',mode='rb',buffering=0,**k) as held:
+   assert held.read(1)==b'i'
+   for revision,name in [(2,'新目录'),(3,'Next')]:
+    before={x:json.loads((d/('policy/'+file+'.json')).read_text()) for x,file in [('plan','shares'),('b','bindings')]}
+    row=dict(name=name,mode='direct',target='disk1',exportSMB=True,rw='editor',ro='',replica=False,size=0,hour=None,minFreeGiB=0)
+    after=dict(plan=dict(revision=revision,shares=before['plan']['shares']+[row]),b=dict(before['b'],approvedRevision=revision,planHash=str(revision)))
+    start=time.monotonic()
+    docker('exec','-i',cid,'python3','-B','-c','import sys,json,maintenance;maintenance.prepare_local(json.load(sys.stdin))',input=json.dumps(row))
+    put('policy/local-add.json',dict(versions=[before,after]))
+    put('policy/shares.json',after['plan'])
+    put('policy/bindings.json',after['b'])
+    put('guard/check.json',dict(planHash=str(revision),at=int(time.time()),volumes=dict(disk1='uuid')))
+    for attempt in range(40):
+     if name in json.loads(docker('exec',cid,'cat','/run/samba/published.json')):break
+     time.sleep(.15)
+    else:raise AssertionError('reload timeout')
+    (d/'policy/local-add.json').unlink()
+    with smbclient.open_file(host+name+'\\check',mode='wb',**k) as f:f.write(b'write')
+    assert (d/'disk1'/name/'check').read_bytes()==b'write'
+    print('online add',name,round(time.monotonic()-start,2),'seconds')
+   assert held.read(6)==b'nitial'
+   print('existing SMB handle OK')
   smbclient.reset_connection_cache()
-  put('guard/check.json',dict(planHash='test',at=int(time.time()),volumes=dict(disk1='wrong')))
+  put('guard/check.json',dict(planHash='3',at=int(time.time()),volumes=dict(disk1='wrong')))
   time.sleep(4)
   assert docker('inspect','-f','{{.State.Running}}',cid)=='false'
   print('wrong UUID stopped service OK')
