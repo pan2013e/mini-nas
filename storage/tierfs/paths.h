@@ -50,10 +50,14 @@ static int mirror_meta(int src,int dst){
     ssize_t len=flistxattr(src,keys,sizeof(keys));
     if(len<0)return -errno;
     for(char *k=keys;k<keys+len;k+=strlen(k)+1){
-        if(!strcmp(k,"com.apple.provenance")){
+        // OrbStack can expose host-managed attributes on both inodes.
+        // Never set or remove them. Accept an existing nonempty byte match
+        // only. A missing, unreadable, oversized or different value blocks
+        // publication and leaves the original on its source layer.
+        if(!strcmp(k,"com.apple.provenance")||!strcmp(k,"com.apple.macl")){
             unsigned char a[256],b[256];
             ssize_t n=fgetxattr(src,k,a,sizeof a);
-            if(n<0 || fgetxattr(dst,k,b,sizeof b)!=n || memcmp(a,b,n))return -EOPNOTSUPP;
+            if(n<=0 || fgetxattr(dst,k,b,sizeof b)!=n || memcmp(a,b,n))return -EOPNOTSUPP;
             continue;
         }
         if(!(multi&&(!strcmp(k,"system.posix_acl_access")||!strcmp(k,"system.posix_acl_default"))) &&
