@@ -616,3 +616,43 @@ def case_checks():
     stop(proc)
     print('NATIVE case replay on both layers, split directories and collision hold PASS')
 case_checks()
+
+def upload_grace():
+    # Linux _IOW(0xb7, 0x44, unsigned int), as in name-query.h.
+    request = 0x4004b744
+    payload = os.urandom(1048576)
+    notice = struct.pack('I', 1)
+    proc = start(extra={'TIER_NAME_HINTS':'1'})
+    p = mount/'interrupted.bin'
+    with p.open('xb') as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+        fcntl.ioctl(f.fileno(), request, notice)
+    marker = state / ('interrupted-0-' + str((hot/p.name).stat().st_ino))
+    assert marker.read_bytes()==b'/interrupted.bin'
+    with p.open('rb') as f:
+        try:fcntl.ioctl(f.fileno(), request, notice)
+        except OSError as e:assert e.errno == errno.EBADF
+        else:raise AssertionError('read-only notice')
+    stop(proc)
+    proc = start(extra={'TIER_NAME_HINTS':'1'})
+    p = p.rename(mount/'renamed-prefix')
+    assert move(p.name).returncode != 0 and p.read_bytes() == payload
+    assert not (data/p.name).exists()
+    (mount/'other.bin').write_bytes(payload)
+    assert move('other.bin').returncode == 0
+    assert (data/'other.bin').read_bytes() == payload
+    os.utime(marker, (1,1))
+    assert move(p.name).returncode == 0 and (data/p.name).read_bytes() == payload
+    stop(proc)
+    hard = state/'incomplete-0-999999'
+    hard.touch()
+    os.utime(hard, (1,1))
+    proc = start(extra={'TIER_NAME_HINTS':'1'})
+    wait_for(lambda:not marker.exists())
+    assert hard.exists()
+    stop(proc)
+    print('NATIVE disconnect grace, read-only rejection, remount, expiry and hard marker separation PASS')
+
+upload_grace()

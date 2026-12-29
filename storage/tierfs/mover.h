@@ -121,6 +121,11 @@ static int ready_item(const char *p,struct stat *st){
         if(!fstatat(statefd,failed,&other,AT_SYMLINK_NOFOLLOW))return -ENODATA;
         if(errno!=ENOENT)return -EIO;
     }
+    snprintf(failed,sizeof failed,"interrupted-0-%llu",(unsigned long long)st->st_ino);
+    if(!fstatat(statefd,failed,&other,AT_SYMLINK_NOFOLLOW)){
+        if(!S_ISREG(other.st_mode)||other.st_nlink!=1)return -EIO;
+        if(difftime(time(NULL),other.st_mtime)<UPLOAD_GRACE)return -EINPROGRESS;
+    }else if(errno!=ENOENT)return -EIO;
     return 0;
 }
 
@@ -273,7 +278,7 @@ done:
         close(tmp);
     }
     if(!e){COUNT(t_moves,1);COUNT(t_move_bytes,st.st_size);}
-    else if(e==-ECANCELED||e==-EBUSY||e==-EAGAIN||e==-EMLINK||e==-ENODATA||e==-EOPNOTSUPP||e==-E2BIG||e==-ERANGE)COUNT(t_skips,1);
+    else if(e==-ECANCELED||e==-EINPROGRESS||e==-EBUSY||e==-EAGAIN||e==-EMLINK||e==-ENODATA||e==-EOPNOTSUPP||e==-E2BIG||e==-ERANGE)COUNT(t_skips,1);
     else COUNT(t_errors,1);
     return e;
 }

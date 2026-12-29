@@ -104,9 +104,59 @@ static int confirmed_alias(Dir *d,char *name,int file){
     return TN_DIRECTORY_ALIAS;
 }
 
+// Separate, bounded-in-time advisory from hard write failures. Only an
+// actual writable file handle can nominate its own backing inode.
+#define UPLOAD_GRACE 86400
+static pthread_mutex_t notice_lock=PTHREAD_MUTEX_INITIALIZER;
+// Expire only the advisory records. Never expire an incomplete-* marker.
+static void prune_notices(time_t now){
+    int fd=dirfd_at(statefd,".");
+    if(fd<0)return;
+    DIR *list=fdopendir(fd);
+    if(!list){close(fd);return;}
+    struct dirent *entry;
+    while((entry=readdir(list))){
+        const char *s=entry->d_name;
+        if(strncmp(s,"interrupted-0-",14)&&strncmp(s,"interrupted-1-",14))continue;
+        if(!s[14]||s[14+strspn(s+14,"0123456789")])continue;
+        struct stat st;
+        pthread_mutex_lock(&notice_lock);
+        if(!fstatat(fd,s,&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode)&&st.st_nlink==1&&
+           difftime(now,st.st_mtime)>=7*UPLOAD_GRACE)unlinkat(fd,s,0);
+        pthread_mutex_unlock(&notice_lock);
+    }
+    closedir(list);
+}
+static int upload_lost(struct fuse_file_info *fi){
+    Handle *h=(Handle *)(uintptr_t)fi->fh;
+    int access=fcntl(h->fd,F_GETFL);
+    if (access<0||(access&O_ACCMODE)==O_RDONLY)return -EBADF;
+    char item[80];
+    snprintf(item,sizeof item,"interrupted-%d-%llu",h->layer==hot?0:1,
+             (unsigned long long)h->ino);
+    int fd=openat(statefd,item,O_WRONLY|O_NOFOLLOW|O_CREAT|O_NONBLOCK|O_CLOEXEC,0600);
+    if(fd<0)return -errno;
+    struct stat st;
+    int rc=0;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||
+       futimens(fd,NULL)||ftruncate(fd,0)||write_hint(fd,h))rc=-EIO;
+    if(fsync(fd)||fsync(statefd))rc=-EIO;
+    if(close(fd))rc=-EIO;
+    return rc;
+}
+
 static int name_query(const char *p,int cmd,void *arg,struct fuse_file_info *fi,
                       unsigned flags,void *data){
     (void)arg;(void)p;
+    if ((unsigned)cmd==TN_UPLOAD_LOST && name_queries && !flags && fi && fi->fh &&
+        data && *(unsigned int *)data==1){
+        LIVE();
+        pthread_mutex_lock(&notice_lock);
+        int rc=upload_lost(fi);
+        pthread_mutex_unlock(&notice_lock);
+        if(rc)COUNT(t_errors,1);
+        return rc;
+    }
     if(!name_queries||((unsigned)cmd!=TN_MISSING&&(unsigned)cmd!=TN_DIRECTORY&&(unsigned)cmd!=TN_FILE_ALIAS)||flags!=FUSE_IOCTL_DIR||
        !fi||!fi->fh||!data||!memchr(data,0,256)||!*(char*)data||strchr(data,'/'))
         return -ENOTTY;

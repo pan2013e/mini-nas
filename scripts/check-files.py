@@ -119,7 +119,7 @@ def check(tmp,cache_lab=None,disk_lab=None):
     password=secrets.token_hex(15)
     def smb(cmd,share='Team'):
         proc=sp.run(['docker','run','--rm','--network','container:'+cid(),'-e','PASSWD',
-             'mini-nas-storage:integration','smbclient','//127.0.0.1/'+share,'-U','editor',
+             os.getenv('TEST_CLIENT','mini-nas-storage:integration'),'smbclient','//127.0.0.1/'+share,'-U','editor',
              '-p','445','-m','SMB3','-c',cmd],timeout=15,env=dict(os.environ,PASSWD=password),stdout=sp.PIPE)
         assert proc.returncode==0 and b'NT_STATUS_' not in proc.stdout,proc.stdout
         return proc.stdout.decode('utf-8','replace')
@@ -265,13 +265,17 @@ assert sum((d/'metrics.json').is_file() for d in dirs)>=32
             assert json.loads(python("print(open('/run/samba/quarantine.json').read())"))==['BadTree']
             assert 'Inactive' not in json.loads(python("print(open('/run/samba/published.json').read())"))
             print('PASS bad share quarantined, healthy shares served',flush=True)
-            smb('put /etc/hosts partial')
+            smb('put /etc/hosts partial;put /etc/hosts received;put /etc/hosts draft.part')
+            sent=(src.parent/'received').read_bytes()
+            upload_sha=hashlib.sha256(sent).hexdigest()
             checksum=hashlib.sha256((src.parent/'partial').read_bytes()).hexdigest()
             python('''
 import os,hashlib
 folder='/work/tierfs-'+hashlib.sha256(b'Team').hexdigest()
 inode=os.stat('/volumes/cache/Team/partial').st_ino
 open(folder+'/incomplete-0-'+str(inode),'xb').write(b'/partial')
+inode=os.stat('/volumes/cache/Team/received').st_ino
+open(folder+'/interrupted-0-'+str(inode),'xb').close()
 ''')
         def wait_idle(*names):
             python("""
@@ -283,10 +287,10 @@ for _ in range(120):
     time.sleep(.1)
 else:raise TimeoutError('idle threshold')
 """%(list(names),))
-        wait_idle('held','test',*(['partial'] if driver=='tierfs' and not physical else []))
+        wait_idle('held','test',*(['partial','received','draft.part'] if driver=='tierfs' and not physical else []))
         # Keep one real SMB client handle open across a move.
         command=['docker','run','--rm','-i','--network','container:'+container,'-e','PASSWD',
-                 'mini-nas-storage:integration','smbclient','//127.0.0.1/Team','-U','editor','-p','445','-m','SMB3']
+                 os.getenv('TEST_CLIENT','mini-nas-storage:integration'),'smbclient','//127.0.0.1/Team','-U','editor','-p','445','-m','SMB3']
         client=sp.Popen(command,env=dict(os.environ,PASSWD=password),stdin=sp.PIPE,
                         stdout=sp.PIPE,stderr=sp.STDOUT)
         try:
@@ -324,6 +328,10 @@ const users=execFileSync('pdbedit',['--option=private dir='+db+'/private',
 if(!users.includes('editor:20000:'))throw Error('restored account missing');
 console.log('PASS TDB read barrier, encrypted restore and pdbedit during live disposable SMB session');
 ''')
+            # Samba may settle the last write time asynchronously, including
+            # on the open fixture. Recheck the measured ages immediately
+            # before creating the deliberately young control file.
+            wait_idle('held','test',*(['received'] if driver=='tierfs' and not physical and not scale else []))
             smb('put /etc/hosts recent')
             python("import os;os.utime('/volumes/cache/Team/recent',(1000,1000))")
             moved=json.loads(output('docker','exec',container,'python3','-B','/storage/online.py','now'))
@@ -333,7 +341,10 @@ console.log('PASS TDB read barrier, encrypted restore and pdbedit during live di
             result=moved['Team']
             print('Online move with real SMB handle:',result,flush=True)
             if driver=='tierfs' and not physical and not scale:
-                assert result['unsafe']==1 and (src.parent/'partial').exists(),result
+                assert result['interrupted']==1 and result['temporary']==1,result
+                alerts=json.loads(output('docker','exec',container,'python3','-B','/storage/upload_state.py'))
+                assert alerts['Team']==dict(incomplete=1,interrupted=1,expired=0),alerts
+                assert result['incomplete']==1 and (src.parent/'partial').exists(),result
             assert result['busy']==1 and result['recent']==1 and result['moved']==1,result
             assert (src.parent/'held').read_bytes() and dst.read_bytes()==data and not src.exists()
             assert cid()==container and client.poll() is None
@@ -411,7 +422,7 @@ for root in ('cache','disk1'):
                   struct.pack('>IIIIII',9,50,32,2,82,len(fork))+bytes(32)+fork)
             def upload_pair(name):
                 run('docker','run','--rm','--network','container:'+container,'-i','-e','PASSWD',
-                    'mini-nas-storage:integration','sh','-ec',
+                    os.getenv('TEST_CLIENT','mini-nas-storage:integration'),'sh','-ec',
                     'cat > /tmp/meta; smbclient //127.0.0.1/Team -U editor -m SMB3 -c "put /etc/hosts '+name+';put /tmp/meta ._'+name+'"',
                     input=meta,env=dict(os.environ,PASSWD=password))
                 assert (src.parent/('._'+name)).read_bytes()==meta
@@ -516,6 +527,13 @@ assert m.offline_pair(b,row,'/B-apple.bin',0)=='moved'
             except sp.CalledProcessError:pass
             else:raise AssertionError('accepted mismatched checksum')
             worker('verify-write','Team','cache','partial',checksum)
+            assert (src.parent/'received').read_bytes()==sent and (src.parent/'draft.part').exists()
+            for sha,size in [(upload_sha,len(sent)+1),('0'*64,len(sent))]:
+                try:worker('verify-upload','Team','cache','received',sha,str(size))
+                except sp.CalledProcessError:pass
+                else:raise AssertionError('accepted short or mismatched upload')
+            worker('verify-upload','Team','cache','received',upload_sha,str(len(sent)))
+            print('PASS offline independent length and SHA-256 check, temporary retention')
             print('PASS offline marker handling, independent checksum required',flush=True)
         start()
         smb('get test /tmp/read')

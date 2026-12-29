@@ -309,23 +309,31 @@ static int read_cb(const char*p,char*b,size_t n,off_t o,struct fuse_file_info *f
     if(r<0)COUNT(t_errors,1);
     return r<0?-errno:(int)r;
 }
+// Private recovery hint only. The path is never used to select a
+// verification target or returned in dashboard/telemetry snapshots.
+static int write_hint(int f,Handle *h){
+    int layer=h->layer==hot?0:1;
+    char proc[64],path[PATH_MAX];
+    snprintf(proc,sizeof proc,"/proc/self/fd/%d",h->fd);
+    ssize_t len=readlink(proc,path,sizeof path);
+    size_t prefix=strlen(base[layer]);
+    if(len>(ssize_t)prefix && len<(ssize_t)sizeof path &&
+       !memcmp(path,base[layer],prefix) && path[prefix]=='/'){
+        ssize_t n=len-(ssize_t)prefix;
+        if(write(f,path+prefix,n)!=n)return -EIO;
+    }
+    return 0;
+}
 static void mark_incomplete(Handle *h){
     COUNT(t_errors,1);
     // The name is the durable blocking key. The relative path is a
     // private diagnostic hint only. Never use it to clear a record.
     int layer=h->layer==hot?0:1;
-    char item[80],proc[64],path[PATH_MAX];
+    char item[80];
     snprintf(item,sizeof item,"incomplete-%d-%llu",layer,(unsigned long long)h->ino);
     int f=openat(statefd,item,O_WRONLY|O_NOFOLLOW|O_CREAT|O_EXCL,0600);
     if(f>=0){
-        snprintf(proc,sizeof proc,"/proc/self/fd/%d",h->fd);
-        ssize_t len=readlink(proc,path,sizeof path);
-        size_t prefix=strlen(base[layer]);
-        if(len>(ssize_t)prefix && len<(ssize_t)sizeof path &&
-           !memcmp(path,base[layer],prefix) && path[prefix]=='/'){
-            ssize_t n=len-(ssize_t)prefix;
-            if(write(f,path+prefix,n)!=n)SEAL();
-        }
+        if(write_hint(f,h))SEAL();
         if(fsync(f)||fsync(statefd))SEAL();
         close(f);
     }else if(errno!=EEXIST)SEAL();
@@ -857,9 +865,13 @@ static uint64_t cold_reserve=1ULL<<30;
 #include "mover.h"
 static void *work(void *arg){
     (void)arg;
-    time_t next=time(NULL)+interval, report=time(NULL)+300;
+    time_t next=time(NULL)+interval, report=time(NULL)+300, prune=0;
     while(!atomic_load(&quitting)){
         if(atomic_load(&blocked))break;
+        if(time(NULL)>=prune){
+            prune=time(NULL)+86400;
+            prune_notices(time(NULL));
+        }
         if(telemetry&&time(NULL)>=report){
             emit_stats();report=time(NULL)+300;
         }

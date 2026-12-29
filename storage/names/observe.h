@@ -3,6 +3,7 @@
 // /run/samba (tmpfs). No packet bodies, user names or non-test filenames.
 #include <sys/file.h>
 #include <time.h>
+#include "smbd/globals.h"
 #define TRACE_CFG "/run/samba/save-window"
 #define TRACE_OUT "/run/samba/save-events"
 struct trace_scope {
@@ -99,6 +100,19 @@ static int trace_close(vfs_handle_struct *h,files_struct *fsp)
 {
     uint64_t id=fsp->fnum,mid=fsp->mid;
     bool report=!fsp->fsp_flags.is_pathref;
+    // Samba reaches this hook before the FUSE handle is released. Do not
+    // treat ordinary closes, file size or a successful flush as completion
+    // evidence. The client might never have sent its intended final size.
+    if (report && fsp->fsp_flags.modified && !fsp->fsp_flags.is_directory &&
+        fsp->conn && fsp->conn->sconn && fsp->conn->sconn->client &&
+        !smbXsrv_client_valid_connections(fsp->conn->sconn->client)) {
+        int saved=errno;
+        int fd=fsp_get_io_fd(fsp);
+        unsigned int notice=1;
+        if (fd>=0 && ioctl(fd,TN_UPLOAD_LOST,&notice)<0)
+            DBG_WARNING("TierFS upload notice unavailable (%d)\n",errno);
+        errno=saved;
+    }
     int rc=SMB_VFS_NEXT_CLOSE(h,fsp);
     if(report)trace_event(h,"fdclose",NULL,trace_parent(fsp),NULL,NULL,mid,id,
                          0,0,0,0,0,rc?errno:0);

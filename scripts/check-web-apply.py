@@ -143,6 +143,17 @@ if(!answer.apply.pending)throw Error('not queued');
                        (int(x['flags'],16)&2048) for x in events)
             assert all('快速保存.docx' not in x['path'] for x in events)
             print('PASS scoped observation',len(events),'events')
+            sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
+                    '-e','SAVE_FIXTURE=disposable',os.environ['TEST_WIN_CLIENT'],'python3','-Bu','-'],
+                   input=(repo/'scripts/smb-interruption.py').read_bytes(),env=env,timeout=30,check=True)
+            for _ in range(50):
+                alerts=json.loads(docker('exec',cid(),'python3','-B','/storage/upload_state.py'))
+                if alerts.get('Photos',{}).get('interrupted'):break
+                time.sleep(.1)
+            assert alerts=={'Photos':dict(interrupted=1,incomplete=0,expired=0)},alerts
+            for filename in ('graceful.bin','interrupted.bin'):
+                assert (root/'cache/MiniNAS/Photos'/filename).stat().st_size==1048576
+            print('PASS one flushed SMB upload closed normally, one lost its transport')
         def smb(tool,*args):
             r=sp.run(['docker','run','--rm','-i','--network','container:'+cid(),'-e','PASSWD',
                       client,tool,'//127.0.0.1/Photos',*args,'-U','editor'],

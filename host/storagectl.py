@@ -340,8 +340,10 @@ def cli():
     for k in ['status','metrics','start','stop','maintain','recover','tick','apply-web','serve-web']:sub.add_parser(k)
     sub.add_parser('approve').add_argument('revision',type=int)
     sub.add_parser('backup').add_argument('--name')
-    check=sub.add_parser('verify-write')
-    for field in ['name','slot','relative','sha256']:check.add_argument(field)
+    for action in ('verify-write','verify-upload'):
+        check=sub.add_parser(action)
+        for field in ['name','slot','relative','sha256']:check.add_argument(field)
+        if action=='verify-upload':check.add_argument('bytes',type=int)
     sub.add_parser('move-online')
     for k in ['versions','restore']:
         cmd=sub.add_parser(k)
@@ -412,9 +414,10 @@ def cli():
     current=bound(cfg['bindings'])
     for k,identity in binding['uuids'].items():
         require(cfg['bindings'][k]['uuid']==identity and current[k]['online'],'missing volume: '+k)
-    if action=='verify-write':
-        require(not run('ps','-q','files',capture=True),'stop SMB first')
-        worker(action,args.name,args.slot,args.relative,args.sha256)
+    if action in ('verify-write','verify-upload'):
+        require(not run('ps','-q','files',*active(ctl),capture=True),'stop SMB and storage views first')
+        extra=[str(args.bytes)] if action=='verify-upload' else []
+        worker(action,args.name,args.slot,args.relative,args.sha256,*extra)
         return
     if action in ('versions','restore'):
         require(not run('ps','-q','files',capture=True),'stop SMB before version maintenance')

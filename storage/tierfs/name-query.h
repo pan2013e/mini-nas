@@ -12,3 +12,6 @@
 // spelling. Does not change access, file identity or lock handling.
 #define TN_FILE_ALIAS _IOW(0xB7, 0x43, char[256])
 #define TN_FILE_MATCH 0x5450
+
+// A modified SMB handle closed after losing all transports. Advisory only.
+#define TN_UPLOAD_LOST _IOW(0xB7, 0x44, unsigned int)

@@ -25,6 +25,21 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def temporary_upload(name, info, now):
+    # A suffix is a reason to wait, never evidence of a short write.
+    return (name.lower().endswith(('.part', '.partial', '.crdownload', '.download', '.tmp'))
+            and now - max(info.st_mtime, info.st_ctime) < 86400)
+
+
+def upload_hold(state, ino, now):
+    try:
+        item = (state / ('interrupted-0-' + str(ino))).lstat()
+    except FileNotFoundError:
+        return False
+    require(stat.S_ISREG(item.st_mode) and item.st_nlink == 1, 'invalid upload notice')
+    return now - item.st_mtime < 86400
+
+
 def due(row, zone, last_success, now=None):
     if row['mode'] != 'stage':
         return False
@@ -237,6 +252,12 @@ def move_offline(base, row, bindings, *, quiesced=False, settle=600, reserve=2**
                         state/('incomplete-'+str(info.st_ino)),
                         state.parent/('incomplete-'+str(info.st_ino)))):
                         counts['unsafe'] = counts.get('unsafe',0)+1
+                        continue
+                    if upload_hold(state,info.st_ino,time.time()):
+                        counts['interrupted']=counts.get('interrupted',0)+1
+                        continue
+                    if temporary_upload(item,info,time.time()):
+                        counts['temporary']=counts.get('temporary',0)+1
                         continue
                     if companion_exists(src,dst,item):
                         result=pair(row,'/'+'/'.join(parts+[item]),settle) if pair else 'unpaired'

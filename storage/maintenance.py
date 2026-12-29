@@ -75,7 +75,7 @@ def check_state(plan,bindings,initialize=False):
                     os.read(fd,65)==expected.encode(),'wrong TierFS binding')
 
 
-def verify_write(row,bindings,slot,relative,expected):
+def verify_write(row,bindings,slot,relative,expected,size=None):
     """Called only under the offline write lock. Require an independent digest."""
     parts=relative.split('/')
     require(all(x not in ('','.','..') for x in parts) and len(parts)<=65,'invalid relative path')
@@ -94,17 +94,29 @@ def verify_write(row,bindings,slot,relative,expected):
         fd=stack.enter_context(opened(parts[-1],READ,directory))
         info=os.fstat(fd)
         require(info.st_dev==dev and stat.S_ISREG(info.st_mode) and info.st_nlink==1,'not a regular file')
-        marker=state/('incomplete-'+str(slots.index(slot))+'-'+str(info.st_ino))
-        require(stat.S_ISREG(marker.lstat().st_mode),'invalid marker')
+        suffix=str(slots.index(slot))+'-'+str(info.st_ino)
+        markers=[]
+        for prefix in ('incomplete-', 'interrupted-'):
+            marker=state/(prefix+suffix)
+            try:record=marker.lstat()
+            except FileNotFoundError:continue
+            require(stat.S_ISREG(record.st_mode) and record.st_nlink==1,'invalid marker')
+            markers.append((marker,snapshot(record)))
+        if size is None:
+            require(any(m.name.startswith('incomplete-') for m,_ in markers),'no write marker')
+        else:
+            require(re.fullmatch('[0-9]{1,20}',size) and int(size)==info.st_size,'size mismatch')
         require(digest(fd).hex()==expected,'content mismatch; retaining marker')
         guard(bindings)
         require(snapshot(info)==snapshot(os.fstat(fd))==
                 snapshot(os.stat(parts[-1],dir_fd=directory,follow_symlinks=False)),'file changed')
         os.fsync(fd)
-        marker.unlink()
+        for marker,identity in markers:
+            require(snapshot(marker.lstat())==identity,'marker changed')
+        for marker,_ in markers:marker.unlink()
         with opened(state) as d:
             os.fsync(d)
-        print('Original checksum matched; cleared one write marker')
+        print('Original checksum matched. Cleared markers:',len(markers))
 
 
 def offline_pair(bindings,row,path,settle):
@@ -125,6 +137,7 @@ def offline_pair(bindings,row,path,settle):
     code=int(result.strip())
     if code==0:return 'moved'
     if -code in (errno.EMLINK,errno.ENOENT):return 'unpaired'
+    if -code==errno.EINPROGRESS:return 'interrupted'
     if -code==errno.EAGAIN:return 'recent'
     if -code==errno.EEXIST:return 'conflict'
     if -code in (errno.EPERM,errno.EACCES,errno.EBUSY,errno.EOPNOTSUPP,errno.ENODATA,errno.E2BIG,errno.ERANGE):
@@ -180,7 +193,7 @@ def main(argv):
       if(normalized.some((r,i)=>r.name!==rows[i].name || r.target!==rows[i].target || r.target==='auto')) process.exit(2);
     """],check=True)
     check_state(plan,bindings,initialize=argv==['prepare'])
-    if argv and argv[0] in ('maintain','backup','reconcile','verify-write'):
+    if argv and argv[0] in ('maintain','backup','reconcile','verify-write','verify-upload'):
         from tiercheck import pending
         for state in STATE.glob('tierfs-*'):
             issues=pending(state)
@@ -188,7 +201,7 @@ def main(argv):
                 print('Warning: partial-write markers retained; copies may be incomplete',file=sys.stderr)
             if argv!=['reconcile'] or bindings.get('stageDriver')!='tierfs':
                 require(all(i=='incomplete write' for i in issues),'resolve TierFS journal first')
-    if len(argv)==5 and argv[0]=='verify-write':
+    if (len(argv)==5 and argv[0]=='verify-write') or (len(argv)==6 and argv[0]=='verify-upload'):
         row=next(r for r in plan['shares'] if r['name']==argv[1])
         verify_write(row,bindings,*argv[2:])
         return

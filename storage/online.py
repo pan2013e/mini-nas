@@ -11,7 +11,7 @@ import stat
 import sys
 import time
 from maintenance import ROOT, STATE, POLICY, guard
-from mover import DIRECTORY, READ, opened, metadata, move_file, require, companion_exists
+from mover import temporary_upload, DIRECTORY, READ, opened, metadata, move_file, require, companion_exists
 
 
 class Busy(Exception):
@@ -103,7 +103,7 @@ def tier_transfer(row, bindings, counts, settle):
     endpoint = str(STATE / ('tierfs-' + key) / 'move.sock')
     skipped = {errno.EBUSY:'busy', errno.EAGAIN:'changed', errno.ENOENT:'changed',
                errno.EEXIST:'conflict', errno.EMLINK:'unpaired', errno.EPERM:'unsafe',
-               errno.ENODATA:'unsafe', errno.EOPNOTSUPP:'metadata', errno.E2BIG:'metadata',
+               errno.EINPROGRESS:'interrupted', errno.ENODATA:'incomplete', errno.EOPNOTSUPP:'metadata', errno.E2BIG:'metadata',
                errno.ERANGE:'unsafe', errno.EACCES:'unsafe'}
     last = time.monotonic()
 
@@ -153,7 +153,10 @@ def tier_transfer(row, bindings, counts, settle):
                 continue
             if (os.path.lexists(STATE/('tierfs-'+key)/('incomplete-0-'+str(info.st_ino))) or
                 os.path.lexists(STATE/('tierfs-'+key)/('incomplete-'+str(info.st_ino)))):
-                counts['unsafe'] += 1
+                counts['incomplete'] += 1
+                continue
+            if temporary_upload(name,info,time.time()):
+                counts['temporary'] += 1
                 continue
             if settle and time.time() - max(info.st_mtime,info.st_ctime) < settle:
                 counts['recent'] += 1
@@ -202,7 +205,7 @@ def transfer(row, bindings, *, settle=600, pace=None):
     counts=dict(moved=0,busy=0,recent=0,conflict=0,changed=0,unsafe=0,bytes=0)
     guard(bindings)
     if bindings.get('stageDriver')=='tierfs':
-        counts.update(pairs=0,unpaired=0,metadata=0,directorySidecars=0)
+        counts.update(pairs=0,unpaired=0,metadata=0,directorySidecars=0,incomplete=0,interrupted=0,temporary=0)
         return tier_transfer(row, bindings, counts, settle)
     require(bindings.get('stageDriver','unionfs')=='unionfs','unknown storage driver')
     view=View(name)
