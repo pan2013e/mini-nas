@@ -104,12 +104,9 @@ def validate(ctl,q,old):
 import { validate } from './app/shares.mjs';
 import fs from 'node:fs';
 const plan=JSON.parse(fs.readFileSync(0,'utf8'));
-process.stdout.write(JSON.stringify(validate(plan.shares,Number(process.argv[1]))));
+process.stdout.write(JSON.stringify(validate(plan.shares)));
 """
-    settings=ctl.read(ctl.ROOT/'local/console.json')
-    if (ctl.ROOT/'data/settings.json').is_file():
-        settings.update(ctl.read(ctl.ROOT/'data/settings.json'))
-    rows=subprocess.check_output(['node','--input-type=module','-e',code,str(settings['cacheGiB'])],
+    rows=subprocess.check_output(['node','--input-type=module','-e',code],
         input=json.dumps(obj).encode(),cwd=ctl.ROOT,stderr=subprocess.DEVNULL,timeout=10)
     ctl.require(json.loads(rows)==obj['shares'],'bad proposal')
     return json.dumps(dict(revision=obj['revision'],shares=json.loads(rows)),ensure_ascii=False).encode()
@@ -204,8 +201,6 @@ def start(ctl,cfg,plan,binding,prepare):
     if not plan['shares']:return []
     run(ctl,cfg,'run','--rm','-T','--no-deps','--pull','never','maintenance',
         'prepare' if prepare else 'verify-ready',timeout=180)
-    from app_views import start_views
-    start_views(ctl,cfg)
     if not any(r['exportSMB'] for r in plan['shares']):return []
     verify(ctl,cfg,binding)
     run(ctl,cfg,'up','--no-build','--pull','never','-d','--wait','--wait-timeout','300',
@@ -242,7 +237,7 @@ def message(error):
 
 
 def runtime_image(cfg):
-    return 'mini-nas-storage:runtime'+('-names' if cfg.get('tierNameHints') else '')
+    return 'mini-nas-storage:direct'
 
 
 def local_candidate(old, new):
@@ -251,7 +246,7 @@ def local_candidate(old, new):
     if not rows or len(updated)!=len(rows)+1 or updated[:-1]!=rows:
         return False
     item=updated[-1]
-    return not item.get('dockerAccess') and item.get('exportSMB') is False and item.get('mode') in ('ssd','direct') and not item.get('replica')
+    return not item.get('dockerAccess') and item.get('exportSMB') is False and item.get('mode')=='direct' and not item.get('replica')
 
 
 def prepare_addition(ctl,cfg,plan,binding,spec):
@@ -261,7 +256,7 @@ def prepare_addition(ctl,cfg,plan,binding,spec):
         return {k:v for k,v in b.items() if k not in ('approvedRevision','planHash','pins')}
     key=plan['shares'][-1]['name'].casefold()
     if (not local_candidate(json.dumps(prior),plan) or fixed(current)!=fixed(binding) or
-            current['stageDriver']!='tierfs' or ctl.read(ctl.RUN/'files.json')!=spec or
+            current.get('driver')!='direct' or ctl.read(ctl.RUN/'files.json')!=spec or
             key in current['pins'] or binding['pins']!={**current['pins'],key:binding['pins'][key]}):
         return None
     verify(ctl,cfg,current)
@@ -338,8 +333,6 @@ def process(ctl,cfg):
                     mark('interrupted','切换中断，等待连接空闲后恢复。')
                     return
                 run(ctl,cfg,'stop','files',timeout=65)
-            from app_views import stop_views
-            stop_views(ctl,cfg)
             for f,raw in zip(config,original):put(f,raw.encode())
             if saved['running']:
                 start(ctl,cfg,ctl.read(config[1]),ctl.read(config[2]),False)
@@ -407,21 +400,19 @@ def process(ctl,cfg):
             return
         ctl.require(request(inbox)==q and old==contents(ctl.PLAN),'stale request')
         mark('switching','正在应用策略并检查文件服务。')
-        from app_views import active,stop_views
-        atomic(txn,dict(request=q,running=had or bool(active(ctl)),original=[contents(f).decode() for f in config]))
+        atomic(txn,dict(request=q,running=had,original=[contents(f).decode() for f in config]))
         if had:
             if reason:=busy_reason(ctl,cfg):
                 put(txn,b'')
                 mark('waiting',reason)
                 return
             run(ctl,cfg,'stop','files',timeout=65)
-        stop_views(ctl,cfg)
         atomic(reserved,dict(stateRef=binding['stateRef'],pins=binding['pins']))
         ctl.publish(plan,binding,spec)
         put(ctl.PLAN,raw)
         published=start(ctl,cfg,plan,binding,True)
         expected={r['name'] for r in plan['shares'] if r['exportSMB']}
-        remember(ctl.RUN,bool(published or active(ctl)) and cfg.get('autoRecover') is True)
+        remember(ctl.RUN,bool(published) and cfg.get('autoRecover') is True)
         if set(published)==expected:
             mark('done',('已应用，SMB 共享已就绪。' if published else '已应用，未开放 SMB。'),published)
         else:

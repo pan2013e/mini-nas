@@ -66,8 +66,6 @@ export function defaults(base) {
   const {
     name,
     desktop,
-    cacheName,
-    cacheGiB,
     timeZone,
     icons = {},
     shortcuts,
@@ -75,8 +73,6 @@ export function defaults(base) {
   return {
     name,
     desktop,
-    cacheName,
-    cacheGiB,
     timeZone,
     icons,
     shortcuts,
@@ -88,12 +84,10 @@ export function defaults(base) {
     refreshSeconds: 4,
   };
 }
-export function options(base, source, used = 0) {
+export function options(base, source) {
   const {
     name,
     desktop,
-    cacheName,
-    cacheGiB,
     timeZone,
     icons,
     shortcuts,
@@ -111,18 +105,6 @@ export function options(base, source, used = 0) {
   );
   check(!desktop || base.desktop, "此设备未开放远程桌面。");
   check(Number.isInteger(revision) && revision >= 0, "版本无效");
-  check(
-    Number.isInteger(cacheGiB) &&
-      cacheGiB >= Math.max(used, 1) &&
-      cacheGiB <= base.cacheGiB,
-    "预算不可低于已分配量或超过部署上限。",
-  );
-  check(
-    typeof cacheName === "string" &&
-      cacheName.length <= 48 &&
-      cacheName.length > 0,
-    "缓存卷名称无效",
-  );
   check(typeof timeZone === "string" && timeZone.length > 0, "请选择时区");
   check(
     Number.isInteger(refreshSeconds) &&
@@ -180,8 +162,6 @@ export function options(base, source, used = 0) {
     autoConsoleBackup: source.autoConsoleBackup === true,
     name: name.trim(),
     desktop,
-    cacheName,
-    cacheGiB,
     timeZone,
     icons,
     shortcuts,

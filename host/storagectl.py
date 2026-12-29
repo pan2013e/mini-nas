@@ -93,14 +93,14 @@ def place(rows, available, pinned):
         seen.add(key)
         if key in pinned:
             require(pinned[key].get('name')==name,'share spelling changed or unverified')
-        target='cache' if row['mode']=='ssd' else row.get('target','disk1')
+        require(row['mode']=='direct','migrate legacy storage before approval')
+        target=row.get('target','disk1')
         if target=='auto':
             target=pinned.get(key,{}).get('target')
             if target is None:
                 candidates=[k for k in ('disk1','disk2') if available.get(k,{}).get('online')]
                 require(candidates,'no data volume')
                 target=max(candidates,key=lambda k:available[k]['free'])
-            require(target!='cache','manual migration required')
         require(target in SLOTS,'invalid slot')
         row['target']=target
         second=None
@@ -110,7 +110,7 @@ def place(rows, available, pinned):
             second=pinned.get(key,{}).get('secondary') or max(choices,key=lambda k:available[k]['free'])
             require(second in choices,'secondary unavailable')
             row['secondary']=second
-        for k in {target,second,'cache' if row['mode']=='stage' else None}-{None}:
+        for k in {target,second}-{None}:
             require(available.get(k,{}).get('online') and available[k]['free']>reserve,'offline or low space: '+k)
         entry=dict(name=name,target=target,mode=row['mode'],secondary=second or pinned.get(key,{}).get('secondary'))
         if key in pinned:
@@ -137,9 +137,7 @@ def manifest(cfg, slots, use_view, replicas, *, isolated=False):
             dict(type='volume',source='file_state',target='/work')]
     for k in sorted(slots):
         common.append(mount(Path(cfg['bindings'][k]['mount'])/'MiniNAS','/volumes/'+k))
-    names=cfg.get('tierNameHints',False)
-    require(type(names) is bool,'invalid tierNameHints')
-    target='runtime-names' if names else 'runtime'
+    target='direct'
     base=dict(image='mini-nas-storage:'+target,build=dict(context=str(ROOT/'storage'),target=target),
               init=True,mem_limit='768m',pids_limit=180,security_opt=['no-new-privileges:true'],
               labels={'mini-nas.protected':'true','dev.orbstack.domains':''},restart='no',
@@ -155,13 +153,11 @@ def manifest(cfg, slots, use_view, replicas, *, isolated=False):
              mount(ROOT/'accounts/smb.conf','/etc/samba/smb.conf',True)],ports=ports,
              command=['sh','-ec','exec 9>/work/write.lock; flock -n 9; exec node /storage/storage.mjs'],
              stop_grace_period='45s',
-             environment={'STORAGE_PROFILE':'approved','UNIFIED_VIEW':'1' if use_view else '0'},
+             environment={'STORAGE_PROFILE':'approved'},
              networks=['files_only'],healthcheck={'test':['CMD','smbcontrol','smbd','ping'],'interval':'15s','timeout':'5s','retries':3,'start_period':'240s'})
     views=int(cfg.get('_viewCount',0))
     if views:
         smb.update(pids_limit=180+12*views,mem_limit=str(768+16*views)+'m')
-    if slots:
-        smb.update(devices=['/dev/fuse'],cap_add=['SYS_ADMIN'])
     worker=dict(base,network_mode='none',read_only=True,
                 volumes=common+([mount(KEY,'/key/password',True)] if replicas else []),
                 entrypoint=['flock','-n','/work/write.lock','python3','-B','/storage/maintenance.py'],
@@ -241,10 +237,9 @@ def build_approval(cfg, revision, raw, *, web=False):
     slots=set() if plan['shares'] else set(previous['uuids'])
     for r in plan['shares']:
         slots.add(r['target'])
-        if r['mode']=='stage': slots.add('cache')
         if r.get('replica'): slots.add(r['secondary'])
         if r['name'].casefold() not in known:
-            for k in ([r['target'],'cache'] if r['mode']=='stage' else [r['target']]):
+            for k in [r['target']]:
                 unused.setdefault(k,[]).append(r['name'])
     check_roots(cfg,slots,unused,probe=bound)
     settings=read(ROOT/'local/console.json')
@@ -252,34 +247,18 @@ def build_approval(cfg, revision, raw, *, web=False):
         settings.update(read(ROOT/'data/settings.json'))
     from zoneinfo import ZoneInfo
     ZoneInfo(settings['timeZone'])
-    cap=settings['cacheGiB']
-    require(type(cap) is int and 0<cap<=read(ROOT/'local/console.json')['cacheGiB'],'invalid cache limit')
-    require(sum(row['size'] for row in plan['shares'])<=cap,'invalid cache limit')
     binding=dict(approvedRevision=revision,pins=pins,planHash=hashlib.sha256(raw).hexdigest(),
-                 cacheGiB=cap,timeZone=settings['timeZone'],volumes={k:ids[k]['token'] for k in slots},
+                 driver="direct",timeZone=settings['timeZone'],volumes={k:ids[k]['token'] for k in slots},
                  uuids={k:ids[k]['uuid'] for k in slots})
-    rate=cfg.get('moveMiB',64)
-    require(type(rate) is int and 1<=rate<=1024,'invalid moveMiB')
-    binding['moveMiB']=rate
-    default_driver=previous.get('stageDriver','unionfs') if previous else 'tierfs'
-    driver=cfg.get('stageDriver',default_driver)
-    require(driver in ('tierfs','unionfs'),'invalid stageDriver')
-    telemetry=cfg.get('tierTelemetry',True)
-    require(type(telemetry) is bool,'invalid tierTelemetry')
-    idle=cfg.get('settleSeconds',600)
-    require(type(idle) is int and 1<=idle<=86400,'invalid online idle time')
-    binding.update(stageDriver=driver,tierTelemetry=telemetry,settleSeconds=idle)
     replica=any(r.get('replica') for r in plan['shares'])
     if replica:
         require(KEY.is_file() and not KEY.is_symlink() and not KEY.stat().st_mode & 0o077 and
                 KEY.stat().st_size>=32,'provide private secrets/replica.key and keep another copy offline')
-    spec=manifest(dict(cfg,_viewCount=sum(bool(r['exportSMB']) for r in plan['shares'])),slots,any(r['mode']=='stage' and r['exportSMB'] for r in plan['shares']),replica)
+    spec=manifest(dict(cfg,_viewCount=sum(bool(r['exportSMB']) for r in plan['shares'])),slots,False,replica)
     ref=state_ref(cfg['project'],fresh=not previous and not reserved)
     require(previous.get('stateRef',ref)==ref and reserved.get('stateRef',ref)==ref,
             'state volume replaced')
     binding['stateRef']=ref
-    from app_views import extend
-    extend(ROOT,plan,binding,spec)
     return plan,binding,spec
 
 
@@ -296,39 +275,6 @@ def approve(cfg, revision):
     print('Approved',revision,{r['name']:(r['target'],r.get('secondary')) for r in plan['shares']})
 
 
-def metrics(cfg):
-    """Read the last snapshot in the approved running container. No mount or flush."""
-    if not (RUN/'files.json').is_file():
-        return {'status':'not-approved'}
-    if not read(POLICY/'bindings.json').get('tierTelemetry'):
-        return {'status':'disabled'}
-    if not subprocess.check_output(command(cfg,'ps','-q','files'),timeout=10).strip():
-        return {'status':'stopped'}
-    raw=subprocess.check_output(command(cfg,'exec','-T','files','python3','-B','-c',"""
-import hashlib,json,os,stat
-from pathlib import Path
-results={}
-for name in json.loads(Path('/run/samba/published.json').read_text()):
-    key=hashlib.sha256(name.encode()).hexdigest()
-    if not Path('/run/samba/tier-'+key).is_mount():continue
-    path=Path('/work/tierfs-'+key)/'metrics.json'
-    try:
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-    except FileNotFoundError:
-        results[name]=None
-        continue
-    with os.fdopen(fd,'rb') as f:
-        st=os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size>=768:
-            raise ValueError('invalid snapshot')
-        sample=json.loads(f.read(768))
-    fields='version at reads writes written attributes lists open direct moves moved skipped errors sealed'
-    results[name]={k:v for k,v in sample.items() if k in fields.split() and type(v) is int}
-print(json.dumps(results))
-"""),timeout=15)
-    return {'status':'running','snapshots':json.loads(raw)}
-
-
 def cli():
     os.umask(0o077)
     parser=argparse.ArgumentParser()
@@ -337,14 +283,9 @@ def cli():
     bindcmd.add_argument('slot',choices=SLOTS)
     bindcmd.add_argument('path')
     bindcmd.add_argument('uuid')
-    for k in ['status','metrics','start','stop','maintain','recover','tick','apply-web','serve-web']:sub.add_parser(k)
+    for k in ['status','start','stop','recover','tick','apply-web','serve-web']:sub.add_parser(k)
     sub.add_parser('approve').add_argument('revision',type=int)
     sub.add_parser('backup').add_argument('--name')
-    for action in ('verify-write','verify-upload'):
-        check=sub.add_parser(action)
-        for field in ['name','slot','relative','sha256']:check.add_argument(field)
-        if action=='verify-upload':check.add_argument('bytes',type=int)
-    sub.add_parser('move-online')
     for k in ['versions','restore']:
         cmd=sub.add_parser(k)
         cmd.add_argument('slot',choices=SLOTS[:2])
@@ -352,9 +293,6 @@ def cli():
     args=parser.parse_args()
     cfg=read(CONFIG) if CONFIG.exists() else {}
     action=args.action
-    if action=='metrics':
-        print(json.dumps(metrics(cfg),indent=2,ensure_ascii=False))
-        return
     if action=='status':
         print(json.dumps(bound(cfg.get('bindings',{})),indent=2))
         return
@@ -395,16 +333,13 @@ def cli():
         if capture:return subprocess.check_output(a,text=True).strip()
         subprocess.run(a,check=True)
     def worker(*cmd):run('run','--no-deps','--rm','maintenance',*cmd)
-    from app_views import active,start_views,stop_views,service
-    ctl=sys.modules[__name__]
     if action=='stop':
         remember(RUN, False)
         run('stop','files')
-        stop_views(ctl,cfg)
         return
     if action=='approve':
         if (RUN/'files.json').exists():
-            require(not run('ps','-q','files',*active(ctl),capture=True),'stop file service before approving')
+            require(not run('ps','-q','files',capture=True),'stop file service before approving')
         approve(cfg,args.revision)
         return
     binding=read(POLICY/'bindings.json')
@@ -414,11 +349,6 @@ def cli():
     current=bound(cfg['bindings'])
     for k,identity in binding['uuids'].items():
         require(cfg['bindings'][k]['uuid']==identity and current[k]['online'],'missing volume: '+k)
-    if action in ('verify-write','verify-upload'):
-        require(not run('ps','-q','files',*active(ctl),capture=True),'stop SMB and storage views first')
-        extra=[str(args.bytes)] if action=='verify-upload' else []
-        worker(action,args.name,args.slot,args.relative,args.sha256,*extra)
-        return
     if action in ('versions','restore'):
         require(not run('ps','-q','files',capture=True),'stop SMB before version maintenance')
         worker(action,args.slot,*([args.snapshot] if action=='restore' else []))
@@ -438,38 +368,28 @@ def cli():
     if action in ('start','recover'):
         require(not run('ps','-q','files',capture=True),'already running')
         remember(RUN, False)
-        if action=='start':
-            run('build','files')
-            verify()
-        else:
-            verify()
-            worker('reconcile')
+        verify()
         worker('prepare' if action=='start' else 'verify-ready')
-        start_views(ctl,cfg)
         if any(r['exportSMB'] for r in read(POLICY/'shares.json')['shares']):
             start()
         remember(RUN, cfg.get('autoRecover') is True)
         return
     running=run('ps','-q','files',capture=True)
     rows=read(POLICY/'shares.json')['shares']
-    views=active(ctl)
-    published=bool(views and run('ps','-q',*views,capture=True))
     def backup(name=None):
         require(any(r.get('replica') and (not name or r['name']==name) for r in rows),
                 'no approved backup selection')
         if running:
             from storage_apply import busy_reason, IDLE_SECONDS
-            reason=busy_reason(ctl,cfg)
+            reason=busy_reason(sys.modules[__name__],cfg)
             if reason and (RUN/'smb-idle.json').exists():
                 time.sleep(IDLE_SECONDS)
-                reason=busy_reason(ctl,cfg)
+                reason=busy_reason(sys.modules[__name__],cfg)
             require(not reason, reason)
             run('stop','files')
-        if published:stop_views(ctl,cfg)
         try:
             worker('backup',*([name] if name else []))
         finally:
-            if published:start_views(ctl,cfg)
             if running:start()
     if action=='backup':
         backup(args.name)
@@ -479,56 +399,15 @@ def cli():
             verify()
             def guarded_start():
                 # Do not create vanished folders or erase ambiguous copies.
-                if not published:
-                    worker('verify-ready')
-                start_views(ctl,cfg)
+                worker('verify-ready')
                 start()
             if resume(RUN, bool(running), guarded_start):
                 return
         from storage_jobs import execute_request
         if execute_request(ROOT,binding['approvedRevision'],backup):
             return
-    if action in ('tick','move-online'):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-        # One bounded, aggregate-only sample from the shared state volume.
-        # Never open the contents of a data volume to paint the dashboard.
-        if binding.get('stageDriver')=='tierfs' and (running or published):
-            try:
-                owner='files' if running else next(v for v in views if run('ps','-q',v,capture=True))
-                data=subprocess.check_output(command(cfg,'exec','-T',owner,'python3','-B',
-                    '/storage/upload_state.py'),timeout=12,text=True,stderr=subprocess.DEVNULL)
-                alerts=json.loads(data)
-                require(isinstance(alerts,dict),'invalid upload status')
-                atomic(RUN/'uploads.json',dict(at=int(time.time()),planHash=binding['planHash'],alerts=alerts))
-            except (ValueError,RuntimeError,OSError,StopIteration,subprocess.SubprocessError):
-                print('Upload status unavailable',file=sys.stderr)
-        now=datetime.now(ZoneInfo(binding['timeZone']))
-        eligible=[r for r in rows if r['mode']=='stage' and (r['exportSMB'] or r.get('dockerAccess'))]
-        if not eligible or (action=='tick' and not any(r['hour']<=now.hour for r in eligible)):
-            return
-        workers={service(r['name']) if r.get('dockerAccess') else 'files' for r in eligible}
-        fcntl.flock(lock,fcntl.LOCK_UN)
-        result={}
-        for name in sorted(workers):
-            raw=run('exec','-T',name,'python3','-B','/storage/online.py',
-                    'tick' if action=='tick' else 'now',capture=True)
-            result.update(json.loads(raw))
-        if not result:return
-        atomic(RUN/'last-move.json',dict(at=int(now.timestamp()),revision=binding["approvedRevision"],result=result))
-        print(json.dumps(result,ensure_ascii=False))
         return
-    require(action=='maintain','unknown action')
-    if running:run('stop','files')
-    if published:stop_views(ctl,cfg)
-    try:
-        worker('maintain')
-    finally:
-        if running or published:
-            verify()
-            worker('reconcile')
-            if published:start_views(ctl,cfg)
-            if running:start()
+    raise ValueError('unknown action')
 
 
 if __name__=='__main__':

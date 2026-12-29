@@ -52,7 +52,7 @@ const path = require("node:path");
         used: 1e9,
         storage: {
           slots: {
-            cache: { online: true, free: 28 * 2 ** 30, size: 32 * 2 ** 30 },
+            disk1: { online: true, free: 28 * 2 ** 30, size: 32 * 2 ** 30 },
           },
           disks: [
             {
@@ -210,21 +210,11 @@ const path = require("node:path");
       await page.click("#name");
       await page.fill("#name", "家庭照片");
       await page.selectOption("#diskTarget", "disk2");
-      await page.selectOption("#mode", "ssd");
-      assert(await page.isHidden("#targetField"));
-      await page.selectOption("#mode", "stage");
-      assert(await page.isVisible("#schedule"));
-      assert(await page.isHidden("#threshold"));
+      assert(await page.isVisible("#targetField"));
+      assert.equal(await page.locator("#mode,#allocated,#threshold,#cacheGiB").count(),0);
       await page.check("#exportSMB");
       await page.waitForSelector("#members select");
-      assert.equal(await page.inputValue("#minFreeGiB"), "4");
-      assert.match(await page.innerText("#routeHint"), /5 GiB/);
-      await page.fill("#minFreeGiB","32");
-      assert.equal(await page.locator("#minFreeGiB").evaluate(e=>e.checkValidity()),false);
-      await page.fill("#minFreeGiB","8");
-      assert.match(await page.innerText("#routeHint"), /9 GiB/);
       await page.uncheck("#exportSMB");
-      assert(await page.isHidden("#threshold"));
       await page.click("#edit .primary");
       await page.waitForSelector("#policies .shareRow");
       assert.match(await page.innerText("#policies"), /数据盘 2/);
@@ -308,18 +298,13 @@ const path = require("node:path");
       await page.click('[data-scope="docker"]');
       assert.equal(await page.locator("#list .tile").count(), 1);
       assert.equal(await page.locator("#list .nativeService").count(), 0);
-      host.storage.tasks = { revision: plan.revision, ready:true, backup:"expired",
-        uploadWatch:true, uploads:{Team:{interrupted:2,incomplete:1,expired:3}},
-        moved:{Team:{moved:4,temporary:2,interrupted:1,incomplete:1}} };
+      host.storage.tasks = { revision: plan.revision, ready:true, backup:"expired" };
       await page.goto("https://storage.test/storage");
       await page.waitForSelector("#fileTaskStatus");
       assert.match(await page.innerText("#fileTaskStatus"), /已过期，未执行/);
-      assert.match(await page.innerText("#fileUploadStatus"), /Team.*写入失败 1.*断线待核验 2.*暂留到期 3/);
-      assert.match(await page.innerText("#fileMoveStatus"), /上次转存 4.*临时文件暂留 2/);
-      host.storage.tasks.uploads={};
       plan.apply={state:"idle",pending:false};
       await page.reload();
-      await page.waitForSelector("#fileUploadStatus",{state:"hidden"});
+
       await page.waitForSelector("#shareRollout");
       await page.click("#new");
       assert.equal(await page.innerText("#edit .primary"),"保存并应用");
@@ -387,9 +372,9 @@ const path = require("node:path");
           ["web","worker","db"].map(service=>({...status.containers[0],name:project+"-"+service+"-1",project,service})));
         plan.apply.published=["家庭照片","影片"];
         plan.shares=[
-          {name:"家庭照片",mode:"stage",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:16,minFreeGiB:4,hour:2},
+          {name:"家庭照片",mode:"direct",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:16,minFreeGiB:4,hour:2},
           {name:"影片",mode:"direct",exportSMB:true,target:"disk1",rw:"editor",ro:"family",size:0},
-          {name:"应用数据",mode:"ssd",exportSMB:false,target:"cache",size:8},
+          {name:"应用数据",mode:"direct",exportSMB:false,target:"disk1",size:8},
         ];
         for (const [route,filename,selector] of [["dashboard","dashboard","#simpleShares"],["storage","folders","#policies"]]){
           await page.goto("https://storage.test/"+route);

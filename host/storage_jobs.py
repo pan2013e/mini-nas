@@ -45,15 +45,7 @@ def task_state(root, guard):
             state,stamp='unknown',None
     if state=='running' and now-status.get('time',0)>86400:
         state='unknown'
-    moved=read(root/'storage-runtime/last-move.json')
-    sample=read(root/'storage-runtime/uploads.json')
-    uploads=None
-    if (sample.get('planHash')==policy['planHash'] and type(sample.get('at')) is int and
-        -5<=now-sample['at']<=720 and isinstance(sample.get('alerts'),dict)):
-        uploads=sample['alerts']
-    return dict(revision=rev, ready=online and enabled, backup=state,
-                uploads=uploads,uploadWatch=policy.get('stageDriver')=='tierfs',
-                backupAt=stamp,moved=moved.get('result',{}) if moved.get('revision')==rev else {})
+    return dict(revision=rev, ready=online and enabled, backup=state, backupAt=stamp)
 
 
 def execute_request(root, revision, backup):

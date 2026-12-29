@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
-from mover import mounted, opened, require
+from volume_guard import mounted, opened, require
 
 
 class Replicas:
@@ -13,14 +13,13 @@ class Replicas:
         require(self.key.is_file() and self.key.stat().st_size >= 32, 'missing replica key')
 
     def volume(self, slot):
-        require(slot in ('disk1','disk2','cache'), 'unknown slot')
+        require(slot in ('disk1','disk2'), 'unknown slot')
         path = self.base / slot
         with opened(path) as fd:
             mounted(fd, self.volumes[slot])
         return path
 
     def run(self, slot, *args):
-        require(slot != 'cache', 'no cache repositories')
         path = self.volume(slot) / '.versions'
         require(not path.is_symlink(), 'invalid repository')
         return subprocess.check_output(['restic','--no-cache','--password-file',str(self.key),
@@ -31,8 +30,7 @@ class Replicas:
         require(row['replica'] is True and re.fullmatch(r'[^\W_][\w -]{0,47}',name),
                 'bad replica plan')
         slots = [row['target']]
-        if row['mode']=='stage':
-            slots.append('cache')
+        require(row['mode']=='direct','expected direct storage')
         second = row['secondary']
         require(second in ('disk1','disk2') and second not in slots and
                 len(set(self.volumes.values()))==len(self.volumes), 'replica must be independent')

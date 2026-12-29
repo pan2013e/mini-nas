@@ -6,12 +6,9 @@ export function config(c) {
     !c ||
     typeof c.name !== "string" ||
     !c.name.trim() ||
-    typeof c.desktop !== "boolean" ||
-    !Number.isInteger(c.cacheGiB) ||
-    c.cacheGiB < 1 ||
-    !safeName(c.cacheName)
+    typeof c.desktop !== "boolean"
   )
-    throw Error("Check console name, desktop and cache settings");
+    throw Error("Check console name and desktop settings");
   new Intl.DateTimeFormat("en", { timeZone: c.timeZone });
   if (
     !Array.isArray(c.allow) ||

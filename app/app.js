@@ -423,8 +423,6 @@ const tools = admin({
     previous = "";
     schedule(ui.refreshSeconds);
     $("desktop").hidden = !ui.desktop;
-    $("allocated").max = $("size").max = ui.cacheGiB;
-    put("zone", ui.timeZone);
     document
       .querySelectorAll(".machineName")
       .forEach((e) => (e.textContent = ui.name));
@@ -438,8 +436,6 @@ function customize(v) {
     .querySelectorAll(".machineName")
     .forEach((e) => (e.textContent = settings.name));
   $("desktop").hidden = !settings.desktop;
-  $("allocated").max = $("size").max = settings.cacheGiB;
-  put("zone", settings.timeZone);
   addresses = v.network.hosts;
   const key = JSON.stringify([
     v.shortcuts,
@@ -992,7 +988,7 @@ function storage(v) {
         bar = el("progress", ""),
         meta = el("div", "", "row"),
         title = el("b", d.name);
-      title.prepend(icon(d.name === settings.cacheName ? "zap" : "hard-drive"));
+      title.prepend(icon("hard-drive"));
       const known=d.total>0&&Number.isFinite(d.free);
       bar.max=known?d.total:1;
       bar.value=known?d.total-d.free:0;
@@ -1002,7 +998,7 @@ function storage(v) {
       meta.append(
         el(
           "small",
-          d.name === settings.cacheName ? "SSD 缓存" : "系统盘",
+          "系统盘",
         ),
         el("small", "可用 " + gi(d.free) + " / " + gi(d.total) + " GiB"),
       );
@@ -1010,21 +1006,7 @@ function storage(v) {
       return card;
     }),
   );
-  if (
-    settings.cacheMounted &&
-    !v.disks.some((d) => d.name === settings.cacheName)
-  )
-    $("disks").append(el("small", "未检测到缓存卷"));
 }
-function budget(p) {
-  return p.shares.reduce((a, r) => a + r.size, 0);
-}
-const targetName = (r) =>
-  r.mode === "direct"
-    ? diskLabel(r)
-    : r.mode === "ssd"
-      ? "仅缓存"
-      : "缓存 → " + diskLabel(r);
 function diskLabel(r) {
   if (r.target === "auto") return "自动选盘";
   return r.target === "disk2"
@@ -1034,33 +1016,18 @@ function diskLabel(r) {
       : "硬盘";
 }
 let memberRequest = 0;
-function describeDocker(v) {
-  return {apps:"应用独立目录",ro:"整目录只读",rw:"整目录可读写"}[v] || "";
-}
 function describeAccess(r) {
   return [
     r.exportSMB && r.rw ? "读写 " + r.rw : "",
     r.exportSMB && r.ro ? "只读 " + r.ro : "",
-    r.dockerAccess ? "Docker " + describeDocker(r.dockerAccess) : "",
+    r.dockerAccess==="apps" ? "应用专用" : "",
   ].filter(Boolean).join(" · ") || "未共享";
 }
-function accessHint() {
-  const value=$("dockerAccess").value;
-  $("exportSMB").disabled=value==="apps";
-  $("dockerAccess").querySelector('[value="apps"]').disabled=$("exportSMB").checked;
-  put("dockerAccessHint",value==="apps"
-    ? "每个容器只能访问自己的子目录。"
-    : value ? "容器需在服务页单独授权，不受 SMB 账号权限限制。"
-    : "");
-  showThreshold();
-}
-$("dockerAccess").onchange=accessHint;
 function toggleExport(row = {}) {
-  accessHint();
+  $("exportSMB").disabled=plan.shares[index]?.dockerAccess==="apps";
   const active = $("exportSMB").checked,
     request = ++memberRequest;
   $("accessMembers").hidden = !active;
-  showThreshold();
   $("edit").querySelector(".primary").disabled = active;
   put("alert", "");
   if (active) tools.members(row, () => memberRequest === request);
@@ -1078,11 +1045,7 @@ function shareRows(p, compact) {
         title,
         el(
           "span",
-          targetName(r) +
-            (!compact && r.mode !== "direct" ? " · " + r.size + " GiB" : "") +
-            (!compact && r.mode === "stage"
-              ? " · 每日 " + String(r.hour).padStart(2, "0") + ":00"
-              : ""),
+          diskLabel(r),
         ),
       );
       if (!compact)
@@ -1172,10 +1135,10 @@ async function refresh(snapshot = null) {
 
     put("smb", v.smb ? "SMB 已开启" : "SMB 未开启");
     put(
-      "budgetMini",
+      "folderCount",
       v.plan.unavailable
         ? "无法读取目录策略"
-        : "缓存预算　" + budget(v.plan) + " / " + settings.cacheGiB + " GiB",
+        : v.plan.shares.length + " 个目录",
     );
     if (!$("overview").hidden) {
       const job=v.host?.storage?.check, summary=$("diskSummary");
@@ -1231,7 +1194,6 @@ const pages = {
 };
 const sections = {
   "/settings/general": "general",
-  "/settings/storage": "resources",
   "/settings/services": "links",
   "/settings/docker": "appearance",
   "/settings/network": "net",
@@ -1529,7 +1491,7 @@ function drawDrives(host) {
   const volumes = $("volumeList");
   volumes?.replaceChildren();
   for (const [key, slot] of Object.entries(info?.slots || {})) {
-    const name = { disk1: "数据盘 1", disk2: "数据盘 2", cache: "SSD 缓存" }[
+    const name = { disk1: "数据盘 1", disk2: "数据盘 2" }[
       key
     ];
     const row = el("div", "", "row driveLine");
@@ -1634,21 +1596,7 @@ let backupQueuedUntil = 0;
 function drawFileTasks(status) {
   if (!$("fileTasks") || !plan) return;
   const selected = plan.shares.filter((r) => r.replica);
-  const notices = [];
-  if (status?.revision === plan.revision && status.uploadWatch) {
-    if (!status.uploads) notices.push("写入状态暂不可用");
-    for (const [name, info] of Object.entries(status.uploads ?? {})) {
-      const reasons = [];
-      if (info.incomplete) reasons.push(`写入失败 ${info.incomplete}，请核对原件`);
-      if (info.interrupted) reasons.push(`断线待核验 ${info.interrupted}，缓存暂留 24 小时`);
-      if (info.expired) reasons.push(`暂留到期 ${info.expired}，完整性未确认`);
-      if (reasons.length) notices.push([name, ...reasons].join(" · "));
-    }
-  }
-  $("fileUploadStatus").hidden = !notices.length;
-  put("fileUploadStatus", notices.join(" / "));
-  $("fileTasks").hidden =
-    !notices.length && !selected.length && !plan.shares.some((r) => r.mode === "stage");
+  $("fileTasks").hidden = !selected.length;
   const approved = status?.revision === plan.revision && status?.ready;
   const label = Date.now() < backupQueuedUntil ? "pending" : status?.backup;
   $("fileBackup").disabled =
@@ -1670,30 +1618,6 @@ function drawFileTasks(status) {
         : selected.length +
           " 个目录可备份" +
           (note[label] ? " · " + note[label] : ""),
-  );
-  const moves = approved ? Object.values(status.moved ?? {}) : [];
-  const sum = (k) => moves.reduce((s, m) => s + (m[k] || 0), 0);
-  // In use or just modified files are retried on the next run by themselves.
-  const later = sum("busy") + sum("recent") + sum("changed");
-  const blocked = [
-    ["conflict", "同名冲突"],
-    ["unpaired", "附属文件不完整"],
-    ["metadata", "属性不兼容"],
-    ["incomplete", "写入或同步失败"],
-    ["unsafe", "无法安全移动"],
-    ["unpublished", "目录未就绪"],
-  ].filter(([k]) => sum(k)).map(([k, text]) => text + " " + sum(k));
-  put(
-    "fileMoveStatus",
-    moves.length
-      ? "上次转存 " +
-          sum("moved") +
-          " 个文件" +
-          (later ? " · 占用或近期变更 " + later : "") +
-          (sum("interrupted") ? " · 断线暂留 " + sum("interrupted") : "") +
-          (sum("temporary") ? " · 临时文件暂留 " + sum("temporary") : "") +
-          (blocked.length ? " · 需检查：" + blocked.join("、") : "")
-      : "",
   );
 }
 if ($("fileBackup"))
@@ -1763,8 +1687,7 @@ function drawApplication(){
   if(job.proposal){
     if(!job.proposal.length)list.append(el("p","移除全部目录策略并停止共享，文件会保留。"));
     for(const r of job.proposal){
-      const schedule=r.mode==="stage"?" · 每日 "+String(r.hour).padStart(2,"0")+":00":"";
-      list.append(el("p",r.name+" · "+targetName(r)+" · "+describeAccess(r)+schedule));
+      list.append(el("p",r.name+" · "+diskLabel(r)+" · "+describeAccess(r)));
     }
     for(const r of plan.shares){
       if(!job.proposal.some(x=>x.name===r.name))list.append(el("p",r.name+" · 移除策略，文件保留"));
@@ -1789,79 +1712,22 @@ if($("withdrawShare"))$("withdrawShare").onclick=()=>submitApplication(true);
 function draw() {
   drawFileTasks(null);
   $("config").hidden = true;
-  const total = budget(plan);
-  put("budget", "已分配 " + total + " / " + settings.cacheGiB + " GiB");
-  $("allocated").value = total;
   shareRows(plan, false);
   drawApplication();
 }
 $("new").onclick = () => edit(-1);
-for (let n = 0; n < 24; n++)
-  $("hour").add(new Option(String(n).padStart(2, "0") + ":00", n));
-function showThreshold() {
-  const input = $("minFreeGiB");
-  if (!input) return;
-  const enabled = $("mode").value === "stage" && ($("exportSMB").checked || !!$("dockerAccess").value);
-  $("threshold").hidden = !enabled;
-  input.disabled = !enabled;
-  input.required = enabled;
-  if (!enabled) return;
-  const n = input.valueAsNumber;
-  put(
-    "routeHint",
-    !input.validity.valid
-      ? "请填写 0 到 " + input.max + " 的整数。"
-      : n === 0
-        ? "缓存满时写入可能失败。"
-        : "缓存剩余不超过 " +
-          n +
-          " GiB 时，新文件直接写入硬盘，恢复到 " +
-          (n + Math.min(n / 4, 1)) +
-          " GiB 后再写入缓存。",
-  );
-}
-if ($("minFreeGiB")) $("minFreeGiB").oninput = showThreshold;
-$("mode").onchange = () => {
-  put(
-    "modeHint",
-    {
-      direct: "适合媒体、归档和备份。",
-      ssd: "适合应用数据。缓存写满后无法继续写入，重要数据请另外备份。",
-      stage: "每天定时移入硬盘，使用中的文件会跳过。",
-    }[$("mode").value],
-  );
-  if ($("targetField"))
-    $("targetField").hidden = !plan.diskTargets || $("mode").value === "ssd";
-  $("cap").hidden = $("mode").value === "direct";
-  $("schedule").hidden = $("mode").value !== "stage";
-  showThreshold();
-};
 function edit(i) {
   if(plan?.apply?.pending)return notify("正在等待应用。可以先取消等待再修改。");
   index = i;
   const r = plan.shares[i] || {};
-  for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
+  for (let id of ["name", "rw", "ro"])
     $(id).value = r[id] ?? "";
-  $("size").value = r.size || Math.min(4, settings.cacheGiB);
-  $("hour").value = r.hour ?? 3;
-  if ($("minFreeGiB")) {
-    const max = Math.max(0, settings.cacheGiB - 1);
-    $("minFreeGiB").max = max;
-    $("minFreeGiB").value =
-      r.mode === "stage"
-        ? (r.minFreeGiB ?? 0)
-        : Math.min(
-            max,
-            Math.max(1, Math.min(4, Math.floor(settings.cacheGiB / 8))),
-          );
-  }
-  $("mode").value = r.mode || "direct";
+  $("targetField").hidden = !plan.diskTargets;
   if ($("diskTarget"))
     $("diskTarget").value = ["disk2", "auto"].includes(r.target)
       ? r.target
       : "disk1";
   if ($("replica")) $("replica").checked = r.replica === true;
-  $("mode").onchange();
   $("del").hidden = i < 0;
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
   put("alert", "");
@@ -1869,12 +1735,11 @@ function edit(i) {
   $("shareEditHelp").hidden=!integrated||i<0;
   $("edit").querySelector(".primary").textContent=integrated?"保存并应用":"保存草稿";
   $("del").textContent="移除策略";
-  for(const key of ["name","mode","diskTarget"]){
+  for(const key of ["name","diskTarget"]){
     if($(key))$(key).disabled=integrated&&i>=0;
   }
   guardForm($("edit"));
   $("editor").showModal();
-  $("dockerAccess").value = r.dockerAccess || "";
   $("exportSMB").checked = r.exportSMB === true;
   toggleExport(r);
 }
@@ -1898,19 +1763,14 @@ async function save(remove) {
     index,
     remove,
     exportSMB: $("exportSMB").checked,
-    dockerAccess: $("dockerAccess").value,
+    mode: "direct",
   };
-  for (let id of ["name", "rw", "ro", "mode", "hour", "size"])
+  for (let id of ["name", "rw", "ro"])
     data[id] = $(id).value;
   try {
-    if ($("diskTarget") && plan.diskTargets && data.mode !== "ssd")
+    if ($("diskTarget") && plan.diskTargets)
       data.target = $("diskTarget").value;
     if ($("replica")) data.replica = $("replica").checked;
-    if ($("minFreeGiB"))
-      data.minFreeGiB =
-        (data.exportSMB || data.dockerAccess) && data.mode === "stage"
-          ? $("minFreeGiB").valueAsNumber
-          : 0;
     if (!data.exportSMB) data.rw = data.ro = "";
     const next=await api("save", data);
     if(generation!==routing)return;

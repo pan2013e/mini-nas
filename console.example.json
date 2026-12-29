@@ -1,8 +1,6 @@
 {
   "name": "Home Server",
   "desktop": false,
-  "cacheGiB": 32,
-  "cacheName": "SMB-Cache",
   "timeZone": "UTC",
   "shortcuts": [],
   "icons": {},

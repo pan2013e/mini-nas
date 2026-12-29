@@ -43,16 +43,16 @@ export function cancel(id){
   persist(inbox+"/cancel.json",{id});
   return shareView();
 }
-export function retry(data,limit){
+export function retry(data){
   const current=load();
   if(data.revision!==current.revision)throw Error("目录已变更，请刷新后重试。");
   const q=read(request);
   if(data.retry){
     if(data.retry!==q?.id||q.base!==digest())throw Error("原策略已改变，请重新编辑。");
-    return {revision:current.revision+1,shares:validate(q.plan.shares,limit)};
+    return {revision:current.revision+1,shares:validate(q.plan.shares)};
   }
   if(!current.shares.length)throw Error("请先新建目录。");
-  return {revision:current.revision+1,shares:validate(current.shares,limit)};
+  return {revision:current.revision+1,shares:validate(current.shares)};
 }
 export function enqueue(next){
   const prev=application();

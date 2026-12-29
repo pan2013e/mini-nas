@@ -499,7 +499,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       m[key] = $(key).checked;
   }
   function populate() {
-    const { ui, cap, network } = model;
+    const { ui, network } = model;
     monitors(ui.monitoring);
     $("machineName").value = ui.name;
     document.title = ui.name + " · 管理中心";
@@ -507,8 +507,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       "timeZone",
       "refreshSeconds",
       "sessionHours",
-      "cacheName",
-      "cacheGiB",
     ])
       $(k).value = ui[k];
     $("desktopOn").checked = ui.desktop;
@@ -529,11 +527,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
         ? "仍在使用初始密码，请尽快修改。"
         : "",
     );
-    $("cacheGiB").max = cap;
-    put(
-      "cacheHint",
-      "最多 " + cap + " GiB。仅用于规划，不预留空间。",
-    );
     $("linkRows").replaceChildren();
     ui.shortcuts.forEach(linkRow);
     dockerRows();
@@ -541,7 +534,6 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     $("tailIP").value = network.tail || "";
     $("hosts").value = network.hosts.join("\n");
     $("hostUid").value = model.uid;
-    $("cachePath").value = model.cachePath;
     dirty = false;
     $("apply").classList.remove("primary");
   }
@@ -619,8 +611,8 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       ui.skipRoutineReauth=$("skipRoutineReauth").checked;
       if ($("autoConsoleBackup"))
         ui.autoConsoleBackup = $("autoConsoleBackup").checked;
-      for (const k of ["timeZone", "cacheName"]) ui[k] = $(k).value.trim();
-      for (const k of ["refreshSeconds", "sessionHours", "cacheGiB"])
+      for (const k of ["timeZone"]) ui[k] = $(k).value.trim();
+      for (const k of ["refreshSeconds", "sessionHours"])
         ui[k] = Number($(k).value);
       ui.shortcuts = Array.from($("linkRows").children, (x) => {
         const [name, port, path, icon] = Array.from(
@@ -645,8 +637,7 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
     const ip = (x) =>
       /^\d{1,3}(\.\d{1,3}){3}$/.test(x) &&
       x.split(".").every((n) => Number(n) <= 255);
-    const cache = $("cachePath").value,
-      tail = $("tailIP").value,
+    const tail = $("tailIP").value,
       lan = $("bindIP").value,
       uid = $("hostUid").value;
     if (
@@ -655,17 +646,15 @@ export function admin({ $, put, el, api, icon, applied, stepUp, routinePrompt, e
       (tail && !ip(tail)) ||
       !/^\d+$/.test(uid) ||
       !hosts.length ||
-      hosts.some((h) => !/^([a-z0-9.-]+)(:\d{1,5})?$/.test(h)) ||
-      !/^([.]\/|\/)[\p{L}\p{N}_. /-]*$/u.test(cache)
+      hosts.some((h) => !/^([a-z0-9.-]+)(:\d{1,5})?$/.test(h))
     )
-      return message("prefResult", "请检查绑定地址、主机名或目录格式。", true);
+      return message("prefResult", "请检查绑定地址和主机名。", true);
     const content =
       [
         "MAC_UID=" + uid,
         "LAN_IP=" + lan,
         "TAIL_IP=" + tail,
         "CONSOLE_HOSTS=" + hosts.join(","),
-        "CACHE_STATS=" + cache,
       ].join("\n") + "\n";
     const a = el("a", "");
     a.href = URL.createObjectURL(new Blob([content]));

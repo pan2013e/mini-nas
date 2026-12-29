@@ -41,7 +41,6 @@ const approvedProbe = x => settings.shortcuts.some(s => x.port===s.port &&
 let ui = configured ? options(settings,{
   ...configured,
   desktop:settings.desktop && configured.desktop,
-  cacheGiB:Math.min(settings.cacheGiB,configured.cacheGiB),
   shortcuts:configured.shortcuts.filter(approvedProbe),
 }) : defaults(settings);
 const monitorFile = "/settings/monitoring.json";
@@ -55,7 +54,6 @@ try {
 const ops = new Operations("/data", ui.monitoring);
 const publicSettings = () => ({
   ...ui,
-  cacheMounted: process.env.CACHE_STATS_ENABLED !== "./stats",
 });
 let checking = false;
 const hosts = (process.env.CONSOLE_HOSTS || "")
@@ -315,26 +313,10 @@ async function status() {
     localChecks(),
   ]);
   const disks = [];
-  for (const [path, name] of [
-    ["/stats/host", "内置 SSD"],
-    ["/stats/cache", ui.cacheName],
-  ]) {
-    try {
-      const m = fs.statfsSync(path);
-      if (
-        path.endsWith("cache") &&
-        (process.env.CACHE_STATS_ENABLED === "./stats" ||
-          m.blocks * m.bsize !== settings.cacheGiB * 1073741824)
-      )
-        continue;
-      disks.push({
-        kind: path.endsWith("cache") ? "cache" : "system",
-        name,
-        total: m.blocks * m.bsize,
-        free: m.bavail * m.bsize,
-      });
-    } catch {}
-  }
+  try {
+    const m = fs.statfsSync("/stats/host");
+    disks.push({kind:"system",name:"内置 SSD",total:m.blocks*m.bsize,free:m.bavail*m.bsize});
+  } catch {}
   return {
     samples,
     notifications: ops.summary(),
@@ -366,11 +348,9 @@ async function status() {
 function preferences() {
   return {
     uid: process.getuid(),
-    cachePath: process.env.CACHE_STATS_ENABLED,
     health: health(),
     ui: publicSettings(),
     approvedProbes:settings.shortcuts,
-    cap: settings.cacheGiB,
     desktopAllowed: settings.desktop,
     network,
     initial: root.initial,
@@ -885,14 +865,9 @@ async function handle(req, res) {
     if (data.revision !== ui.revision)
       return send(409, { error: "设置已更新，请刷新后再试。" });
     try {
-      const drafts = load().shares;
-      if (drafts.some((r) => r.minFreeGiB && r.minFreeGiB >= data.cacheGiB))
-        return send(400, { error: "请先调低目录的缓存直写阈值。" });
-      const used = drafts.reduce((n, r) => n + r.size, 0);
       const next = options(
         settings,
         { skipRoutineReauth:ui.skipRoutineReauth, ...data, revision: ui.revision + 1 },
-        used,
       );
       next.monitoring = rules(data.monitoring ?? ui.monitoring);
       if (!next.desktop) trust.reset();
@@ -968,7 +943,6 @@ async function handle(req, res) {
           200,
           await broker("/preview", {
             shares: load().shares.filter((r) => r.exportSMB),
-            limit: ui.cacheGiB,
           }),
         );
       const web=webShares;
@@ -978,13 +952,13 @@ async function handle(req, res) {
       const members=users.map(u=>u.login);
       pending = null;
       if(web!==deployment.enabled())throw Error("存储配置已变更，请刷新后重试。");
-      if(!web)return send(200,update(data,ui.cacheGiB,members));
+      if(!web)return send(200,update(data,members));
       if(url==="/save"&&!data.remove&&data.index>=0&&load().shares[data.index]?.name!==data.name)
         throw Error("现有目录不能通过编辑策略重命名。");
-      const next=url==="/files/apply"?deployment.retry(data,ui.cacheGiB):propose(data,ui.cacheGiB,members);
+      const next=url==="/files/apply"?deployment.retry(data):propose(data,members);
       const shares=next.shares.filter(r=>r.exportSMB);
       if(shares.length){
-        const preview=await broker("/preview",{shares,limit:ui.cacheGiB});
+        const preview=await broker("/preview",{shares});
         if(preview.omitted.length)throw Error("以下目录没有可用账号，请修改授权或关闭共享："+preview.omitted.join("、"));
       }
       if(!active(id,req))return send(401,{});

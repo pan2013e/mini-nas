@@ -1,6 +1,6 @@
 // Standalone Samba worker. No web endpoint, Docker
 // socket, implicit exports, host paths from the browser or disk creation.
-import { nameHints, checkLease, readGuard, view, beginScan, confirmViews, unmountViews } from "./views.mjs";
+import { checkLease, readGuard } from "./views.mjs";
 import fs from "node:fs";
 import { networkInterfaces } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
@@ -82,17 +82,12 @@ export function compile(
       bindings.approvedRevision === plan.revision,
     "unapproved policy revision",
   );
-  check(
-    Number.isInteger(bindings.cacheGiB) && bindings.cacheGiB > 0,
-    "invalid budget",
-  );
-  const rows = validate(plan.shares, bindings.cacheGiB);
+  const rows = validate(plan.shares);
   const active = [];
   const paths = new Map(),
     seen = new Set(),
     fingerprints = new Map();
   for (const row of rows.filter((r) => r.exportSMB)) {
-    if (options.excluded?.has(row.name)) continue;
     const filter = (value) =>
       value
         .split(", ")
@@ -101,11 +96,6 @@ export function compile(
     const rw = filter(row.rw),
       ro = filter(row.ro);
     if (!rw && !ro) continue;
-    // Do not publish half the namespace while the merged view is unverified.
-    check(
-      row.mode !== "stage" || options.union,
-      "staged SMB requires a verified unified view",
-    );
     const root = base + "/" + row.target;
     const id = bindings.volumes[row.target];
     if (!fingerprints.has(row.target)) {
@@ -113,32 +103,7 @@ export function compile(
       seen.add(id);
       fingerprints.set(row.target, volume(root, id));
     }
-    let path = directory(root, row.name);
-    if (row.mode === "stage") {
-      const cache = base + "/cache";
-      if (!fingerprints.has("cache")) {
-        check(!seen.has(bindings.volumes.cache), "duplicate cache");
-        seen.add(bindings.volumes.cache);
-        fingerprints.set("cache", volume(cache, bindings.volumes.cache));
-      }
-      const hot = directory(cache, row.name);
-      fingerprints.set("stage:" + row.name, [
-        fs.statSync(hot).ino,
-        fs.statSync(path).ino,
-      ]);
-      path = view(row.name, hot, path, options.create, row.minFreeGiB * 2**30,
-        [bindings.volumes.cache, id], bindings);
-    } else if (options.live && (row.dockerAccess || fs.statSync(path).gid !== 100)) {
-      // OrbStack may map APFS ownership to 0:0 even after chown. Project
-      // *only* the exported folder as group users, retaining its mode bits.
-      fingerprints.set("direct:" + row.name, fs.statSync(path).ino);
-      path = view(row.name, path, null, options.create, 0, [id], bindings);
-    }
-    if (path === null && options.create === "preflight") {
-      options.excluded.add(row.name);
-      console.error("SMB namespace quarantined", JSON.stringify(row.name));
-      continue;
-    }
+    const path = directory(root, row.name);
     const inode = fs.statSync(path);
     const key = inode.dev + ":" + inode.ino;
     check(
@@ -149,7 +114,7 @@ export function compile(
     active.push({ ...row, rw, ro });
   }
   check(active.length > 0, "no authorized shares");
-  const config = render(active, bindings.cacheGiB)
+  const config = render(active)
     .replace(
       "[global]",
       `[global]
@@ -171,15 +136,12 @@ export function compile(
       (_, name) =>
         "  path = " +
         paths.get(name).path +
-        (nameHints && paths.get(name).path.startsWith("/run/samba/tier-")
-          ? "\n  vfs objects = tiernames\n  smbd:sharedelay = 18000" : "") +
         "\n  force group = users\n  force create mode = 0660\n  force directory mode = 0770",
     );
   return { config, published: active.map(r=>r.name), signature: JSON.stringify([[...fingerprints], [...paths]]) };
 }
 
 const live = process.env.STORAGE_PROFILE === "approved";
-const excluded = new Set();
 
 // A local-only addition never changes Samba's namespace. The host may be
 // between atomic writes to the plan, binding and lease. Select a complete
@@ -206,7 +168,6 @@ function readPolicy(read, create) {
   throw Error("no matching approved policy");
 }
 function load(create = false) {
-  beginScan();
   const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
   const { b, plan } = readPolicy(read, create);
   if (live) {
@@ -244,15 +205,7 @@ function load(create = false) {
     }
   }
   const members = identities();
-  const options = {live, create, excluded, union: process.env.UNIFIED_VIEW === "1"};
-  if (create && b.stageDriver === "tierfs") {
-    // Finish all slow tree scans before arming the first short daemon lease.
-    compile(plan, b, members, "/volumes", {...options,create:"preflight"});
-    fs.writeFileSync("/run/samba/quarantine.json", JSON.stringify([...excluded]),
-      {mode:0o600,flag:"wx"});
-    options.create = "mount";
-  }
-  return compile(plan, b, members, "/volumes", options);
+  return compile(plan, b, members, "/volumes", {live});
 }
 
 // A password change alone leaves Samba's existing sessions authenticated.
@@ -328,24 +281,11 @@ function serve() {
   if(live){
     checkLease(JSON.parse(fs.readFileSync("/policy/bindings.json","utf8")),
       readGuard());
-    confirmViews();
     fs.writeFileSync("/run/samba/local-add-v1", "1", {mode:0o600,flag:"wx"});
     fs.writeFileSync("/run/samba/published.json", JSON.stringify(published),
       {mode:0o600,flag:"wx"});
   }
-  const child = spawn(
-    "capsh",
-    [
-      "--drop=cap_sys_admin",
-      "--shell=/bin/sh",
-      "--",
-      "-c",
-      "exec smbd -F --no-process-group -s /run/samba/verified.conf",
-    ],
-    {
-      stdio: "inherit",
-    },
-  );
+  const child = spawn("smbd", ["-F", "--no-process-group", "-s", file], {stdio:"inherit"});
   const stop = () => {
     clearInterval(credentials);
     clearInterval(watch);
@@ -365,7 +305,7 @@ function serve() {
   const watch = setInterval(() => {
     try {
       const next = load();
-      if (config === next.config && signature === next.signature) return confirmViews();
+      if (config === next.config && signature === next.signature) return;
       console.error("Storage or account signature changed. Closing SMB.");
     } catch (error) {
       const reason = error.path === "/guard/check.json" ? "host approval" :
@@ -375,19 +315,15 @@ function serve() {
     clearInterval(watch);
     stop();
   }, 2000);
-  child.once("exit", async (code) => {
+  child.once("exit", (code) => {
     clearInterval(watch);
     clearInterval(credentials);
-    try {
-      if(!await unmountViews())throw Error("view shutdown timed out");
-      console.log("File views unmounted and drained");
-      process.exitCode = code ?? 0;
-    } catch { console.error("Incomplete view shutdown"); process.exitCode = 1; }
+    process.exitCode = code ?? 0;
   });
 }
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  try { serve(); } catch(e) { await unmountViews(); throw e; }
+  serve();
 }

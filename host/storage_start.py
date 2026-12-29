@@ -46,7 +46,7 @@ def check_roots(cfg, slots, unused=None, probe=bound):
     slots=sorted(slots)
     names={k:(unused or {}).get(k,[]) for k in slots}
     ids=cfg['bindings']
-    require(slots and set(slots)<={'cache','disk1','disk2'},'invalid slots')
+    require(slots and set(slots)<={'disk1','disk2'},'invalid slots')
     for k in slots:
         require(all(n and n not in ('.','..') and '/' not in n for n in names[k]),'bad folder')
     mode=cfg.get('volumeProbe','native')

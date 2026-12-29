@@ -695,7 +695,7 @@ export function serviceTools({
       const usesVolume=t.volume&&!rows.some(x=>x.slot.value==="data");
       native.textContent=usesVolume
         ? "应用数据保存在独立数据卷中。"
-        : !t.mountable||shares.length?"":"要使用共享目录，请先在「存储与共享」中为其开启 Docker 访问。";
+        : !t.mountable||shares.length?"":"目录映射请在应用的 Compose 文件中配置。";
       add.disabled=!t.mountable||!shares.length||rows.length>=8;
       for(const row of rows){
         const s=shares.find(v=>v.name===row.src.value), key=row.slot.value;

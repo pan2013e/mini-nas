@@ -1001,7 +1001,7 @@ SOFTWARE.
               </div>
               <div id="simpleShares"></div>
               <div class="row footnote">
-                <span id="budgetMini"></span><span id="smb"></span>
+                <span id="folderCount"></span><span id="smb"></span>
               </div>
             </article>
           </div>
@@ -1120,20 +1120,11 @@ SOFTWARE.
             <pre id="config" hidden></pre>
           </article>
           <div class="summaryGrid">
-            <div class="box storageSummary">
-              <div class="row">
-                <h2>缓存预算</h2>
-                <small id="budget"></small>
-              </div>
-              <progress max="32" value="0" id="allocated"></progress>
-            </div>
             <div class="box storageSummary" id="fileTasks" hidden>
               <div class="row"><h2>目录维护</h2>
                 <button id="fileBackup" disabled>手动备份</button>
               </div>
               <p id="fileTaskStatus" role="status"></p>
-              <p id="fileMoveStatus"></p>
-              <p id="fileUploadStatus" role="status" hidden></p>
             </div>
           </div>
           <article class="drivePanel" id="drivePanel">
@@ -1184,7 +1175,6 @@ SOFTWARE.
           <div class="prefGrid">
             <aside id="menu">
               <button data-section="general">常规</button
-              ><button data-section="resources">存储与缓存</button
               ><button data-section="links">服务检查</button
               ><button data-section="appearance">Docker 与权限</button
               ><button data-section="net">网络与部署</button>
@@ -1253,24 +1243,6 @@ SOFTWARE.
                   <div id="trustedRows" aria-live="polite"></div>
                 </div>
               </section>
-              <section id="resources" hidden>
-                <h2>存储与缓存</h2>
-                <div class="fields">
-                  <label
-                    >缓存卷显示名<input
-                      autocomplete="off"
-                      id="cacheName"
-                      maxlength="48" /></label
-                  ><label
-                    >缓存预算（GiB）<input
-                      autocomplete="off"
-                      id="cacheGiB"
-                      min="1"
-                      type="number"
-                      aria-describedby="cacheHint"
-                  /><small id="cacheHint"></small></label>
-                </div>
-              </section>
               <section id="links" hidden>
                 <div class="row">
                   <h2>服务检查</h2>
@@ -1327,10 +1299,7 @@ SOFTWARE.
                     >Mac 用户 ID<input
                       autocomplete="off"
                       type="number"
-                      id="hostUid" /></label
-                  ><label
-                    >缓存统计目录<input autocomplete="off" id="cachePath"
-                  /></label>
+                      id="hostUid" /></label>
                 </div>
                 <label
                   >允许的 HTTPS 主机，每行一个<textarea
@@ -1407,7 +1376,7 @@ SOFTWARE.
     <dialog id="editor">
       <form autocomplete="off" id="edit">
         <h2 id="heading">共享策略</h2>
-        <small id="shareEditHelp" hidden>名称、存储策略和磁盘创建后不能更改。</small>
+        <small id="shareEditHelp" hidden>名称和磁盘创建后不能更改。</small>
         <label
           >目录名<input
             readonly
@@ -1418,14 +1387,6 @@ SOFTWARE.
             maxlength="48"
             placeholder="例如 家庭照片"
         /></label>
-        <label
-          >存储策略<select id="mode">
-            <option value="direct">只写入硬盘</option>
-            <option value="ssd">只写入 SSD 缓存</option>
-            <option value="stage">优先写入缓存，定时移入硬盘</option>
-          </select></label
-        >
-        <small id="modeHint"></small>
         <label id="targetField" hidden>目标数据盘
           <select id="diskTarget">
             <option value="disk1">数据盘 1</option>
@@ -1434,38 +1395,11 @@ SOFTWARE.
           </select>
           <small>首次分配后固定磁盘。</small>
         </label>
-        <label id="cap"
-          >缓存预算（GiB）<input
-            autocomplete="off"
-            type="number"
-            min="1"
-            max="32"
-            id="size"
-            value="4"
-        /></label>
-        <div id="threshold" hidden>
-          <label>缓存剩余空间阈值（GiB）
-            <input type="number" id="minFreeGiB" min="0" step="1" autocomplete="off"
-                   aria-describedby="routeHint" />
-          </label>
-          <small id="routeHint" aria-live="polite"></small>
-        </div>
-        <label id="schedule"
-          >每天转存时间（<span id="zone"></span>）<select id="hour"></select
-        ></label>
         <label class="exportToggle"><input type="checkbox" id="replica" />允许手动备份到另一块盘</label>
         <label class="exportToggle"
           ><input type="checkbox" id="exportSMB" />通过 SMB 共享</label
         >
-        <label>Docker 访问
-          <select id="dockerAccess">
-            <option value="">不提供给容器</option>
-            <option value="apps">按应用隔离子目录</option>
-            <option value="ro">整个目录 · 只读</option>
-            <option value="rw">整个目录 · 可读写</option>
-          </select>
-        </label>
-        <small id="dockerAccessHint"></small>
+        <small>Docker 应用通过 Compose 直接映射子目录。SMB 权限仅控制网络访问。</small>
         <div id="accessMembers">
           <h3 class="memberTitle">用户权限</h3>
           <div id="members"></div>

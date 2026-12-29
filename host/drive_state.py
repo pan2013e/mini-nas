@@ -10,7 +10,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-SLOTS = ('disk1', 'disk2', 'cache')
+SLOTS = ('disk1', 'disk2')
 
 
 def atomic(path, obj):
@@ -40,7 +40,7 @@ def match(slot, identity, actual):
             path.name not in ('', '.', '..') and path.is_absolute() and
             actual.get('MountPoint') == str(path) and
             actual.get('FilesystemType') == 'apfs' and
-            actual.get('Internal') is (slot == 'cache') and
+            actual.get('Internal') is False and
             actual.get('WritableVolume') is True and
             uuid.UUID(identity['uuid']) == uuid.UUID(actual['VolumeUUID'])):
         raise ValueError('APFS volume missing or identity mismatch')

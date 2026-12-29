@@ -45,9 +45,9 @@ test('runtime grouping is display only, use actual volume and engine mountpoint'
  assert.equal(volumes([{...volume,Options:{type:'bind'}}],[c])[0].native,false);
 });
 test('SMB permissions and Docker grants are independent and private app data cannot be exported',()=>{
- const a={name:'AppData',mode:'ssd',size:2,exportSMB:false,rw:'',ro:'',dockerAccess:'apps'};
+ const a={name:'AppData',mode:'direct',exportSMB:false,rw:'',ro:'',dockerAccess:'apps'};
  assert.equal(validate([a])[0].dockerAccess,'apps');
  assert.throws(()=>validate([{...a,exportSMB:true,rw:'test'}]));
  assert.throws(()=>validate([{...a,dockerAccess:'bogus'}]));
- assert.equal(validate([{...a,mode:'stage',hour:6,minFreeGiB:2}])[0].minFreeGiB,2);
+ assert.throws(()=>validate([{...a,mode:'stage'}]));
 });

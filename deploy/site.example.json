@@ -5,12 +5,9 @@
   "lanIP": "127.0.0.1",
   "tailIP": "",
   "hosts": ["127.0.0.1:10443"],
-  "cacheStats": "./stats",
   "console": {
     "name": "Home Server",
     "desktop": true,
-    "cacheGiB": 32,
-    "cacheName": "SMB-Cache",
     "timeZone": "UTC",
     "shortcuts": [],
     "icons": {},

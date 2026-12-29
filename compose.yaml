@@ -98,7 +98,6 @@ services:
       CONSOLE_HOSTS: "${CONSOLE_HOSTS:?set CONSOLE_HOSTS}"
       LAN_IP: "${LAN_IP:?set LAN_IP}"
       TAIL_IP: "${TAIL_IP:-}"
-      CACHE_STATS_ENABLED: "${CACHE_STATS:-./stats}"
     depends_on: [broker, accounts]
     mem_limit: 384m
     healthcheck:
@@ -119,12 +118,6 @@ services:
       - users-ipc:/users:ro
       - ./data:/data
       - ./stats:/stats/host:ro
-      - type: bind
-        source: "${CACHE_STATS:-./stats}"
-        target: /stats/cache
-        read_only: true
-        bind:
-          create_host_path: false
       - ipc:/ipc:ro
 
 networks:

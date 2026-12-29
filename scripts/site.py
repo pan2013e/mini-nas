@@ -50,7 +50,6 @@ def valid(path):
     require(obj['lanIP']+':10443' in obj['hosts'],'Add your LAN address and port to hosts')
     if edge['mode']=='managed':
         require(obj['tailIP'] and edge['domain'] in obj['hosts'] and re.fullmatch(r'[a-z0-9][a-z0-9.-]+',edge['domain']),'Set the domain, allowed hosts and Tailnet address')
-    require(re.fullmatch(r'(?:/|\./)[\w./ -]+',obj['cacheStats']) and '..' not in Path(obj['cacheStats']).parts,'Invalid cache path')
     require(not(host['media'] or host['directInput']) or host['clipboard'],'Input and media need clipboard IPC')
     require(host['media'] or not(host['virtualMic'] or host['muteSpeaker'] or host['stableSigning'] or host['displayName']),'Media features require the media agent')
     require(not (host['health'] and edge['mode']=='external'),'Do not overwrite an external health provider')
@@ -72,7 +71,7 @@ def prepare(obj):
     if host['clipboard']:overlays.append('compose.clipboard.yaml')
     if net['mode']=='managed':overlays.append('compose.network.yaml')
     if obj['backup']:overlays.append('compose.backup.yaml')
-    env=dict(COMPOSE_PROJECT_NAME=obj['project'],COMPOSE_FILE=':'.join(overlays),MAC_UID=os.getuid(),LAN_IP=obj['lanIP'],TAIL_IP=obj['tailIP'],CONSOLE_HOSTS=','.join(obj['hosts']),CACHE_STATS=obj['cacheStats'])
+    env=dict(COMPOSE_PROJECT_NAME=obj['project'],COMPOSE_FILE=':'.join(overlays),MAC_UID=os.getuid(),LAN_IP=obj['lanIP'],TAIL_IP=obj['tailIP'],CONSOLE_HOSTS=','.join(obj['hosts']))
     if net['mode']=='managed':env.update(CONSOLE_FQDN=net['domain'],EDGE_BIND=net['bind'])
     for d in ['local','bin','secrets','stats/public']:Path(d).mkdir(parents=True,exist_ok=True)
     save('local/site.json',obj)
@@ -112,7 +111,7 @@ def capture(target):
         host['displayName']=named
     monitor=read('local/monitoring.json') if Path('local/monitoring.json').exists() else {}
     if Path('data/settings.json').exists():monitor=read('data/settings.json').get('monitoring',monitor)
-    result={**example,'project':env.get('COMPOSE_PROJECT_NAME','mini-console'),'lanIP':env['LAN_IP'],'tailIP':env.get('TAIL_IP',''),'hosts':env['CONSOLE_HOSTS'].split(','),'cacheStats':env.get('CACHE_STATS','./stats'),'console':console,'backup':'compose.backup.yaml' in parts,'monitoring':monitor,
+    result={**example,'project':env.get('COMPOSE_PROJECT_NAME','mini-console'),'lanIP':env['LAN_IP'],'tailIP':env.get('TAIL_IP',''),'hosts':env['CONSOLE_HOSTS'].split(','),'console':console,'backup':'compose.backup.yaml' in parts,'monitoring':monitor,
         'network':{'mode':mode,'domain':env.get('CONSOLE_FQDN',''),'bind':env.get('EDGE_BIND','127.0.0.1')}}
     if Path('local/launch.json').is_file():result['launch']=read('local/launch.json')
     if Path('local/site.json').is_file():

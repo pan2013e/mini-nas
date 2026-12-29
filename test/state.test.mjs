@@ -24,19 +24,17 @@ test("Password check and salted scrypt verification", async () => {
   assert.throws(() => passwordCheck("x".repeat(129)));
   assert.throws(() => passwordCheck("Contains a newline\n"));
 });
-test("Web preferences cannot change Docker ceilings or exceed storage budget", () => {
+test("Web preferences cannot change Docker ceilings or restore obsolete cache settings", () => {
   const source = defaults(base);
   const next = options(
     base,
     { ...source, allow: [{ name: "x" }], protectedProjects: [], cacheGiB: 8 },
     8,
   );
-  assert.equal(next.cacheGiB, 8);
+  assert.equal(next.cacheGiB, undefined);
   assert.equal(next.allow, undefined);
   assert.equal(next.protectedProjects, undefined);
   for (const bad of [
-    { cacheGiB: 33 },
-    { cacheGiB: 7 },
     { desktop: true },
     { timeZone: "../fake" },
     { sessionHours: 100 },

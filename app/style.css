@@ -1617,7 +1617,7 @@ main section.row:first-child small {
   color: var(--text);
   font-size: 13px;
 }
-:is(#verifyTip, #opsSummary, #fileMoveStatus, #passHint, #desktopHint, #vaultNote):empty {
+:is(#verifyTip, #opsSummary, #passHint, #desktopHint, #vaultNote):empty {
   display: none;
 }
 #verifyTip {

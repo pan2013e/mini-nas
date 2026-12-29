@@ -11,15 +11,16 @@ export function load() {
     : { revision: 0, shares: [] };
   obj.diskTargets = true;
   obj.shares = obj.shares.map((r) => {
+    check(r.mode === "direct", "发现旧缓存策略，请先在本机迁移数据。");
     const exportSMB = exported(r);
     return {
       name: r.name,
       ...(r.dockerAccess ? {dockerAccess:r.dockerAccess} : {}),
       mode: r.mode,
       replica: r.replica === true,
-      target: r.mode === "ssd" ? "cache" : (r.target ?? "disk1"),
+      target: r.target ?? "disk1",
       size: r.size,
-      minFreeGiB: r.mode === "stage" ? r.minFreeGiB ?? 0 : 0,
+      minFreeGiB: 0,
       hour: r.hour,
       exportSMB,
       rw: exportSMB ? r.rw : "",
@@ -48,7 +49,7 @@ function users(raw) {
   );
   return [...new Set(list)];
 }
-export function validate(rows, limit = 32) {
+export function validate(rows) {
   const names = new Set([
     "global",
     "homes",
@@ -60,7 +61,6 @@ export function validate(rows, limit = 32) {
     "smb-cache",
     "lost+found",
   ]);
-  let sum = 0;
   check(rows.length <= 80, "共享数量过多");
   return rows.map((r) => {
     const name = String(r.name ?? "")
@@ -85,38 +85,18 @@ export function validate(rows, limit = 32) {
         (rw.length || ro.length) && !rw.some((u) => ro.includes(u)),
         "共享时至少授权一个账号，同一账号不能同时读写和只读。",
       );
-    check(["direct", "ssd", "stage"].includes(mode), "缓存模式无效");
-    const target = mode === "ssd" ? "cache" : (r.target ?? "disk1");
+    check(mode === "direct", "仅支持直接写入数据盘。");
+    const target = r.target ?? "disk1";
     check(
-      mode === "ssd" || ["disk1", "disk2", "auto"].includes(target),
+      ["disk1", "disk2", "auto"].includes(target),
       "目标数据盘无效",
     );
     check(
       r.replica === undefined || typeof r.replica === "boolean",
       "副本设置无效",
     );
-    const size = mode === "direct" ? 0 : Number(r.size);
-    check(
-      Number.isInteger(size) &&
-        size >= (mode === "direct" ? 0 : 1) &&
-        size <= limit,
-      `缓存预算为 1 至 ${limit} GiB 的整数`,
-    );
-    sum += size;
-    check(sum <= limit, `合计缓存预算超过 ${limit} GiB`);
-    const minFreeGiB = mode === "stage" && (exportSMB || r.dockerAccess) ? r.minFreeGiB ?? 0 : 0;
-    check(Number.isSafeInteger(minFreeGiB) && minFreeGiB>=0 && minFreeGiB<limit,
-      `缓存直写阈值应为 0 到 ${limit-1} GiB 的整数，0 表示关闭。`);
-    const hour = mode === "stage" ? Number(r.hour) : null;
-    check(
-      mode !== "stage" ||
-        (r.hour !== null &&
-          r.hour !== "" &&
-          Number.isInteger(hour) &&
-          hour >= 0 &&
-          hour <= 23),
-      "转存时间无效",
-    );
+    // Keep the on-disk shape of existing approved, direct-only policies.
+    const size = 0, minFreeGiB = 0, hour = null;
     return {
       name,
       ...(r.dockerAccess ? {dockerAccess:r.dockerAccess} : {}),
@@ -132,7 +112,7 @@ export function validate(rows, limit = 32) {
     };
   });
 }
-export function propose(data, limit = 32, members = []) {
+export function propose(data, members = []) {
   const obj = load(),
     rows = obj.shares;
   check(obj.revision === data.revision, "策略已在其他页面更新，请刷新页面");
@@ -150,12 +130,12 @@ export function propose(data, limit = 32, members = []) {
         (["auto", "disk2"].includes(rows[i]?.target)
           ? rows[i].target
           : "disk1"),
-      dockerAccess: data.dockerAccess ?? rows[i]?.dockerAccess ?? "",
+      dockerAccess: rows[i]?.dockerAccess ?? "",
       replica: data.replica ?? rows[i]?.replica ?? false,
       minFreeGiB: data.minFreeGiB ?? rows[i]?.minFreeGiB ?? 0,
     };
   }
-  const next = { revision: obj.revision + 1, shares: validate(rows, limit) };
+  const next = { revision: obj.revision + 1, shares: validate(rows) };
   for (const row of next.shares) {
     if (
       data.remove === true ||
@@ -167,8 +147,8 @@ export function propose(data, limit = 32, members = []) {
   }
   return next;
 }
-export function update(data, limit = 32, members = []) {
-  const next=propose(data,limit,members);
+export function update(data, members = []) {
+  const next=propose(data,members);
   persist(file, next);
   return { ...next, diskTargets: true };
 }
@@ -187,10 +167,10 @@ function watchVolume(name) {
 }
 
 // Used both for validation and by the isolated SMB runtime.
-export function render(rows, limit = 32) {
+export function render(rows) {
   return (
     "[global]\n  server role = standalone server\n  server min protocol = SMB3_00\n  server signing = mandatory\n  map to guest = Never\n  invalid users = root\n  restrict anonymous = 2\n  load printers = no\n  usershare allow guests = no\n" +
-    validate(rows, limit)
+    validate(rows)
       .filter(exported)
       .map((r) => {
         const ids = [r.rw, r.ro].filter(Boolean).join(", ");
