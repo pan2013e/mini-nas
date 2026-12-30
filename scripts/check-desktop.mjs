@@ -159,7 +159,9 @@ try {
       plan: { shares: [] },
       samples: [],
     };
-    const direct = [];
+    const direct = [], reports=[];
+    const apple=mode==="touch"&&process.env.APPLE_TOUCH;
+    const extended=apple==="native"||apple==="restricted";
     let loginCount = 0;
     let hint = "text";
     let remoteChinese = true;
@@ -203,7 +205,7 @@ try {
           return r.fulfill({ json: { cursor: hint } });
         if (message.op === "inputStatus")
           return r.fulfill({
-            json: { authorized: true, pixelScroll:true, chinese: remoteChinese },
+            json: { authorized: true, pixelScroll:true, chinese: remoteChinese,touch:apple?{id:77,width:W,height:H}:undefined },
           });
         if (message.op === "punctuation" && !remoteChinese)
           return r.fulfill({ json: { chinese: false } });
@@ -280,13 +282,20 @@ try {
         }
         if (stage === 2) {
           stage++;
-          let header = Buffer.alloc(28);
+          assert.equal(chunk[0],apple?0x81:1);
+          let header = Buffer.alloc(extended?50:28);
           header.writeUInt16BE(W);
           header.writeUInt16BE(H, 2);
           header.set([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0], 4);
-          header.writeUInt32BE(4, 20);
-          header.write("Test", 24);
-          ws.send(header);
+          header.writeUInt32BE(header.length-24,20);
+          if(extended){
+            header.writeUInt32BE(apple==="native"?0x52:0x51,26);
+            header[34]=0xee;
+            header[35]=0xff;
+          }
+          header.write("Test",header.length-4);
+          ws.send(header.subarray(0,25));
+          ws.send(header.subarray(25));
           return;
         }
         if (typeof chunk === "string") {
@@ -325,6 +334,7 @@ try {
           if (index === 1) setTimeout(transmit, 300);
           else transmit();
         }
+        if (data[0] === 38) reports.push(data);
         if (data[0] === 4)
           for (let i = 0; i < data.length; i += 8)
             pressed.push([data[i + 1], data.readUInt32BE(i + 4)]);
@@ -334,7 +344,7 @@ try {
             lastPointer = [data.readUInt16BE(i + 2), data.readUInt16BE(i + 4)];
           }
       });
-      ws.send(Buffer.from("RFB 003.008\n"));
+      ws.send(Buffer.from(apple?"RFB 003.889\n":"RFB 003.008\n"));
     });
     await page.goto(url);
     assert.ok(
@@ -814,7 +824,29 @@ try {
       const c = await page.locator("#screen canvas").boundingBox();
       const pad = await page.locator("#touchPad").boundingBox();
       wheels = [];
+      if(apple==="native"){
+        await page.waitForFunction(()=>document.querySelector("#nativeTouchStatus")?.textContent.includes("已协商"));
+        const x=c.x+c.width*.5,y=c.y+c.height*.5;
+        await fingers("touchStart",[x-50,y],[x+50,y]);
+        await fingers("touchMove",[x-75,y],[x+75,y]);
+        await fingers("touchEnd");await wait();
+        assert(!wheels.length&&!direct.length);
+        assert(reports.some(f=>f[21]===2&&f[23]===192&&f[28]===193));
+        assert(reports.every(f=>f.length===78&&f.readUInt32LE(14)===77&&f[20]===9));
+        assert(reports.at(-1)[23]<32);
+        assert.equal((await page.locator("#screen canvas").boundingBox()).width,c.width);
+        await fingers("touchStart",[x,y]);await fingers("touchCancel");await wait();
+        assert((reports.at(-1)[76]&64)!==0);
+        await page.click("#deskOptions");
+        await page.selectOption('select[aria-label="触摸输入"]',"compat");
+        console.log("Apple native reports, multiple contacts, cancel and fallback passed");
+      }else if(apple){
+        assert.match(await page.textContent("#nativeTouchStatus"),/兼容输入/);
+        console.log("Apple fallback",apple);
+      }
+      const n=reports.length;
       await page.touchscreen.tap(c.x + c.width / 4, c.y + c.height / 2);
+      await wait();assert.equal(reports.length,n);
       await wait();
       assert.deepEqual(wheels, [1, 0]);
       assert.ok(

@@ -2,7 +2,7 @@ const localStorage = {
   getItem(key){try{return window.localStorage.getItem(key)}catch{return null}},
   setItem(key,value){try{window.localStorage.setItem(key,value)}catch{}}
 };
-import { desktopTools, textSync } from "./desktop-tools.mjs";
+import { desktopTools, textSync, ContactFrames, touchCapability, matchedTouchDisplay } from "./desktop-tools.mjs";
 // Adapter for the pinned noVNC 1.7 client. The handshake, authentication,
 // and desktop resolution remain unchanged. Input settings are local to this browser.
 import RFB from "/novnc/core/rfb.js";
@@ -276,6 +276,48 @@ export class Desktop extends RFB {
       img.src = url;
       d._renderQPush({ type: "img", img, x, y, width, height });
     };
+  }
+  // Keep noVNC's version selection and authentication intact. Only change
+  // the shared ClientInit after the Mac accepts the normal login.
+  _negotiateProtocolVersion(){
+    if(!this._sock.rQwait("version",12)){
+      const banner=String.fromCharCode(...this._sock.rQpeekBytes(12));
+      this.appleServer=banner==="RFB 003.889\n";
+    }
+    return super._negotiateProtocolVersion();
+  }
+  _initMsg(){
+    if(this._rfbInitState==="ClientInitialisation" && this.appleServer &&
+       navigator.maxTouchPoints && !this.skipTouchInit && !this._viewOnly &&
+       localStorage.getItem("mini-native-touch")!=="compat"){
+      this.touchInit=true;
+      this._sock.sQpush8(0x81);
+      this._sock.flush();
+      this._rfbInitState="ServerInitialisation";
+      return true;
+    }
+    return super._initMsg();
+  }
+  _negotiateServerInit(){
+    if(this.touchInit){
+      const sock=this._sock;
+      if(sock.rQwait("Apple desktop header",24))return false;
+      const bytes=sock.rQpeekBytes(24);
+      const length=new DataView(bytes.buffer,bytes.byteOffset,24).getUint32(20);
+      if(length>4096)return this._fail("Invalid desktop name size");
+      if(sock.rQwait("Apple desktop name",24+length))return false;
+      const name=sock.rQpeekBytes(24+length,false).subarray(24);
+      this.touchSupport=touchCapability(name);
+      if(this.touchSupport==="session")return this._fail("Unexpected session selection");
+      // The binary prefix is not UTF-8. Leave the original span in place so
+      // noVNC consumes exactly this field even with a coalesced first frame.
+      if(this.touchSupport!=="plain")name.fill(32,0,22);
+    }
+    return super._negotiateServerInit();
+  }
+  _resize(width,height){
+    super._resize(width,height);
+    this.touchDisplayChanged?.();
   }
   _handleWheel(ev) {
     if (this._rfbConnectionState !== "connected" || this._viewOnly) return;
@@ -1488,7 +1530,7 @@ function controls(r, anchor) {
     );
   const clearText = textTools(r, button, choice);
   const clearTools = desktopTools(r, hide);
-  const clearTouch = touchControls(r);
+  const clearTouch = touchControls(r,choice);
   choice(
     "鼠标样式",
     [
@@ -2551,7 +2593,7 @@ function videoControls(r, choice, menu, put) {
 
 // Touch phones use a relative pad in the portrait letterbox and absolute
 // positioning on the display. Keep a single pointer in framebuffer units.
-function touchControls(r) {
+function touchControls(r,choice) {
   if (!navigator.maxTouchPoints) return () => {};
   const mobile=mobileClient();
   const viewer = document.getElementById("viewer"),
@@ -2752,12 +2794,130 @@ function touchControls(r) {
     y: (a.clientY + b.clientY) / 2,
     d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
   });
+  // Local toolbar and pad always stay local. Decide once at contact start,
+  // never replay an unfinished native gesture as a click after a mode change.
+  let nativeFrame=null,display=0,checked=0,probeBusy=false,probingTimer;
+  let nativeEnabled=localStorage.getItem("mini-native-touch")!=="compat";
+  let nativeAfter=performance.now()+2200, blocked=false;
+  const touchStatus=document.createElement("small");
+  touchStatus.id="nativeTouchStatus";
+  touchStatus.setAttribute("role","status");
+  document.getElementById("deskFields").append(touchStatus);
+  const selector=choice("触摸输入",[["auto","优先原生 · 实验性"],["compat","兼容 · 鼠标和滚动"]],
+    nativeEnabled?"auto":"compat",value=>{
+      reset();
+      nativeEnabled=value==="auto";
+      localStorage.setItem("mini-native-touch",value);
+      if(nativeEnabled)checkScreen();
+      describe();
+      notice(touchStatus.textContent);
+    });
+  const capable=()=>nativeEnabled && r.touchSupport==="supported" && !r._viewOnly &&
+    !!display && performance.now()-checked<16000 && performance.now()>=nativeAfter;
+  function describe(){
+    const reason=!nativeEnabled?"手动选择":r.skipTouchInit?"扩展中断，已自动回退":
+      !r.touchInit?(r.appleServer?"重连后尝试原生":"标准 VNC"):
+      r.touchSupport==="plain"?"Mac 返回标准 VNC":
+      r.touchSupport==="restricted"?"未获得控制权限":
+      r.touchSupport!=="supported"?"Mac 未声明触摸支持":
+      !display?"未确认可用的单一触摸屏":!direct?"指针模式":
+      performance.now()<nativeAfter?"正在等待 Mac 就绪":"等待显示器确认";
+    touchStatus.textContent=capable()&&direct?"已协商原生触摸 · 最多 5 指":"兼容输入 · "+reason;
+    if(mobile){
+      const label=capable()&&direct?"原生":direct?"直触":"指针";
+      button("surface").textContent=label;
+      if(direct)dock.querySelector("#touchGuide").textContent=capable()?
+        "画面手势发送到 Mac · 使用倍数按钮缩放本地画面":"画面上单指滚动 · 按住后拖动 · 双指缩放";
+    }
+  }
+  function emit(bytes){
+    if(r._rfbConnectionState!=="connected"||r._viewOnly||r._sock.readyState!=="open")return false;
+    r._sock.sQpushBytes(bytes);
+    r._sock.flush();
+    return true;
+  }
+  function cancelNative(){
+    if(nativeFrame){
+      if(nativeFrame.active)emit(nativeFrame.cancel());
+      nativeFrame=null;
+      blocked=true;
+    }
+  }
+  async function checkScreen(){
+    if(!nativeEnabled||r.touchSupport!=="supported"||probeBusy||!r.clipboardRequest||document.hidden)return;
+    probeBusy=true;
+    const width=r._fbWidth,height=r._fbHeight;
+    let next=0;
+    try {
+      const info=await r.clipboardRequest({op:"inputStatus"});
+      if(width===r._fbWidth&&height===r._fbHeight)
+        next=matchedTouchDisplay(info.touch,width,height);
+    } catch {}
+    probeBusy=false;
+    if(cleanup.signal.aborted)return;
+    if(next!==display)cancelNative();
+    checked=performance.now();
+    display=next;
+    describe();
+  }
+  function nativeInput(e){
+    const pts=Array.from(e.targetTouches);
+    if(e.type==="touchstart"&&pts.length===e.changedTouches.length)blocked=false;
+    if(blocked)return true;
+    const b=box();
+    if(!nativeFrame){
+      if(e.type!=="touchstart"||pts.length!==e.changedTouches.length||!capable()||
+          !direct||drag||gesture||document.querySelector("#viewer dialog[open]"))return false;
+      if(pts.some(t=>t.clientX<b.left||t.clientX>b.right||t.clientY<b.top||t.clientY>b.bottom)){
+        blocked=true;return true;
+      }
+      if(mobile&&!typing.hidden)keyboard(false);
+      r.stopWheel();
+      endPixels();
+      r.focus({preventScroll:true});
+      nativeFrame=new ContactFrames(display);
+    }
+    if(!capable()||!b.width||!b.height||e.type==="touchcancel"||pts.length>5){
+      cancelNative();return true;
+    }
+    try {
+      const frame=nativeFrame.frame(pts.map(t=>({
+        id:t.identifier,x:clamp((t.clientX-b.left)/b.width),y:clamp((t.clientY-b.top)/b.height)
+      })));
+      r.markInput();
+      if(!emit(frame))cancelNative();
+      if(!pts.length)nativeFrame=null;
+    }catch{
+      cancelNative();nativeEnabled=false;selector.value="compat";describe();
+    }
+    return true;
+  }
+  function resetDisplay(){
+    cancelNative();
+    display=0;
+    describe();void checkScreen();
+  }
+  r.touchDisplayChanged=resetDisplay;
+  const warmup=setTimeout(describe,2250);
+  if(r.touchSupport==="supported"){
+    void checkScreen();
+    probingTimer=setInterval(checkScreen,10000);
+    on(document,"visibilitychange",resetDisplay);
+  }
+  describe();
+  cleanup.signal.addEventListener("abort",()=>{
+    clearInterval(probingTimer);clearTimeout(warmup);
+    r.touchDisplayChanged=null;
+    touchStatus.remove();
+  });
   function handle(e) {
     if (!e.isTrusted) return;
     if (e.cancelable) e.preventDefault();
     e.stopImmediatePropagation();
     const points = Array.from(e.touches),
       onPad = e.currentTarget === pad;
+    if(!onPad&&nativeInput(e))return;
+    if(onPad&&nativeFrame){cancelNative();return}
     if (e.type === "touchcancel" || points.length > 2) {
       reset();
       return;
@@ -3039,12 +3199,13 @@ function touchControls(r) {
     on(dock, "click", (e) => {
       const name = e.target.closest("button")?.dataset.tap;
       if (!name) return;
+      cancelNative();
       if (name === "keyboard" || name === "done") {
         keyboard(name === "keyboard");
         return;
       }
       if(name==="surface"){
-        reset();direct=!direct;surface();
+        reset();direct=!direct;surface();describe();
         localStorage.setItem("mini-touch-mode",direct?"direct":"pad");
         notice(dock.querySelector("#touchGuide").textContent);
         return;
@@ -3064,6 +3225,7 @@ function touchControls(r) {
     });
   }
   function reset() {
+    cancelNative();
     endPixels();
     clearTimeout(holdTimer);
     gesture = null;
@@ -3073,6 +3235,7 @@ function touchControls(r) {
   }
   on(window, "blur", reset);
   on(window, "orientationchange", reset);
+  on(window, "resize", cancelNative);
   on(document, "visibilitychange", reset);
   on(
     viewer,

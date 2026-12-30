@@ -1990,7 +1990,8 @@ let stopMonitor = null,
   handshakeTimer,
   connection = 0,
   waiting = false,
-  wasConnected = false;
+  wasConnected = false,
+  skipTouchInit = false;
 const retrySteps = [1, 2, 4, 8, 15, 30];
 function releaseDesktop() {
   clearTimeout(handshakeTimer);
@@ -2065,6 +2066,7 @@ function closeViewer() {
 }
 async function openViewer(version, retry = false) {
   if (!retry) {
+    skipTouchInit=false;
     releaseDesktop();
     volatileMac = null;
     wasConnected = false;
@@ -2135,10 +2137,14 @@ async function openViewer(version, retry = false) {
         r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
     });
     const r = (rfb = new Desktop($("screen"), socket));
+    r.skipTouchInit=skipTouchInit;
     const deadline = () => {
       clearTimeout(handshakeTimer);
       handshakeTimer = setTimeout(() => {
-        if (current() && rfb === r) retryDesktop("连接超时");
+        if (current() && rfb === r) {
+          if(r.touchInit)skipTouchInit=true;
+          retryDesktop("连接超时");
+        }
       }, 16000);
     };
     deadline();
@@ -2246,6 +2252,7 @@ async function openViewer(version, retry = false) {
         notify("Mac 登录失败或授权已撤销，请重新连接。");
         return;
       }
+      if(r.touchInit)skipTouchInit=true;
       if (usedSaved && !r.wasLive) volatileMac = null;
       retryDesktop("连接中断");
     });
@@ -2274,7 +2281,10 @@ $("credentials").onsubmit = (e) => {
   clearTimeout(handshakeTimer);
   const currentClient = rfb;
   handshakeTimer = setTimeout(() => {
-    if (rfb === currentClient) retryDesktop("登录超时");
+    if (rfb === currentClient) {
+      if(currentClient?.touchInit)skipTouchInit=true;
+      retryDesktop("登录超时");
+    }
   }, 16000);
   rfb.sendCredentials({ ...login });
   $("password").value = "";

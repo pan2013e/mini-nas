@@ -16,6 +16,22 @@ struct Request: Decodable {
     let text: String?
     let change: Int?
 }
+struct TouchDisplay: Encodable {
+    let id: UInt32
+    let width: Int
+    let height: Int
+}
+// Project just the current console display. Never accept a display ID from IPC.
+func touchDisplay() -> TouchDisplay? {
+    guard #available(macOS 27.3, *), !testing, inputEnabled,
+          NSScreen.screens.count == 1, let screen=NSScreen.screens.first,
+          screen.touchCapabilities.contains(.multiTouch),
+          let id=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+          id.uint32Value==CGMainDisplayID(), CGDisplayIsOnline(id.uint32Value) != 0,
+          CGDisplayIsInMirrorSet(id.uint32Value) == 0,
+          let mode=CGDisplayCopyDisplayMode(id.uint32Value) else {return nil}
+    return TouchDisplay(id:id.uint32Value,width:mode.width,height:mode.height)
+}
 struct Response: Encodable {
     var text: String? = nil
     var change: Int? = nil
@@ -24,6 +40,7 @@ struct Response: Encodable {
     var authorized: Bool? = nil
     var pixelScroll: Bool? = nil
     var chinese: Bool? = nil
+    var touch: TouchDisplay? = nil
 }
 enum BridgeError: Error { case invalid }
 
@@ -148,7 +165,7 @@ func perform(_ req:Request) -> Response {
     case "cursor":
         return Response(cursor:cursorHint())
     case "inputStatus":
-        return Response(authorized:inputEnabled && (testing || CGPreflightPostEventAccess()), pixelScroll:inputEnabled, chinese:chineseLayout())
+        return Response(authorized:inputEnabled && (testing || CGPreflightPostEventAccess()), pixelScroll:inputEnabled, chinese:chineseLayout(), touch:touchDisplay())
     case "scroll":
         // No raw event types, targets or button state can be specified.
         guard inputEnabled, testing || CGPreflightPostEventAccess(),

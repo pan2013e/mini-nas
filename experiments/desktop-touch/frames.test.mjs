@@ -29,3 +29,21 @@ test("invalid and excess contacts leave prior state intact",()=>{
   assert.throws(()=>d.frame([{id:2,x:-.01,y:0}]));
   assert.equal(d.cancel()[21],5);
 });
+
+import {matchedTouchDisplay,touchCapability} from "../../app/desktop-tools.mjs";
+test("Apple extended name requires a control session and MSB-first capability",()=>{
+  const field=new Uint8Array(23);
+  field[5]=0x52;
+  assert.equal(touchCapability(field.subarray(0,20)),"plain");
+  assert.equal(touchCapability(field),"unsupported");
+  field[10]=0x02;
+  assert.equal(touchCapability(field),"supported");
+  for(const flag of [0x01,0x53,0x58,0x10,0x02]){
+    field[5]=flag;assert.equal(touchCapability(field),"restricted");
+  }
+  field[5]=0x56;assert.equal(touchCapability(field),"session");
+  const display={id:9,width:1920,height:1080};
+  assert.equal(matchedTouchDisplay(display,3840,2160),9);
+  assert.equal(matchedTouchDisplay(display,1600,900),0);
+  assert.equal(matchedTouchDisplay(null,1600,900),0);
+});

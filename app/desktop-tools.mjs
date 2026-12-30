@@ -769,3 +769,71 @@ export function textSync({ board, controls, trigger, busy, flash }) {
     },
   };
 }
+
+// https://github.com/TuringSoftware/Marionette/blob/main/Docs/protocol/apple-screen-sharing.md#touches-0x26
+// The caller supplies a single display and normalized coordinates from its canvas.
+const coordinate = n => {
+  if (!Number.isFinite(n)||n<0||n>1) throw RangeError("outside display");
+  return Math.round(n*65535);
+};
+export class ContactFrames {
+  #slots=new Map();
+  #display;
+  constructor(display){
+    if(!Number.isInteger(display)||display<1||display>0xffffffff)throw RangeError("display ID");
+    this.#display=display;
+  }
+  // Each sample includes every live contact. One final sample retains each
+  // lifted contact's coordinates and ID, with the two contact flags cleared.
+  frame(contacts){
+    const next=new Map();
+    const occupied=new Set(Array.from(this.#slots.values(),p=>p.slot));
+    for(const {id,x,y} of contacts){
+      if(!Number.isSafeInteger(id)||next.has(id))throw RangeError("contact ID");
+      const slot=this.#slots.get(id)?.slot??[0,1,2,3,4].find(i=>!occupied.has(i));
+      if(slot===undefined)throw RangeError("five contact limit including releases");
+      occupied.add(slot);
+      next.set(id,{slot,x:coordinate(x),y:coordinate(y)});
+    }
+    const bytes=new Uint8Array(78),v=new DataView(bytes.buffer);
+    bytes[0]=0x26;
+    v.setUint16(2,74,true);
+    v.setUint16(4,1,true);
+    v.setUint32(14,this.#display,true);
+    v.setUint16(18,58,true);
+    bytes.set([9,occupied.size,5],20);
+    let offset=23;
+    const ordered=Array.from(new Map([...this.#slots,...next])).sort((a,b)=>a[1].slot-b[1].slot);
+    for(const [id,p] of ordered){
+      bytes[offset]=p.slot|(next.has(id)?0xc0:0);
+      v.setUint16(offset+1,p.x,true);
+      v.setUint16(offset+3,p.y,true);
+      offset+=5;
+    }
+    this.#slots=next;
+    return bytes;
+  }
+  get active(){return this.#slots.size>0}
+  cancel(){
+    const count=this.#slots.size,bytes=this.frame([]);
+    // Last of seven five-bit groups in the digitizer report, in slot order.
+    for(let i=0;i<count;i++)bytes[73+((30+i)>>3)]|=1<<((30+i)&7);
+    return bytes;
+  }
+}
+
+// ServerInit's name may begin with two zero bytes, flags and a 128-bit
+// message map. RFB message 38 is bit 1 of the fifth octet (MSB first).
+export function touchCapability(field){
+  if(field.length<22||field[0]||field[1])return "plain";
+  const flags=new DataView(field.buffer,field.byteOffset,field.byteLength).getUint32(2);
+  if(flags&4)return "session";
+  if((flags&0x1f)!==0x12)return "restricted";
+  return field[10]&2?"supported":"unsupported";
+}
+export function matchedTouchDisplay(screen,w,h){
+  return screen&&Number.isInteger(screen.id)&&screen.id>0&&screen.id<=0xffffffff&&
+    Number.isInteger(screen.width)&&Number.isInteger(screen.height)&&
+    screen.width>0&&screen.height>0&&w>0&&h>0&&
+    ((screen.width===w&&screen.height===h)||(screen.width*2===w&&screen.height*2===h))?screen.id:0;
+}

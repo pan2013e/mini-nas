@@ -1,6 +1,6 @@
 # 复用屏幕共享的虚拟触屏
 
-**结论**　建议优先验证 Apple 屏幕共享通道。此目录是离线实验，生产网页不会加载它，也不会向 Mac 发送测试输入。
+网页已接入 Apple 触点能力协商和输入报告。这里提供复用生产编码器的离线测试和独立的 AppKit 验证窗口。网络对端是否接受扩展和应用实际收到的触点需要分别验证。
 
 ## 两种能力需要分开验证
 
@@ -10,11 +10,20 @@
 
 ## 离线实验
 
-依据 [Marionette 的互操作记录](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#touches-0x26)，Apple 屏幕共享可以在支持该功能的会话中接收触点。此扩展没有公开的 Apple 兼容性承诺。当前固定版本的 noVNC 选择标准 RFB 3.8，管理中心没有获得该扩展的能力位和显示器布局。实验没有验证标准 RFB 连接能否使用这种消息。
+依据 [Marionette 的互操作记录](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#touches-0x26)，Apple 屏幕共享可以在支持该功能的会话中接收触点。此扩展没有公开的 Apple 兼容性承诺。当前客户端沿用 noVNC 的 RFB 3.8 登录流程。对 Apple 服务器，在登录成功后请求扩展 ClientInit，检查 ServerInit 控制标志和输入消息位。未实现完整的 Apple 003.889 专有协议栈。若对端只返回标准 ServerInit 则无法使用原生触摸。单屏标识和尺寸由主机助手从 AppKit 和 CoreGraphics 读取，不持久保存。
 
 运行 `node --test experiments/desktop-touch/frames.test.mjs`。测试覆盖多指编号稳定性、坐标、抬起、全部取消和数量边界。测试数据按第三方协议描述构造，尚未与真实 Mac 客户端做端到端互通。测试用显示器编号是虚构值。
 
-## 接入前的验证
+用已安装的 Playwright 运行浏览器模拟器。分别设置 APPLE_TOUCH 为 native、restricted 和 plain，覆盖协商成功、权限不足和标准响应。
+
+```sh
+TOUCH_ONLY=1 APPLE_TOUCH=native node scripts/check-desktop.mjs
+```
+
+## 实机验证
+
+在 Mac 的登录桌面运行 `swift experiments/desktop-touch/CheckTouch.swift`。测试窗只接收自身视图的手势，不记录手势坐标或键盘内容。五分钟自动退出。连接后等待几秒，在远程桌面选项中确认输入状态，再在测试窗内双指移动。峰值至少为 2 才说明 AppKit 收到了并发直接触点。兼容模式下应没有新增的直接触点。若触点未生效，切换兼容输入，无需重启 Mac。
+
 
 1. 使用单独的已认证测试会话，验证服务端是否声明支持触点消息、是否有控制权限、能否获得唯一目标显示器。保持现有登录、传输保护和桌面授权边界。任何能力未确认时保留兼容输入。
 2. 只对直触区域生效。映射可见画布的真实边界，扣除黑边、缩放和偏移，触控板与工具栏不传递触点。一次手势只使用一种输入路径。进入原生模式时避免把双指同时解释为本地缩放。
