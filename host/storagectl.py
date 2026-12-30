@@ -297,6 +297,8 @@ def cli():
         return
     if action=='serve-web':
         if cfg.get('webApply') is not True:return
+        from mount_control import handle
+        if handle(sys.modules[__name__],cfg):return
         from storage_apply import serve
         serve(ROOT,RUN)
         return
@@ -318,6 +320,9 @@ def cli():
             raise
     lock=(RUN/'controller.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if (RUN/'mount-pause.json').exists():
+        if action in ('tick','apply-web'):return
+        raise ValueError('resume mounted data volumes before maintenance')
     if action=='bind':
         bind(cfg,args.slot,args.path,args.uuid)
         return

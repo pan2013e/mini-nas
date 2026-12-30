@@ -1132,7 +1132,7 @@ SOFTWARE.
               新建目录
             </button>
           </section>
-          <article class="policyPanel">
+          <article class="policyPanel" id="mountGuard">
             <div class="row">
               <h2>目录策略</h2>
               <button id="preview">预览 SMB 配置</button>
@@ -1167,6 +1167,17 @@ SOFTWARE.
             <div class="row"><h2>外置硬盘</h2><small id="driveStamp" role="status"></small></div>
             <div id="driveList"></div>
             <div id="volumeList"></div>
+            <section id="mountControl" hidden>
+              <div class="mountDetails">
+                <strong id="mountTitle">数据盘挂载管理</strong>
+                <small id="mountNote" role="status" aria-live="polite"></small>
+              </div>
+              <div id="mountScope" hidden></div>
+              <div class="mountCommands">
+                <button id="mountCancel" hidden>取消</button>
+                <button id="mountAction" disabled>查看暂停范围</button>
+              </div>
+            </section>
             <div id="verifyPanel" hidden>
               <div class="row"><b id="verifyTitle"></b><strong id="verifyPercent"></strong></div>
               <progress id="verifyBar" aria-label="全盘写入与回读总进度" max="100"></progress>

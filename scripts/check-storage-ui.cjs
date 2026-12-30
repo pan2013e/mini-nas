@@ -81,6 +81,7 @@ const path = require("node:path");
         },
       };
       const status = {
+        mount:{state:"online",held:false},
         ui: {
           desktop: true,
           refreshSeconds: 15,
@@ -129,6 +130,17 @@ const path = require("node:path");
           if(key==="operations")return r.fulfill({json:{summary:status.notifications,active:[{level:"warning",title:"代理出口探测异常",since:Date.now()}],
             notices:Array.from({length:32},(_,i)=>({at:Date.now()-i*60000,title:"存储检查 "+i,level:"warning",read:i>1,state:i%2?"resolved":"alert"})),
             events:Array.from({length:34},(_,i)=>({at:Date.now()-i*60000,action:i%3?"login":"screen",ok:i%4!==0})),history:[{at:Date.now(),rx:12500000/1048576,tx:12500/1048576,reads:8,writes:3,peak:{rx:25000000/1048576}}],step:1}});
+          if(key==="files/mount/status")return r.fulfill({json:{mount:status.mount}});
+          if(key==="files/mount"){
+            const q=r.request().postDataJSON();
+            assert.equal(q.revision,plan.revision);
+            if(q.action!=="preview")assert.equal(q.confirmation,"fixture-root");
+            if(q.action==="pause")assert.equal(q.token,"a".repeat(64));
+            const m=status.mount={id:"test-"+q.action,action:q.action,at:Date.now()/1000,
+              state:({preview:"preview",pause:"paused",resume:"online"})[q.action],held:q.action==="pause",
+              token:"a".repeat(64),containers:["demo-web-1","photo-db"],agents:["原生媒体服务"]};
+            return r.fulfill({json:{mount:{...m,pending:true,state:"queued"}}});
+          }
           if(key==="files/usage")return r.fulfill({json:{report:null}});
           if(key==="files/measure")return r.fulfill({json:{report:{name:r.request().postDataJSON().name,revision:plan.revision,at:Date.now()/1000,status:"done",bytes:65536,files:5,dirs:2}}});
           if (key==="settings" || key==="settings/save"){
@@ -221,6 +233,19 @@ const path = require("node:path");
       await page.waitForSelector("#driveList .driveLine");
       assert(await page.isHidden("#verifyPanel"));
       assert(!/disk4/.test(await page.innerText("#driveList")));
+      await page.click("#mountAction");
+      await page.waitForSelector('#mountAction[data-action="pause"]:enabled');
+      assert.match(await page.innerText("#mountScope"),/photo-db/);
+      assert.match(await page.innerText("#mountScope"),/原生媒体服务/);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      for(const [action,next] of [["pause","resume"],["resume","preview"]]){
+        await page.click("#mountAction");
+        await page.click("#stepPassword");await page.fill("#stepPassword","fixture-root");
+        await page.click("#stepUp .primary");
+        await page.waitForSelector('#mountAction[data-action="'+next+'"]:enabled');
+        assert.equal(await page.isDisabled("#new"),action==="pause");
+        assert.equal(await page.locator("#mountGuard").evaluate(e=>e.inert),action==="pause");
+      }
       await page.click("#new");
       assert.equal(await page.locator("#diskTarget option").count(),1);
       assert(await page.isHidden("#replica"));

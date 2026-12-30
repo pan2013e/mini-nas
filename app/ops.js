@@ -17,6 +17,8 @@ const titles = {
   download: "下载备份",
   backup: "手动备份",
   fileBackup: "请求共享文件备份",
+  pauseVolumes:"申请暂停挂载",
+  resumeVolumes:"申请恢复挂载",
   "auto-backup": "自动备份",
   verify: "校验备份",
   logs: "查看容器日志",

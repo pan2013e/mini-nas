@@ -1,0 +1,41 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import {join} from "node:path";
+import {mounts} from "../app/mount-control.mjs";
+
+test("mount requests are opt-in, revision and preview bound, and one at a time",t=>{
+  const root=fs.mkdtempSync(join(os.tmpdir(),"mount-test-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.mkdirSync(join(root,"share-apply"));
+  const ctl=mounts({settings:root,data:root,stats:root});
+  const write=obj=>fs.writeFileSync(join(root,"mount-control.json"),JSON.stringify({enabled:true,...obj}));
+  assert.equal(ctl.state(),null);
+  write({});
+  const revision=4;
+  const request=(action,extra={})=>ctl.submit({action,revision,...extra},revision);
+  for(const action of ["pause","resume","erase"])assert.throws(()=>request(action));
+  for(const extra of [{revision:1},{path:"/dummy"},{containers:["foo"]}])
+    assert.throws(()=>request("preview",extra));
+  const q=request("preview");
+  assert.equal(q.state,"queued");
+  assert.throws(()=>request("preview"));
+  const token="a".repeat(64);
+  const preview={state:"preview",id:q.id,token,held:false,at:Date.now()/1000};
+  write({...preview,at:preview.at-180});
+  assert.throws(()=>request("pause",{token}));
+  write(preview);
+  assert.throws(()=>request("pause",{token:"b".repeat(64)}));
+  const pause=request("pause",{token});
+  write({id:pause.id,state:"busy",held:true,containers:["app"]});
+  assert.throws(()=>request("resume"));
+  write({id:pause.id,state:"paused",held:true,containers:["app"]});
+  assert.throws(()=>request("preview"));
+  assert.deepEqual(ctl.planned(ctl.state()).checks,["app"]);
+  const resume=request("resume");
+  assert.equal(resume.held,true);
+  write({id:resume.id,state:"failed",held:true});
+  assert.equal(ctl.planned(ctl.state()),null);
+  assert.equal(request("resume").state,"queued");
+});

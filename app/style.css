@@ -3686,3 +3686,26 @@ body:has(#viewer:not([hidden])) { position: fixed; inset: 0; }
   }
   #viewer.iosHome:not(.browserFull) #touchDock { padding-bottom: var(--deskBottom); }
 }
+
+#mountControl {
+  display:grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 12px 22px;
+  align-items:center;
+  margin-top:18px;
+  border-top:1px solid var(--rule);
+  padding-top:16px;
+}
+.mountDetails { display:grid; gap:4px; }
+#mountNote { line-height:1.6; }
+#mountScope { grid-column:1/-1;display:flex;flex-wrap:wrap;gap:7px;align-items:center; }
+#mountScope small { flex-basis:100%; }
+#mountScope span { font-size:12px; border-radius:6px; padding:4px 8px; background:var(--surface2); overflow-wrap:anywhere; }
+.mountCommands { grid-column:2;grid-row:1;display:flex;gap:8px; }
+#mountAction[data-action="pause"], #mountControl[data-state="failed"] strong { color:var(--accent,#de5f23); }
+#mountGuard[inert] { opacity:.6; }
+@media (max-width:650px) {
+  #mountControl { grid-template-columns:minmax(0,1fr); }
+  .mountCommands { grid-column:1; grid-row:auto; }
+  .mountCommands button { flex:1; }
+}

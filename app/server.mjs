@@ -1,4 +1,5 @@
 import {dashboardDefault,dashboardLayout,displayNotice,issueName} from "./operations.mjs";
+import {control as volumeControl} from "./mount-control.mjs";
 import { LoginQueue } from "./login-queue.mjs";
 import { DesktopLogin, orderedInput } from "./desktop-login.mjs";
 import { bridge, mediaBridge, maxImage } from "./clipboard.mjs";
@@ -101,6 +102,11 @@ function health() {
     };
   } catch {}
   if (!report && !ui.monitoring.expectedHealth) return null;
+  const planned=volumeControl.planned(volumeControl.state());
+  if(planned&&report?.status==="degraded"&&report.issues.length){
+    report.issues=report.issues.filter(k=>!planned.checks.includes(k));
+    if(!report.issues.length)report.status="ok";
+  }
   const items = healthItems(report, ui.monitoring);
   const level = items[0]?.level;
   return {
@@ -346,6 +352,8 @@ async function status() {
     const m = fs.statfsSync("/stats/host");
     disks.push({kind:"system",name:"内置 SSD",total:m.blocks*m.bsize,free:m.bavail*m.bsize});
   } catch {}
+  const mount=volumeControl.state();
+  const maintenance=volumeControl.planned(mount);
   return {
     samples,
     notifications: ops.summary(),
@@ -353,6 +361,7 @@ async function status() {
     host: hostMetrics(),
     links: recentLinks(),
     dashboard:homeData(),
+    mount,maintenance,
     health: health(),
     plan: (() => {
       try {
@@ -595,6 +604,7 @@ async function handle(req, res) {
     ["/dashboard/layout","layout"],
     ["/save", "shares"],
     ["/files/backup", "fileBackup"],
+    ["/files/mount", data.action==="pause"?"pauseVolumes":data.action==="resume"?"resumeVolumes":null],
     ["/files/apply", "shareApply"],
     ["/files/cancel", "shareCancel"],
     ["/users/save", "users"],
@@ -667,7 +677,7 @@ async function handle(req, res) {
   const routineAllowed=ui.skipRoutineReauth===true && root.initial===false;
   const changeReauth=url==="/settings/save" && data.skipRoutineReauth!==undefined &&
     data.skipRoutineReauth!==ui.skipRoutineReauth;
-  const elevated = changeReauth || url==="/manage" || url==="/users/save" ||
+  const elevated = (url==="/files/mount"&&data.action!=="preview") || changeReauth || url==="/manage" || url==="/users/save" ||
     url==="/files/apply" || url==="/files/cancel" ||
     (url==="/save" && (webShares || data.exportSMB || data.remove || load().shares[data.index]?.exportSMB)) ||
     (url==="/settings/save" && ((!ui.desktop && data.desktop) ||
@@ -682,6 +692,26 @@ async function handle(req, res) {
       if(!(await verifyRoot(req,id,data.confirmation)))return send(403,{error:"密码错误或登录已过期。"});
     }
     delete data.confirmation;
+  }
+  if(url==="/files/mount/status")return send(200,{mount:volumeControl.state()});
+  if(url==="/files/mount"){
+    if(!deployment.enabled()||!volumeControl.state())return send(403,{error:"主机未启用挂载维护"});
+    if(busy||checking||editing||deployment.application()?.pending||
+        ["running","queued"].includes(sizeReport()?.status)||
+        ["running","pending"].includes(hostMetrics()?.storage?.tasks?.backup))
+      return send(409,{error:"有其他任务正在执行，请稍后再试"});
+    try{
+      const mount=volumeControl.submit(data,load().revision);
+      return send(200,{mount});
+    }catch(e){return send(409,{error:e.message})}
+  }
+  if(["/files/backup","/files/apply","/files/measure","/save","/users/save","/docker/apps","/manage"].includes(url)){
+    const m=volumeControl.state();
+    const related=(m?.affected||[]).includes(data.name||data.project);
+    const storageWrite=url==="/docker/apps"?
+      !["inventory","preview","pull","stop","lock"].includes(data.op)&&(related||data.spec?.dirs?.length||data.spec?.mounts?.length||["restore","rollback","start","restart"].includes(data.op)):
+      url==="/manage"?related||m?.pending:true;
+    if((m?.held||m?.pending&&m.action!=="preview")&&storageWrite)return send(409,{error:"数据盘维护中，请先恢复挂载"});
   }
   if (url === "/docker/apps") {
     const { current, ...payload } = data;

@@ -331,8 +331,11 @@ export class Operations {
       return name;
     }
     const store = h?.storage;
+    const planned=v.maintenance;
+    this.alert("mount-control","数据盘维护未完成，请检查挂载与服务",v.mount?.state==="failed"&&!!v.mount.held,"critical");
     if (store) {
       for (const [slot, volume] of Object.entries(store.slots ?? {})) {
+        if(planned){mark("volume/"+slot);continue}
         this.alert(
           mark("volume/" + slot),
           slot + " 未挂载，或不是原来的硬盘",
@@ -385,6 +388,7 @@ export class Operations {
     if (v.containers) {
       m.running = v.containers.filter((c) => c.state === "running").length;
       for (const c of v.containers) {
+        if(planned?.checks.includes(c.name)){mark("container/"+c.name);continue}
         if(retired("container/"+c.name))continue;
         const key = mark("container/" + c.name);
         this.alert(
@@ -398,13 +402,15 @@ export class Operations {
         );
       }
     }
-    for (const link of v.shortcuts)
+    for (const link of v.shortcuts){
+      if(planned?.ports.includes(link.port)){mark("service/"+link.port);continue}
       this.alert(
         mark("service/" + link.port),
         link.name + " · 服务检查失败",
         !link.up,
         cfg.service,
       );
+    }
     for (const key of this.active.keys()) {
       if (keep.has(key)) continue;
       if (

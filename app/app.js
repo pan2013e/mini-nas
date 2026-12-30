@@ -149,6 +149,7 @@ async function api(path, data = {}, imageSession) {
       "users/save":"保存 SMB 账号和权限变更",
       save:data.remove?"移除目录策略"+(plan?.apply?"并停止共享":"")+"，磁盘文件会保留":data.index===-1?"创建目录并应用共享设置":"保存目录与权限"+(plan?.apply?"。如有设备正在访问共享，可能要等其断开后生效":""),
       "files/apply":"重新应用共享策略，空闲时生效",
+      "files/mount":"更改数据盘挂载状态",
       "files/cancel":"取消尚未开始切换的共享变更",
       manage:"确认容器操作 · "+data.name+" · "+data.action,
       "settings/save":data.skipRoutineReauth!==settings.skipRoutineReauth?"更改二次验证设置":"更改权限、门户或服务检查",
@@ -1091,7 +1092,7 @@ function storage(v) {
           "small",
           d.kind==="data"?"NAS":"系统盘",
         ),
-        el("small", known?"可用 "+unit(d.free)+" / "+unit(d.total):"离线"),
+        el("small", known?"可用 "+unit(d.free)+" / "+unit(d.total):v.mount?.held?"已暂停":"离线"),
       );
       card.append(row, bar, meta);
       return card;
@@ -1656,12 +1657,12 @@ function drawDrives(host) {
       el(
         "small",
         slot.online
-          ? "可用 " +
+          ? (mountState?.held?"已挂载 · 服务维护中 · ":"")+"可用 " +
               gi(slot.free) +
               " / " +
               gi(slot.size) +
               " GiB"
-          : "未挂载，或不是原来的硬盘",
+          : mountState?.held?"维护中 · 已卸载":"未挂载，或不是原来的硬盘",
       ),
     );
     volumes?.append(row);
@@ -1721,6 +1722,85 @@ function drawDrives(host) {
           : "尚未确认校验通过，请先在 Mac 上检查校验日志。",
   );
 }
+// All volume operations are one-shot requests to the local storage agent.
+let mountState=null,mountPosting=false,mountTimer,mountPreview=null;
+const mountLocked=()=>!!(mountState?.held||mountState?.pending&&mountState.action!=="preview");
+function drawMount(m) {
+  clearTimeout(mountTimer);
+  const box=$("mountControl");
+  if(!box)return;
+  mountState=m;
+  box.hidden=!m;
+  if(!m)return;
+  const preview=m.state==="preview"&&m.id===mountPreview&&Date.now()/1000-m.at<120;
+  const action=m.held?"resume":preview?"pause":"preview";
+  const waiting=m.pending||mountPosting;
+  const rows=(m.containers||[]).map(name=>settings.icons?.[name]?.[0]||name);
+  const agents=m.agents||[];
+  const labels={pause:"暂停挂载",resume:"恢复挂载",preview:"查看暂停范围"};
+  const button=$("mountAction");
+  button.textContent=waiting?"处理中…":labels[action];
+  button.disabled=!!(waiting||plan?.apply?.pending||sharePosting||savingShare);
+  button.dataset.action=action;
+  button.classList.toggle("primary",action==="resume");
+  $("mountCancel").hidden=!preview||waiting;
+  const titles={online:"数据盘挂载管理",preview:"确认暂停范围",paused:"挂载已暂停",
+    failed:m.held?"需要恢复挂载":"操作未完成",busy:"正在处理",queued:"已提交"};
+  put("mountTitle",m.state==="preview"&&!preview?titles.online:titles[m.state]||titles.online);
+  box.dataset.state=m.state;
+  const help="暂停前自动识别直接挂载和同组容器。管理中心和远程桌面保持运行。";
+  put("mountNote",preview?"将按依赖顺序停止服务，随后卸载全部已绑定的数据卷。恢复时只启动暂停前运行的服务。":
+    m.state==="preview"?help:m.message||help);
+  const list=$("mountScope");
+  list.hidden=!(preview||m.held||m.state==="busy");
+  list.replaceChildren();
+  if(!list.hidden){
+    list.append(el("small",rows.length+" 个容器 · "+agents.length+" 个主机服务"));
+    for(const name of [...rows,...agents])list.append(el("span",name));
+  }
+  const locked=mountLocked();
+  if(locked)put("smbActual",m.state==="paused"?"数据盘维护中 · SMB 已暂停":"数据盘维护中");
+  $("mountGuard").inert=locked;
+  $("new").disabled=locked||!!plan?.apply?.pending;
+  if(locked)$("fileBackup").disabled=true;
+  if(m.pending||preview){
+    const gen=routing;
+    mountTimer=setTimeout(async()=>{
+      if(gen!==routing||$("shares").hidden||!session)return;
+      try{
+        const next=(await api("files/mount/status")).mount;
+        if(gen!==routing)return;
+        drawMount(next);
+        if(m.pending&&!next?.pending)void updateDrives();
+      }catch{if(gen===routing)void updateDrives()}
+    },preview?Math.max(250,120100+m.at*1000-Date.now()):1200);
+  }
+}
+$("mountCancel").onclick=()=>{mountPreview=null;drawMount(mountState)};
+$("mountAction").onclick=async()=>{
+  if(mountPosting||mountState?.pending||!plan)return;
+  const action=$("mountAction").dataset.action,gen=routing;
+  const body={action,revision:plan.revision};
+  if(action==="pause")body.token=mountState.token;
+  if(action!=="preview"){
+    const details=action==="pause"?"将断开 SMB，停止已列出的服务并卸载全部数据卷。请先保存工作。若有文件占用，系统不会强制卸载。":
+      "将核对原卷身份和目录，再恢复暂停前运行的服务。";
+    const confirmation=await routinePrompt(action==="pause"?"暂停数据盘挂载":"恢复数据盘挂载",details,true);
+    if(confirmation===null||confirmation===""||gen!==routing)return;
+    if(confirmation)body.confirmation=confirmation;
+  }
+  mountPosting=true;
+  $("mountAction").disabled=true;
+  try{
+    const {mount}=await api("files/mount",body);
+    if(gen!==routing)return;
+    mountPreview=action==="preview"?mount.id:null;
+    driveGeneration++;mountPosting=false;drawMount(mount);
+  }catch(e){
+    notify(e.message);mountPreview=null;void updateDrives();
+  }finally{mountPosting=false}
+};
+
 let driveLoading = false, savingShare=false, driveGeneration=0;
 async function updateDrives() {
   if (
@@ -1735,10 +1815,11 @@ async function updateDrives() {
   const generation=driveGeneration;
   try {
     const v = await api("status");
-    if(generation!==driveGeneration)return;
+    if(generation!==driveGeneration||mountPosting)return;
     if ($("smbActual"))
       put("smbActual", v.smb ? "SMB 可用" : "SMB 未就绪");
     latestStorage=v.host?.storage??null;
+    drawMount(v.mount);
     drawDrives(v.host);
     drawFileTasks(v.host?.storage?.tasks);
   } catch {
@@ -1757,7 +1838,7 @@ function drawFileTasks(status) {
   const approved = status?.revision === plan.revision && status?.ready;
   const label = Date.now() < backupQueuedUntil ? "pending" : status?.backup;
   $("fileBackup").disabled =
-    !approved || !selected.length || plan.apply?.pending || ["pending", "running"].includes(label);
+    mountLocked() || !approved || !selected.length || plan.apply?.pending || ["pending", "running"].includes(label);
   const note = {
     pending: "已提交，等待执行",
     running: "备份中",
@@ -1812,7 +1893,7 @@ function drawApplication(){
   const panel=$("shareRollout"),job=plan?.apply;
   if(!panel)return;
   panel.hidden=!job;
-  $("new").disabled=!!job?.pending;
+  $("new").disabled=mountLocked()||!!job?.pending;
   for(const b of $("policies").querySelectorAll(".shareRow"))b.disabled=!!job?.pending;
   $("shareHelp").hidden=!!job;
   if(!job){clearTimeout(shareTimer);return;}

@@ -1,6 +1,7 @@
 """Small, independent network sampler and single-flight, read-only share scans."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -99,7 +100,11 @@ def resolve(q):
 def measure(q):
     state=dict(id=q['id'],revision=q['revision'],name=q['name'],at=int(time.time()),status='running')
     atomic(OUT,state)
+    lock=None
     try:
+        lock=(RUN/'measure.lock').open('a')
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if (RUN/'mount-pause.json').exists():raise ValueError()
         start=resolve(q)
         raw=command('docker','run','--rm','--network','none','--pull','never','--read-only',
                     '--cap-drop=ALL','--security-opt','no-new-privileges','--memory','192m','--pids-limit','12',
@@ -114,6 +119,8 @@ def measure(q):
         atomic(cache,dict(rows=rows+[state]))
     except Exception:
         state['status']='failed'
+    finally:
+        if lock:lock.close()
     state['at']=int(time.time())
     atomic(OUT,state)
 

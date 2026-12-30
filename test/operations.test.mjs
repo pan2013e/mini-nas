@@ -79,3 +79,20 @@ test("dashboard retains selected order, rejects empty or repeated cards",async()
   assert.deepEqual(dashboardLayout(["net","cpu","alerts"]),["net","cpu","alerts"]);
   for(const v of [null,[],["cpu","cpu"],["future"]])assert.throws(()=>dashboardLayout(v));
 });
+
+test("planned disk stops do not suppress unrelated alerts",t=>{
+  const dir=fs.mkdtempSync(join(tmpdir(),"mini-planned-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const ops=new Operations(dir);
+  const value={
+    host:{at:100,storage:{slots:{disk3:{online:false}}}},disks:[],
+    shortcuts:[{name:"photos",port:1234,up:false}],
+    containers:["photos","unrelated"].map(name=>({name,status:"exited",state:"exited"})),
+    maintenance:{checks:["photos"],ports:[1234]},mount:{held:true,state:"paused"}
+  };
+  ops.collect(value);
+  assert.deepEqual([...ops.active.keys()],["container/unrelated"]);
+  ops.collect({...value,maintenance:null,mount:{held:true,state:"failed"}});
+  assert(ops.active.has("mount-control"));
+  assert(ops.active.has("container/photos"));
+});
