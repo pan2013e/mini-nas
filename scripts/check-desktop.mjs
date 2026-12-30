@@ -777,6 +777,7 @@ try {
       for (const [width, height] of [
         [320, 640],
         [844, 390],
+        [440, 956],
         [390, 844],
       ]) {
         await page.setViewportSize({ width, height });
@@ -795,7 +796,12 @@ try {
           await fingers("touchMove",[width-60,150]);
           await fingers("touchEnd");await wait();
           assert((await handle.boundingBox()).x>width/2&&await tools.isHidden());
-          await handle.tap();await wait();
+          const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem("mini-bars-mobile-position")));
+          assert(saved.right&&Math.abs(saved.y-150/height)<.01);
+          await page.waitForFunction(()=>Number(getComputedStyle(document.getElementById("deskHandle")).opacity)<.24);
+          await preview("faded");
+          await handle.tap();await page.waitForTimeout(170);
+          assert.equal(await handle.evaluate(el=>getComputedStyle(el).opacity),"1");
           assert(await tools.isVisible()&&await dock.isVisible());
           assert.deepEqual(await page.locator("#screen canvas").boundingBox(),before);
           await page.tap("#deskOptions");
@@ -848,7 +854,9 @@ try {
           const keys=await dock.locator(".touchActions").boundingBox();
           if(width>height)assert(height-keys.y-keys.height<18);
           else {
-            assert(keys.y+keys.height<=height-18);
+            const expected=Math.min(42,Math.max(28,width*.1));
+            assert(Math.abs(height-keys.y-keys.height-expected)<.5);
+            console.log("Portrait",width,height,"dock clearance",height-keys.y-keys.height);
             await page.tap("#full");
             await page.waitForSelector("#viewer.browserFull");
             assert(await dock.evaluate(el=>parseFloat(getComputedStyle(el).paddingBottom)<18));
@@ -1100,6 +1108,26 @@ try {
       assert.equal(await dock.count(), 0);
       assert.equal(await page.locator("#deskHandle").count(),0);
       assert(await page.evaluate(()=>getComputedStyle(document.body).position!=="fixed"));
+      if(iosHome){
+        await page.waitForFunction(()=>location.pathname!=="/desktop");
+        await page.setViewportSize({width:956,height:440});
+        // Recreate the viewer in the same browser. The previous nodes are gone.
+        await page.evaluate(()=>{
+          localStorage.removeItem("mini-native-touch");
+          history.pushState({fromPage:true},"",document.getElementById("desktop").href);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+        const restored=page.locator("#deskHandle");
+        await restored.waitFor();
+        const b=await restored.boundingBox();
+        assert(b.x>478&&Math.abs((b.y+b.height/2)/440-150/390)<.01);
+        await fingers("touchStart",[b.x+22,b.y+22]);
+        await fingers("touchMove",[65,250]);
+        await fingers("touchCancel");await wait();
+        assert((await restored.boundingBox()).x>478);
+        await preview("restored");
+        console.log("Dock side, proportional height and cancelled drag verified after reconnect");
+      }
       console.log(
         "touch pointer, right click, drag/cancel, scroll, zoom, IME, keyboard and disconnect passed",
       );

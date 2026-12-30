@@ -3634,6 +3634,7 @@ body:has(#viewer:not([hidden])) { position: fixed; inset: 0; }
   box-shadow: 0 2px 9px #0003;
   backdrop-filter: blur(10px);
   opacity: .74;
+  transition: opacity .12s ease;
   touch-action: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -3641,7 +3642,19 @@ body:has(#viewer:not([hidden])) { position: fixed; inset: 0; }
   cursor: grab;
 }
 #viewer #deskHandle.rightEdge { left: auto; right: max(8px,env(safe-area-inset-right)); }
-#viewer #deskHandle:is(:active,:hover,:focus-visible,[aria-expanded="true"]) { opacity: 1; }
+#viewer #deskHandle.faded {
+  opacity: .22;
+  backdrop-filter: none;
+  transition-duration: .4s;
+}
+#viewer:has(#shareTools[data-mic="true"]) #deskHandle.faded { opacity: .8; }
+#viewer #deskHandle:is(:active,:focus-visible,[aria-expanded="true"]) { opacity: 1; transition-duration: .1s; }
+@media (hover: hover) {
+  #viewer #deskHandle:hover { opacity: 1; transition-duration: .1s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #viewer #deskHandle { transition: none; }
+}
 #viewer #deskHandle:active { cursor: grabbing; }
 #deskHandle svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.7; pointer-events: none; }
 #viewer.typingNow #deskHandle { display: none; }
@@ -3654,7 +3667,8 @@ body:has(#viewer:not([hidden])) { position: fixed; inset: 0; }
    when WebKit reports no inset. Never shrink the landscape desktop. */
 @media (orientation: portrait) and (not (display-mode: fullscreen)) {
   #viewer.iosHome:not(.browserFull) {
-    --deskBottom: max(18px, calc(env(safe-area-inset-bottom, 0px) + 4px));
+    /* Allow 34px for the Pro Max home indicator area plus 8px clearance. */
+    --deskBottom: max(clamp(28px, 10vw, 42px), calc(env(safe-area-inset-bottom, 0px) + 8px));
   }
   #viewer.iosHome:not(.browserFull) #touchDock { padding-bottom: var(--deskBottom); }
 }

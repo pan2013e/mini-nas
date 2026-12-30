@@ -1504,7 +1504,7 @@ for (const [path, section] of Object.entries(sections)) {
 let desktopModule;
 function loadDesktop() {
   if (!desktopModule) {
-    desktopModule = import("/desktop.mjs?touch=4");
+    desktopModule = import("/desktop.mjs?touch=5");
     // Start the roots of noVNC's deeper import chains together. These are
     // already dependencies of the pinned client. Do not fetch on dashboard load.
     for (const src of [

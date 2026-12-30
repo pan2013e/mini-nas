@@ -1369,6 +1369,25 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
   viewer.append(handle);
   let auto=(localStorage.getItem(key)??(mobile?"auto":"fixed"))==="auto";
   let enabled=false,expanded=true,timer,held=false,hover=false,move=null,moved=false;
+  // Store the dock edge and center relative to the viewer, never raw pixels.
+  const positionKey=key+"-position";
+  let position={right:false,y:.5},fadeTimer;
+  try{
+    const saved=JSON.parse(localStorage.getItem(positionKey));
+    if(typeof saved?.right==="boolean"&&Number.isFinite(saved.y)&&saved.y>=0&&saved.y<=1)
+      position=saved;
+  }catch{}
+  function place({right,y}){
+    handle.classList.toggle("rightEdge",right);
+    handle.style.setProperty("--handleY",100*y+"%");
+  }
+  place(position);
+  function wake(){
+    clearTimeout(fadeTimer);
+    handle.classList.remove("faded");
+    if(enabled&&!expanded&&!move)
+      fadeTimer=setTimeout(()=>handle.classList.add("faded"),1800);
+  }
   const typing=()=>viewer.classList.contains("typingNow");
   const busy=()=>typing()||!menu.hidden||held||hover||move||
     viewer.querySelector('dialog[open], [data-tap="drag"][aria-pressed="true"], .tools :focus-visible');
@@ -1388,7 +1407,7 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
     handle.setAttribute("aria-expanded",String(expanded));
     handle.title=expanded?"收起工具栏":"显示工具栏";
     handle.setAttribute("aria-label",handle.title);
-    schedule();
+    wake();schedule();
   }
   function sync(){
     // A software keyboard changes the viewport aspect ratio on some phones.
@@ -1422,6 +1441,7 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
   on(handle,"pointerdown",e=>{
     if(!e.isPrimary||e.button!==0)return;
     moved=false;move={x:e.clientX,y:e.clientY,id:e.pointerId};
+    wake();
     handle.setPointerCapture(e.pointerId);
     clearTimeout(timer);
   });
@@ -1431,10 +1451,22 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
     moved=true;
     const rect=viewer.getBoundingClientRect();
     if(rect.height<=0)return;
-    handle.classList.toggle("rightEdge",e.clientX>rect.left+rect.width/2);
-    handle.style.setProperty("--handleY",Math.max(0,Math.min(100,100*(e.clientY-rect.top)/rect.height))+"%");
+    place({right:e.clientX>rect.left+rect.width/2,
+      y:Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height))});
   });
-  on(handle,"lostpointercapture",()=>{move=null;schedule()});
+  on(handle,"pointerup",e=>{
+    if(!moved||move?.id!==e.pointerId)return;
+    const rect=viewer.getBoundingClientRect(),button=handle.getBoundingClientRect();
+    if(!rect.height||!button.height)return;
+    // Respect CSS edge limits when a finger finishes outside the usable area.
+    position={right:handle.classList.contains("rightEdge"),
+      y:Math.max(0,Math.min(1,(button.top+button.height/2-rect.top)/rect.height))};
+    localStorage.setItem(positionKey,JSON.stringify(position));
+  });
+  on(handle,"lostpointercapture",()=>{
+    move=null;place(position);wake();schedule();
+  });
+  on(handle,"pointerleave",e=>{if(e.pointerType==="mouse")wake()});
   on(handle,"click",e=>{
     if(moved&&e.detail){moved=false;return}
     if(!typing())show(!expanded);
@@ -1452,7 +1484,7 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
   },{passive:false});
   sync();
   return ()=>{
-    observer.disconnect();abort.abort();clearTimeout(timer);
+    observer.disconnect();abort.abort();clearTimeout(timer);clearTimeout(fadeTimer);
     viewer.classList.remove("floatingBars","barsFolded");
     handle.remove();
     tools.removeAttribute("id");
