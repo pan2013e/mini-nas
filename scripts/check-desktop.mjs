@@ -108,10 +108,10 @@ try {
     ? ["compat", "touch"]
     : process.env.TOUCH_ONLY
       ? ["touch"]
-      : ["compat", "fallback", "auto", "touch"]) {
+      : ["compat", "fallback", "auto", "hybrid", "touch"]) {
     const page = await browser.newPage({
       viewport: { width: 1500, height: 925 },
-      hasTouch: mode === "touch",
+      hasTouch: mode === "touch" || mode === "hybrid",
       isMobile: mode === "touch",
     });
     page.setDefaultTimeout(10000);
@@ -668,6 +668,46 @@ try {
         }
       }
       console.log("single-row toolbar passed");
+    }
+    if(mode!=="touch"){
+      assert.equal(await page.locator("#touchDock,#touchPointer,.touchViewer").count(),0);
+    }
+    if(mode==="hybrid"){
+      const check=await page.evaluate(async()=>{
+        const {mobileClient}=await import("/desktop.mjs");
+        const matches=()=>({matches:true}), fine=()=>({matches:false});
+        const mac={platform:"MacIntel",maxTouchPoints:5,userAgent:"Macintosh"};
+        return [
+          mobileClient(),mobileClient(mac,fine),mobileClient(mac,matches),
+          mobileClient({...mac,userAgent:"Macintosh Mobile/15E148"},fine),
+          mobileClient({userAgentData:{platform:"Android",mobile:false}},fine),
+          mobileClient({userAgentData:{platform:"Windows",mobile:false},maxTouchPoints:10},matches),
+          mobileClient({platform:"Linux x86_64",maxTouchPoints:2},matches)
+        ];
+      });
+      assert.deepEqual(check,[false,false,true,true,true,false,false]);
+      if(await page.isVisible("#closeOptions"))await page.click("#closeOptions");
+      await page.setViewportSize({width:810,height:560});
+      await page.waitForTimeout(200);
+      assert.equal(await page.locator(".touchDesktop").count(),1);
+      assert.equal(await page.locator("#touchDock,#touchPointer,.touchViewer").count(),0);
+      const canvas=page.locator("#screen canvas");
+      const box=await canvas.boundingBox(), x=box.x+box.width/2,y=box.y+box.height/2;
+      const cdp=await page.context().newCDPSession(page);
+      const gesture=(type,...pts)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:pts.map(([x,y],id)=>({x,y,id}))});
+      wheels=[];
+      await gesture("touchStart",[x-30,y],[x+30,y]);
+      await gesture("touchMove",[x-90,y],[x+90,y]);await gesture("touchEnd");
+      await page.waitForTimeout(120);
+      assert.equal((await canvas.boundingBox()).width,box.width);
+      assert.deepEqual(wheels,[]);
+      await page.touchscreen.tap(x,y);await page.waitForTimeout(100);
+      assert.deepEqual(wheels,[1,0]);
+      wheels=[];
+      await gesture("touchStart",[x,y]);await gesture("touchMove",[x,y-45]);await gesture("touchEnd");
+      await page.waitForTimeout(150);assert(wheels.includes(16));
+      await page.click("#leave");assert.equal(await page.locator(".touchDesktop,#touchNote").count(),0);
+      console.log("Touch laptop: desktop toolbar, no mobile pointer or pinch zoom, tap and swipe passed");
     }
     if (mode === "touch" && !mbps) {
       // Show the repository's fictional demo in previews only, after the

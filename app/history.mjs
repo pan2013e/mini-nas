@@ -98,7 +98,8 @@ export class History {
         const p = { at: row.bucket, last: b.last, n: b.n };
         const peak = {};
         for (const [k, [sum, count, max]] of Object.entries(b.values)) {
-          p[k] = rounded(sum / count);
+          // Keep network samples precise until the client chooses Kbps or Mbps.
+          p[k] = k==="rx" || k==="tx" ? sum/count : rounded(sum / count);
           peak[k] = max;
         }
         if (step > 1 || b.n > 1) p.peak = peak;

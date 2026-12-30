@@ -110,7 +110,7 @@ const path = require("node:path");
         up: 1,
         disks: [{kind:"system",name:"内置 SSD",total:230*2**30,free:80*2**30}],
         notifications:{unread:2,counts:{warning:1}},
-        links:{interfaces:[{name:"en0",rx:77123456,tx:9123456,mbps:1000}]},
+        links:{interfaces:[{name:"en0",rx:12500000,tx:12500,mbps:1000}]},
         dashboard:{trend:Array.from({length:60},(_,i)=>Object.fromEntries(["cpu","ram","temp","gpu","gpuTemp","watts","rx","tx","disk","reads","writes","running"].map((key,j)=>[key,30+Math.sin(i*.22+j)*12+i%4*3]).concat([["at",Date.now()-(59-i)*60000]])))},
         shortcuts: [],
         memory: 1,
@@ -128,7 +128,7 @@ const path = require("node:path");
           }
           if(key==="operations")return r.fulfill({json:{summary:status.notifications,active:[{level:"warning",title:"代理出口探测异常",since:Date.now()}],
             notices:Array.from({length:32},(_,i)=>({at:Date.now()-i*60000,title:"存储检查 "+i,level:"warning",read:i>1,state:i%2?"resolved":"alert"})),
-            events:Array.from({length:34},(_,i)=>({at:Date.now()-i*60000,action:i%3?"login":"screen",ok:i%4!==0})),history:[],step:1}});
+            events:Array.from({length:34},(_,i)=>({at:Date.now()-i*60000,action:i%3?"login":"screen",ok:i%4!==0})),history:[{at:Date.now(),rx:12500000/1048576,tx:12500/1048576,reads:8,writes:3,peak:{rx:25000000/1048576}}],step:1}});
           if(key==="files/usage")return r.fulfill({json:{report:null}});
           if(key==="files/measure")return r.fulfill({json:{report:{name:r.request().postDataJSON().name,revision:plan.revision,at:Date.now()/1000,status:"done",bytes:65536,files:5,dirs:2}}});
           if (key==="settings" || key==="settings/save"){
@@ -248,18 +248,26 @@ const path = require("node:path");
       await page.click(".measureShare");await page.waitForFunction(()=>document.querySelector(".measureShare").textContent.includes("64 KiB"));
       await page.click("#home");
       assert.match(await page.innerText("#netLinks"),/1 Gbps/);
+      for(const expected of ["100 Mbps","100 Kbps"])assert((await page.innerText("#netLinks")).includes(expected));
       assert.match(await page.innerText("#disks"),/数据盘 1/);
       if(process.env.NAS_SHOTS)await page.screenshot({path:path.join(process.env.NAS_SHOTS,"home"+width+".png"),fullPage:true});
       await page.click("#editHome");
       await page.uncheck('#metricChoices input[value="cpu"]');
       await page.check('#metricChoices input[value="running"]');
+      await page.check('#metricChoices input[value="rx"]');
+      await page.check('#metricChoices input[value="tx"]');
       await page.click("#homeForm .primary");
       await page.waitForFunction(()=>document.querySelector("#sensors").innerText.includes("运行中容器"));
+      for(const expected of ["100 Mbps","100 Kbps"])assert((await page.innerText("#sensors")).includes(expected));
       await page.click("#opsTab");
       await page.waitForURL("https://storage.test/notifications");
       await page.waitForSelector("#opsNext");
       await page.click("#opsNext");assert.equal(await page.innerText("#opsPageNo"),"2 / 3");
       await page.selectOption("#opsKind","unread");assert.equal(await page.innerText("#opsPageNo"),"1 / 1");
+      await page.click('[data-view="monitor"]');
+      await page.waitForSelector(".opGraph");
+      for(const expected of ["100 Mbps","100 Kbps","峰值 200 Mbps","8 MiB/s"])
+        assert((await page.innerText("#opsPane")).includes(expected),expected);
       await page.click('[data-view="audit"]');
       await page.selectOption("#opsKind","all");await page.click("#opsNext");
       assert.equal(await page.innerText("#opsPageNo"),"2 / 3");

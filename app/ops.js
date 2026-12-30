@@ -32,6 +32,13 @@ const format = (v, unit) =>
   Number.isFinite(v)
     ? v.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) + " " + unit
     : "—";
+// Live counters use bytes/s. Existing history rows are MiB/s.
+// Choose one unit per history graph, for axes and peaks. Individual readings adapt to their own magnitude.
+const rateScale = bytes => bytes>=125000 ? [125000,"Mbps"] : [125,"Kbps"];
+export function networkRate(bytes){
+  const [factor,unit]=rateScale(bytes);
+  return format(bytes/factor,unit);
+}
 export function operations({ $, el, api, put, navigate, stepUp }) {
   let page=1;
   const pageSize=15;
@@ -54,8 +61,8 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     ["watts", "系统功耗", "W"],
     ["swap", "交换空间", "GiB"],
     ["fan", "风扇转速", "rpm"],
-    ["rx", "网络接收", "MiB/s"],
-    ["tx", "网络发送", "MiB/s"],
+    ["rx", "网络接收", "bitrate"],
+    ["tx", "网络发送", "bitrate"],
     ["disk", "内置 SSD 已用", "%"],
     ["reads", "磁盘读取", "MiB/s"],
     ["writes", "磁盘写入", "MiB/s"],
@@ -65,8 +72,18 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     const card = el("article", "", "opGraph");
     const values = points.filter((x) => Number.isFinite(x[key]));
     const last = values.at(-1);
-    const peak = (p) => p.peak?.[key] ?? p[key];
-    card.append(el("small", label), el("strong", format(last?.[key], unit)));
+    let multiplier=1;
+    const rate=unit==="bitrate";
+    if(rate){
+      const highest=Math.max(0,...values.map(p=>p.peak?.[key]??p[key]));
+      const [factor,suffix]=rateScale(highest*1048576);
+      multiplier=1048576/factor;
+      unit=suffix;
+    }
+    const value=p=>p[key]*multiplier;
+    const peak=p=>(p.peak?.[key]??p[key])*multiplier;
+    const show=n=>rate ? networkRate(n*1048576) : format(n,unit);
+    card.append(el("small",label+(rate&&last?" · "+unit:"")),el("strong",show(last?.[key])));
     if (!last) {
       card.append(el("p", "等待数据"));
       return card;
@@ -96,8 +113,8 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     let prev;
     for (const p of values) {
       const x = Math.min(595, Math.max(46, 46+(549 * (p.at - minTime)) / span)),
-        y = 130 - (118 * p[key]) / max;
-      if (peak(p) > p[key]) {
+        y = 130 - (118 * value(p)) / max;
+      if (peak(p) > value(p)) {
         ctx.fillStyle = "#c9803890";
         const upper = 130 - (118 * peak(p)) / max;
         ctx.fillRect(x - 0.8, upper, 1.6, Math.max(1, y - upper));
@@ -128,7 +145,7 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       stats.textContent =
         when(x.at) +
         " · " +
-        format(x[key], unit) +
+        show(x[key]) +
         (data.step > 1 ? " · 峰值 " + format(peak(x), unit) : "");
     };
     c.onpointerleave = reset;

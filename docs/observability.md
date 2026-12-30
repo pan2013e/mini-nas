@@ -73,8 +73,21 @@ docker exec nas-files-1 python3 /storage/save_trace.py clear
 
 ## 首页与机械硬盘
 
-在站点配置启用 `host.live` 或运行 `python3 -B host/install-stats.py --live`。后台每两秒计算活动网卡收发速率，采样中断或计数器回退会丢弃无效区间。首页按控制台保存勾选和排序，折线复用最近一小时的资源历史。运维列表每页 15 条，可切换筛选范围。过时的检查项从通知中移除，审计记录保留。
+在站点配置启用 `host.live` 或运行 `python3 -B host/install-stats.py --live`。后台每两秒计算活动网卡收发速率。界面以十进制 Kbps、Mbps 显示网络吞吐量，1 Mbps 等于每秒 125,000 字节。磁盘读写仍以字节计量。采样中断或计数器回退会丢弃无效区间。首页按控制台保存勾选和排序，折线复用最近一小时的资源历史。运维列表每页 15 条，可切换筛选范围。过时的检查项从通知中移除，审计记录保留。
 
 只有点击「计算大小」才会递归遍历该共享目录，一次执行一个任务。只读临时容器不联网，不读取文件内容，不跟随符号链接，硬链接按 inode 去重。结果是普通文件逻辑大小合计，受 APFS 克隆、压缩和稀疏文件影响，可能与卷实际占用不同。星号表示跳过了部分条目。结果按共享策略版本缓存在系统盘，点击结果可更新。超时、目录变化或校验不通过时统计失败。
 
 主机从内核计数器判断最近是否有读写，空闲时推迟 SMART 采集并标注上次时间。卷在线检查、共享守护与异常恢复保留，无法保证驱动器进入休眠。其他应用的媒体索引与文件监听需要分别配置。
+
+## 远程触摸的验收边界
+
+在 macOS 27 及以上可读取 [NSScreen 的触摸能力](https://developer.apple.com/documentation/appkit/adopting-gesture-recognizers-in-your-app)。也可用系统工具查看标记为 Digitizers / Touch Screen 的设备。以下两项只读检查不会发送输入。
+
+```sh
+swift -e 'import AppKit; for s in NSScreen.screens {print(s.localizedName,s.touchCapabilities.contains(.multiTouch))}'
+hidutil list --matching '{"PrimaryUsagePage":13,"PrimaryUsage":4}'
+```
+
+屏幕可以声明支持多点触摸，但这项能力不保证第三方能够向它写入触点。[CoreHID 虚拟设备](https://developer.apple.com/documentation/corehid/hidvirtualdevice)的创建和输入报告属于另一条路径。排查时分别验证虚拟设备构造、显示器关联和应用接收，记录系统日志及[应用签名能力](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.hid.virtual.device)。若构造失败，用无键鼠用途的厂商自定义设备作对照。两者均失败时，不能仅凭错误码推断是触屏描述符的问题。
+
+系统多点触摸的验收应在单独的测试应用中，使用 AppKit 手势识别器确认同屏两个独立直接触点的开始、移动、结束和取消。还要验证缩放、旋转和断线释放。鼠标、像素滚动或网页本地缩放均不满足这项验收。现有输入助手只接收限定的文本和滚动指令，不允许客户端发送原始 HID 报告。

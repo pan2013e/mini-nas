@@ -117,3 +117,13 @@ test("Severity boundaries, independent incidents, recovery, and policy validatio
   assert.throws(() => rules({ temperature: [95, 90] }));
   assert.throws(() => rules({ storage: [98, 102] }));
 });
+
+test("preserve small network rates until display conversion", t => {
+  const history = new History(temp(t));
+  const at = Date.now();
+  history.add({at,rx:125/1048576,tx:125000/1048576});
+  const [sample]=history.query(1,at).points;
+  assert.equal(sample.rx*1048576/125,1);
+  assert.equal(sample.tx*1048576/125000,1);
+  history.close();
+});

@@ -3,7 +3,7 @@ const localStorage = {
   setItem(key,value){try{window.localStorage.setItem(key,value)}catch{}}
 };
 import { serviceTools } from "/services.mjs";
-import { operations } from "/ops.js";
+import { operations, networkRate } from "/ops.js";
 import { admin } from "/admin.js";
 import { byProject } from "/projects.mjs";
 let addresses = [];
@@ -930,7 +930,7 @@ function drawHome(v,h){
   for(const key of selected){
     const field=ops.fields.find(f=>f[0]===key);if(!field)continue;
     const [,title,suffix]=field,n=now[key], cell=el("button","","homeMetric");
-    const value=!Number.isFinite(n)?"—":suffix==="MiB/s"?unit(n*1048576,true):n.toLocaleString("zh-CN",{maximumFractionDigits:1})+(suffix==="%"?"":" ")+suffix;
+    const value=!Number.isFinite(n)?"—":suffix==="bitrate"?networkRate(n*1048576):suffix==="MiB/s"?unit(n*1048576,true):n.toLocaleString("zh-CN",{maximumFractionDigits:1})+(suffix==="%"?"":" ")+suffix;
     cell.append(el("small",title),el("strong",value));
     cell.title=title+" · 最近一小时，点击查看资源历史";
     cell.onclick=()=>navigate("/operations");
@@ -1061,7 +1061,7 @@ function linkPanel(data) {
     head.append(el("b",link.name),el("small",speed?"协商速率 "+speed:"已连接"));
     for(const [k,t] of [["rx","↓ 接收"],["tx","↑ 发送"]]){
       const part=el("div");
-      part.append(el("small",t),el("b",unit(link[k],true)));
+      part.append(el("small",t),el("b",networkRate(link[k])));
       rates.append(part);
     }
     box.append(head,rates);$("netLinks").append(box);

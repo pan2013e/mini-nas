@@ -2788,6 +2788,7 @@ label.row {
   overscroll-behavior: none;
 }
 .touchViewer #screen,
+.touchDesktop #screen,
 #touchPad {
   -webkit-touch-callout: none;
   -webkit-user-select: none;

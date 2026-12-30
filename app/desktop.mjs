@@ -191,6 +191,21 @@ function timings() {
   };
 }
 
+// Touch input and a mobile layout are independent. A narrow laptop window
+// and a tablet in landscape must not switch layouts on resize.
+export function mobileClient(nav=navigator,media=matchMedia.bind(window)){
+  const hints=nav.userAgentData;
+  const platform=hints?.platform||nav.platform||"";
+  const ua=nav.userAgent||"";
+  if(/^(Windows|Win32|Win64|CrOS|Chrome OS)/i.test(platform))return false;
+  if(/^(iPhone|iPad|iPod|iOS|Android)/i.test(platform)||hints?.mobile===true)return true;
+  if(/Android|iPhone|iPad|iPod/i.test(ua))return true;
+  // iPadOS can request a Macintosh user agent. Do not classify Macs
+  // with a fine primary pointer as mobile merely because they have touch.
+  return /^Mac/i.test(platform)&&nav.maxTouchPoints>1&&
+    (/Mobile\//i.test(ua)||(media("(pointer: coarse)").matches&&media("(hover: none)").matches));
+}
+
 export class Desktop extends RFB {
   constructor(target, ws) {
     super(target, ws, { shared: true });
@@ -2013,7 +2028,7 @@ function videoControls(r, choice, menu, put) {
   function profileForSession(startup = 0) {
     const profile = new AdaptiveVideo(startup);
     if (quality !== "auto") profile.height = Number(quality);
-    else if ((navigator.maxTouchPoints || matchMedia("(pointer: coarse)").matches) && Math.min(innerWidth,innerHeight)<=600)
+    else if (mobileClient() && Math.min(innerWidth,innerHeight)<=600)
       profile.height=720; // conservative first frame; promotion still follows real stats
     if (frameRate !== "auto") profile.fps = Number(frameRate);
     return profile;
@@ -2538,6 +2553,7 @@ function videoControls(r, choice, menu, put) {
 // positioning on the display. Keep a single pointer in framebuffer units.
 function touchControls(r) {
   if (!navigator.maxTouchPoints) return () => {};
+  const mobile=mobileClient();
   const viewer = document.getElementById("viewer"),
     screen = document.getElementById("screen"),
     canvas = r._canvas,
@@ -2545,60 +2561,64 @@ function touchControls(r) {
   const cleanup = new AbortController();
   const on = (el, event, fn, options = {}) =>
     el.addEventListener(event, fn, { ...options, signal: cleanup.signal });
-  const dock = document.createElement("section");
-  dock.id = "touchDock";
-  dock.setAttribute("aria-label", "触控操作");
-  dock.innerHTML = `
-    <div id="touchPad" aria-label="触控板">
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-        <rect x="2.5" y="5" width="27" height="22" rx="4"/><path d="M3 21h26M16 21v6M13 16v-5m6 5v-5" stroke-linecap="round"/>
-      </svg>
-      <strong>触控板</strong>
-      <span>单指移动 · 轻点左键 · 双指滚动</span>
-      <span id="touchGuide"></span>
-    </div>
-    <div class="touchTyping" hidden>
-      <input id="touchInput" aria-label="远程键盘输入" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="enter">
-      <button data-tap="enter">回车</button>
-      <button data-tap="done">收起</button>
-    </div>
-    <div class="touchKeys" hidden>
-      <button data-tap="esc">Esc</button><button data-tap="tab">Tab</button>
-      <button data-tap="cmd" aria-label="Command" aria-pressed="false">⌘</button>
-      <button data-tap="left" aria-label="左">←</button><button data-tap="up" aria-label="上">↑</button>
-      <button data-tap="down" aria-label="下">↓</button><button data-tap="right" aria-label="右">→</button>
-      <button data-tap="erase" aria-label="退格">⌫</button>
-    </div>
-    <div class="touchActions">
-      <button data-tap="surface" title="切换屏幕触控模式" aria-label="切换触控模式">直触</button>
-      <button data-tap="primary">左键</button><button data-tap="secondary">右键</button>
-      <button data-tap="drag" aria-pressed="false">拖动</button>
-      <button data-tap="zoom" aria-label="缩放画面">1×</button>
-      <button data-tap="keyboard"><svg width="18" height="16" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="1" y="2" width="22" height="16" rx="3"/><path d="M5 7h2m2 0h2m2 0h2m2 0h2M5 10h2m2 0h2m2 0h2m2 0h2M8 14h8"/></svg>键盘</button>
-    </div>`;
-  const pad = dock.querySelector("#touchPad"),
-    field = dock.querySelector("input"),
-    typing = dock.querySelector(".touchTyping"),
-    keys = dock.querySelector(".touchKeys"),
-    actions = dock.querySelector(".touchActions");
+  let dock,pad,field,typing,keys,actions,cursor,modeLabel,originalModeParent,originalModeNext;
+  const mode = document.getElementById("widthMode");
   const button = (name) => dock.querySelector('[data-tap="' + name + '"]');
-  const cursor = document.createElement("div");
-  cursor.id = "touchPointer";
-  cursor.innerHTML =
-    '<svg viewBox="0 0 24 28" width="22" height="26" aria-hidden="true"><path d="M2 2 21 15l-9 1-5 8Z" fill="#fff" stroke="#141820" stroke-width="2" stroke-linejoin="round"/></svg>';
   const hint = document.createElement("div");
   hint.id = "touchNote";
   hint.hidden = true;
   hint.setAttribute("role", "status");
-  viewer.append(dock, cursor, hint);
-  viewer.classList.add("touchViewer");
-  const mode = document.getElementById("widthMode");
-  document.getElementById("full").disabled = !document.fullscreenEnabled;
-  const originalModeParent=mode.parentElement,originalModeNext=mode.nextElementSibling;
-  const modeLabel = document.createElement("label");
-  modeLabel.textContent = "标点与全角输入";
-  modeLabel.append(mode);
-  document.getElementById("deskFields").append(modeLabel);
+  viewer.append(hint);
+  if(mobile){
+    dock = document.createElement("section");
+    dock.id = "touchDock";
+    dock.setAttribute("aria-label", "触控操作");
+    dock.innerHTML = `
+      <div id="touchPad" aria-label="触控板">
+        <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <rect x="2.5" y="5" width="27" height="22" rx="4"/><path d="M3 21h26M16 21v6M13 16v-5m6 5v-5" stroke-linecap="round"/>
+        </svg>
+        <strong>触控板</strong>
+        <span>单指移动 · 轻点左键 · 双指滚动</span>
+        <span id="touchGuide"></span>
+      </div>
+      <div class="touchTyping" hidden>
+        <input id="touchInput" aria-label="远程键盘输入" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="enter">
+        <button data-tap="enter">回车</button>
+        <button data-tap="done">收起</button>
+      </div>
+      <div class="touchKeys" hidden>
+        <button data-tap="esc">Esc</button><button data-tap="tab">Tab</button>
+        <button data-tap="cmd" aria-label="Command" aria-pressed="false">⌘</button>
+        <button data-tap="left" aria-label="左">←</button><button data-tap="up" aria-label="上">↑</button>
+        <button data-tap="down" aria-label="下">↓</button><button data-tap="right" aria-label="右">→</button>
+        <button data-tap="erase" aria-label="退格">⌫</button>
+      </div>
+      <div class="touchActions">
+        <button data-tap="surface" title="切换屏幕触控模式" aria-label="切换触控模式">直触</button>
+        <button data-tap="primary">左键</button><button data-tap="secondary">右键</button>
+        <button data-tap="drag" aria-pressed="false">拖动</button>
+        <button data-tap="zoom" aria-label="缩放画面">1×</button>
+        <button data-tap="keyboard"><svg width="18" height="16" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="1" y="2" width="22" height="16" rx="3"/><path d="M5 7h2m2 0h2m2 0h2m2 0h2M5 10h2m2 0h2m2 0h2m2 0h2M8 14h8"/></svg>键盘</button>
+      </div>`;
+    pad = dock.querySelector("#touchPad");
+    field = dock.querySelector("input");
+    typing = dock.querySelector(".touchTyping");
+    keys = dock.querySelector(".touchKeys");
+    actions = dock.querySelector(".touchActions");
+    cursor = document.createElement("div");
+    cursor.id = "touchPointer";
+    cursor.innerHTML =
+      '<svg viewBox="0 0 24 28" width="22" height="26" aria-hidden="true"><path d="M2 2 21 15l-9 1-5 8Z" fill="#fff" stroke="#141820" stroke-width="2" stroke-linejoin="round"/></svg>';
+    viewer.append(dock, cursor);
+    viewer.classList.add("touchViewer");
+    document.getElementById("full").disabled = !document.fullscreenEnabled;
+    originalModeParent=mode.parentElement;originalModeNext=mode.nextElementSibling;
+    modeLabel = document.createElement("label");
+    modeLabel.textContent = "标点与全角输入";
+    modeLabel.append(mode);
+    document.getElementById("deskFields").append(modeLabel);
+  }else viewer.classList.add("touchDesktop");
   let x = 0.5,
     y = 0.5,
     gesture = null,
@@ -2615,6 +2635,7 @@ function touchControls(r) {
     Math.min(r._fbHeight - 1, Math.floor(y * r._fbHeight)),
   ];
   function paint() {
+    if(!mobile)return;
     const b = box(),
       v = screen.getBoundingClientRect();
     const px = b.left + x * b.width,
@@ -2630,14 +2651,14 @@ function touchControls(r) {
     noticeTimer = setTimeout(() => (hint.hidden = true), 2300);
   }
   r.touchNotice = notice;
-  let direct = localStorage.getItem("mini-touch-mode")!=="pad", holdTimer;
+  let direct = !mobile || localStorage.getItem("mini-touch-mode")!=="pad", holdTimer;
   function surface() {
     button("surface").textContent=direct?"直触":"指针";
     button("surface").setAttribute("aria-pressed",String(direct));
     dock.querySelector("#touchGuide").textContent=direct?
       "画面上单指滚动 · 按住后拖动 · 双指缩放":"画面上单指移鼠标 · 双指滚动或缩放";
   }
-  surface();
+  if(mobile)surface();
   function absolute(u,v){
     const b=box();
     if(!b.width||!b.height)return;
@@ -2653,6 +2674,7 @@ function touchControls(r) {
     drag = next;
     r.stopWheel();
     pointer(next ? 1 : 0);
+    if(!mobile){hint.hidden=true;return}
     button("drag").setAttribute("aria-pressed", String(next));
     button("drag").textContent = next ? "松开" : "拖动";
     cursor.classList.toggle("dragging", next);
@@ -2745,7 +2767,7 @@ function touchControls(r) {
       clearTimeout(holdTimer);
       endPixels();
       r.stopWheel();
-      if (typing.hidden && !document.querySelector("#viewer dialog[open]"))
+      if ((!mobile||typing.hidden) && !document.querySelector("#viewer dialog[open]"))
         r.focus({ preventScroll: true });
       const b = box();
       if (!b.width || !b.height) return;
@@ -2798,11 +2820,12 @@ function touchControls(r) {
           dy = Math.abs(p.y - g.start.y),
           travel = Math.hypot(dx, dy),
           spread = Math.abs(p.d - g.start.d);
-        if (!onPad && spread > 9 && spread > travel) g.kind = "zoom";
+        if (!onPad && spread > 9 && spread > travel) g.kind = mobile ? "zoom" : "ignore";
         else if (travel >= (onPad ? 2 : 4) && (onPad || spread <= travel))
           g.kind = !onPad && zoom > 1 ? "pan" : "scroll";
         else return;
       }
+      if (g.kind === "ignore") return;
       if (g.kind === "scroll") {
         const dx = g.last.x - p.x, dy = g.last.y - p.y;
         if(!onPad&&direct&&!g.anchored)absolute(g.start.x,g.start.y);
@@ -2873,7 +2896,7 @@ function touchControls(r) {
       }
     }
   }
-  for (const el of [screen, pad]) {
+  for (const el of mobile ? [screen, pad] : [screen]) {
     for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"])
       on(el, type, handle, { capture: true, passive: false });
     on(el, "contextmenu", (e) => e.preventDefault(), { capture: true });
@@ -2890,7 +2913,7 @@ function touchControls(r) {
   };
   function modifier(value) {
     cmd = value;
-    button("cmd").setAttribute("aria-pressed", String(value));
+    if(mobile)button("cmd").setAttribute("aria-pressed", String(value));
   }
   function sendKey(code) {
     r.markInput();
@@ -2924,121 +2947,123 @@ function touchControls(r) {
       else r.typeTap(0x01000000 + code);
     }
   }
-  // Keep a sentinel so empty-field backspace still creates a deletion.
-  const empty = "\u200b";
-  function clear() {
-    field.value = empty;
-    field.setSelectionRange(1, 1);
-  }
-  function keyboard(open, refocus = true) {
-    if (open === !typing.hidden) return;
-    dragging(false);
-    modifier(false);
-    ime = false;
-    typing.hidden = keys.hidden = !open;
-    actions.hidden = open;
-    viewer.classList.toggle("typingNow", open);
-    if (open) {
-      clear();
-      field.focus({ preventScroll: true });
-      clear();
-    } else {
-      field.value = "";
-      field.blur();
-      if (refocus) r.focus({ preventScroll: true });
+  if(mobile){
+    // Keep a sentinel so empty-field backspace still creates a deletion.
+    const empty = "\u200b";
+    function clear() {
+      field.value = empty;
+      field.setSelectionRange(1, 1);
     }
-  }
-  on(field, "compositionstart", () => (ime = true));
-  on(field, "compositionend", (e) => {
-    ime = false;
-    // Consume the committed value once, after the final input event.
-    setTimeout(() => {
+    function keyboard(open, refocus = true) {
+      if (open === !typing.hidden) return;
+      dragging(false);
+      modifier(false);
+      ime = false;
+      typing.hidden = keys.hidden = !open;
+      actions.hidden = open;
+      viewer.classList.toggle("typingNow", open);
+      if (open) {
+        clear();
+        field.focus({ preventScroll: true });
+        clear();
+      } else {
+        field.value = "";
+        field.blur();
+        if (refocus) r.focus({ preventScroll: true });
+      }
+    }
+    on(field, "compositionstart", () => (ime = true));
+    on(field, "compositionend", (e) => {
+      ime = false;
+      // Consume the committed value once, after the final input event.
+      setTimeout(() => {
+        if (
+          typing.hidden ||
+          cleanup.signal.aborted ||
+          ime ||
+          field.value === empty
+        )
+          return;
+        sendText(field.value.replaceAll(empty, ""));
+        clear();
+      });
+    });
+    on(field, "keydown", (e) => {
+      if (ime || e.isComposing || e.keyCode === 229) return;
+      const special = {
+        Backspace: "erase",
+        Enter: "enter",
+        Escape: "esc",
+        Tab: "tab",
+        ArrowLeft: "left",
+        ArrowUp: "up",
+        ArrowRight: "right",
+        ArrowDown: "down",
+      }[e.key];
+      if (special) {
+        e.preventDefault();
+        sendKey(commands[special]);
+        clear();
+      }
+    });
+    on(field, "beforeinput", (e) => {
+      if (ime || e.isComposing || !e.cancelable) return;
       if (
-        typing.hidden ||
-        cleanup.signal.aborted ||
-        ime ||
-        field.value === empty
-      )
-        return;
-      sendText(field.value.replaceAll(empty, ""));
+        ["insertParagraph", "insertLineBreak", "deleteContentBackward"].includes(
+          e.inputType,
+        )
+      ) {
+        e.preventDefault();
+        sendKey(
+          e.inputType === "deleteContentBackward"
+            ? commands.erase
+            : commands.enter,
+        );
+        clear();
+      }
+    });
+    on(field, "input", (e) => {
+      if (ime || e.isComposing || typing.hidden || !e.isTrusted) return;
+      if (e.inputType === "deleteContentBackward") sendKey(commands.erase);
+      else sendText(field.value.replaceAll(empty, ""));
       clear();
     });
-  });
-  on(field, "keydown", (e) => {
-    if (ime || e.isComposing || e.keyCode === 229) return;
-    const special = {
-      Backspace: "erase",
-      Enter: "enter",
-      Escape: "esc",
-      Tab: "tab",
-      ArrowLeft: "left",
-      ArrowUp: "up",
-      ArrowRight: "right",
-      ArrowDown: "down",
-    }[e.key];
-    if (special) {
-      e.preventDefault();
-      sendKey(commands[special]);
-      clear();
-    }
-  });
-  on(field, "beforeinput", (e) => {
-    if (ime || e.isComposing || !e.cancelable) return;
-    if (
-      ["insertParagraph", "insertLineBreak", "deleteContentBackward"].includes(
-        e.inputType,
-      )
-    ) {
-      e.preventDefault();
-      sendKey(
-        e.inputType === "deleteContentBackward"
-          ? commands.erase
-          : commands.enter,
-      );
-      clear();
-    }
-  });
-  on(field, "input", (e) => {
-    if (ime || e.isComposing || typing.hidden || !e.isTrusted) return;
-    if (e.inputType === "deleteContentBackward") sendKey(commands.erase);
-    else sendText(field.value.replaceAll(empty, ""));
-    clear();
-  });
-  on(field, "blur", () => {
-    clearTimeout(blurTimer);
-    blurTimer = setTimeout(() => {
-      if (!dock.contains(document.activeElement)) keyboard(false, false);
-    }, 80);
-  });
-  on(dock, "pointerdown", (e) => {
-    if (!typing.hidden && e.target.closest("button")) e.preventDefault();
-  });
-  on(dock, "click", (e) => {
-    const name = e.target.closest("button")?.dataset.tap;
-    if (!name) return;
-    if (name === "keyboard" || name === "done") {
-      keyboard(name === "keyboard");
-      return;
-    }
-    if(name==="surface"){
-      reset();direct=!direct;surface();
-      localStorage.setItem("mini-touch-mode",direct?"direct":"pad");
-      notice(dock.querySelector("#touchGuide").textContent);
-      return;
-    }
-    if (name === "cmd") modifier(!cmd);
-    else if (commands[name]) sendKey(commands[name]);
-    else if (name === "drag") dragging(!drag);
-    else if (name === "zoom") {
-      const v = screen.getBoundingClientRect();
-      magnify(
-        zoom > 1 ? 1 : 2,
-        { x, y },
-        { x: v.x + v.width / 2, y: v.y + v.height / 2 },
-      );
-    } else click(name === "secondary" ? 4 : 1);
-    if (!typing.hidden) field.focus({ preventScroll: true });
-  });
+    on(field, "blur", () => {
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (!dock.contains(document.activeElement)) keyboard(false, false);
+      }, 80);
+    });
+    on(dock, "pointerdown", (e) => {
+      if (!typing.hidden && e.target.closest("button")) e.preventDefault();
+    });
+    on(dock, "click", (e) => {
+      const name = e.target.closest("button")?.dataset.tap;
+      if (!name) return;
+      if (name === "keyboard" || name === "done") {
+        keyboard(name === "keyboard");
+        return;
+      }
+      if(name==="surface"){
+        reset();direct=!direct;surface();
+        localStorage.setItem("mini-touch-mode",direct?"direct":"pad");
+        notice(dock.querySelector("#touchGuide").textContent);
+        return;
+      }
+      if (name === "cmd") modifier(!cmd);
+      else if (commands[name]) sendKey(commands[name]);
+      else if (name === "drag") dragging(!drag);
+      else if (name === "zoom") {
+        const v = screen.getBoundingClientRect();
+        magnify(
+          zoom > 1 ? 1 : 2,
+          { x, y },
+          { x: v.x + v.width / 2, y: v.y + v.height / 2 },
+        );
+      } else click(name === "secondary" ? 4 : 1);
+      if (!typing.hidden) field.focus({ preventScroll: true });
+    });
+  }
   function reset() {
     endPixels();
     clearTimeout(holdTimer);
@@ -3058,6 +3083,14 @@ function touchControls(r) {
     },
     { capture: true },
   );
+  if(!mobile)return ()=>{
+    reset();
+    cleanup.abort();
+    clearTimeout(noticeTimer);
+    r.touchNotice=null;
+    viewer.classList.remove("touchDesktop");
+    hint.remove();
+  };
   on(scroller, "scroll", paint, { passive: true });
   const viewport = window.visualViewport;
   function resize() {
