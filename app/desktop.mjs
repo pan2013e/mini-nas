@@ -1354,6 +1354,111 @@ function textTools(r, button, choice) {
   };
 }
 
+// Keep the desktop's canvas geometry independent of transient controls.
+function toolbarVisibility(r,choice,menu,hideMenu) {
+  const viewer=document.getElementById("viewer"),tools=viewer.querySelector(".tools"),
+    dock=document.getElementById("touchDock"),landscape=matchMedia("(orientation: landscape)"),
+    mobile=mobileClient(),key=mobile?"mini-bars-mobile":"mini-bars-desktop";
+  const abort=new AbortController();
+  const on=(target,type,fn,options={})=>target.addEventListener(type,fn,{...options,signal:abort.signal});
+  const handle=document.createElement("button");
+  handle.type="button";handle.id="deskHandle";handle.hidden=true;
+  tools.id="deskToolbar";
+  handle.setAttribute("aria-controls",dock?"deskToolbar touchDock":"deskToolbar");
+  handle.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M4 9h16M4 15h16"/></svg>';
+  viewer.append(handle);
+  let auto=(localStorage.getItem(key)??(mobile?"auto":"fixed"))==="auto";
+  let enabled=false,expanded=true,timer,held=false,hover=false,move=null,moved=false;
+  const typing=()=>viewer.classList.contains("typingNow");
+  const busy=()=>typing()||!menu.hidden||held||hover||move||
+    viewer.querySelector('dialog[open], [data-tap="drag"][aria-pressed="true"], .tools :focus-visible');
+  function schedule(){
+    clearTimeout(timer);
+    if(!enabled||!expanded)return;
+    timer=setTimeout(()=>{if(busy())schedule();else show(false)},5000);
+  }
+  function show(next){
+    expanded=next||!enabled;
+    if(!expanded){
+      hideMenu();
+      if(tools.contains(document.activeElement)||dock?.contains(document.activeElement))
+        r.focus({preventScroll:true});
+    }
+    viewer.classList.toggle("barsFolded",!expanded);
+    handle.setAttribute("aria-expanded",String(expanded));
+    handle.title=expanded?"收起工具栏":"显示工具栏";
+    handle.setAttribute("aria-label",handle.title);
+    schedule();
+  }
+  function sync(){
+    // A software keyboard changes the viewport aspect ratio on some phones.
+    if(typing())return;
+    const next=auto&&(!mobile||landscape.matches);
+    if(next===enabled)return;
+    enabled=next;
+    hover=held=false;
+    viewer.classList.toggle("floatingBars",enabled);
+    handle.hidden=!enabled;
+    show(!enabled||!!viewer.querySelector("dialog[open]"));
+  }
+  choice("工具栏",[["fixed","始终显示"],["auto",mobile?"横屏自动隐藏":"自动隐藏"]],
+    auto?"auto":"fixed",value=>{
+      auto=value==="auto";localStorage.setItem(key,value);sync();
+    });
+  on(landscape,"change",sync);
+  // Re-evaluate after the keyboard closes, even when no orientation event fired.
+  const observer=new MutationObserver(()=>{sync();schedule()});
+  observer.observe(viewer,{attributes:true,attributeFilter:["class"]});
+  observer.observe(menu,{attributes:true,attributeFilter:["hidden"]});
+  for(const el of [tools,dock].filter(Boolean)){
+    on(el,"pointerenter",e=>{if(e.pointerType==="mouse"){hover=true;schedule()}});
+    on(el,"pointerleave",e=>{if(e.pointerType==="mouse"){hover=false;schedule()}});
+    on(el,"pointerdown",()=>{held=true;clearTimeout(timer)}, {capture:true});
+    on(el,"click",schedule);
+    on(el,"keydown",schedule);
+  }
+  const release=()=>{if(held){held=false;schedule()}};
+  for(const type of ["pointerup","pointercancel","blur"])on(window,type,release,{capture:true});
+  on(handle,"pointerdown",e=>{
+    if(!e.isPrimary||e.button!==0)return;
+    moved=false;move={x:e.clientX,y:e.clientY,id:e.pointerId};
+    handle.setPointerCapture(e.pointerId);
+    clearTimeout(timer);
+  });
+  on(handle,"pointermove",e=>{
+    if(!move||e.pointerId!==move.id)return;
+    if(!moved&&Math.hypot(e.clientX-move.x,e.clientY-move.y)<6)return;
+    moved=true;
+    const rect=viewer.getBoundingClientRect();
+    if(rect.height<=0)return;
+    handle.classList.toggle("rightEdge",e.clientX>rect.left+rect.width/2);
+    handle.style.setProperty("--handleY",Math.max(0,Math.min(100,100*(e.clientY-rect.top)/rect.height))+"%");
+  });
+  on(handle,"lostpointercapture",()=>{move=null;schedule()});
+  on(handle,"click",e=>{
+    if(moved&&e.detail){moved=false;return}
+    if(!typing())show(!expanded);
+  });
+  // Keep Safari's rubber-band at the boundaries of the menu from panning the
+  // page. In the interior, preserve normal native momentum and select controls.
+  let lastY=null;
+  on(menu,"touchstart",e=>{lastY=e.touches[0]?.clientY??null},{passive:true});
+  on(menu,"touchmove",e=>{
+    if(e.touches.length!==1||lastY===null)return;
+    const y=e.touches[0].clientY,delta=y-lastY;
+    lastY=y;
+    if(e.cancelable&&((delta>0&&menu.scrollTop<=0)||
+       (delta<0&&menu.scrollTop+menu.clientHeight>=menu.scrollHeight-1)))e.preventDefault();
+  },{passive:false});
+  sync();
+  return ()=>{
+    observer.disconnect();abort.abort();clearTimeout(timer);
+    viewer.classList.remove("floatingBars","barsFolded");
+    handle.remove();
+    tools.removeAttribute("id");
+  };
+}
+
 function controls(r, anchor) {
   const row = document.getElementById("deskActions");
   const bar = document.getElementById("deskFields");
@@ -1542,6 +1647,7 @@ function controls(r, anchor) {
   const clearText = textTools(r, button, choice);
   const clearTools = desktopTools(r, hide);
   const clearTouch = touchControls(r,choice);
+  const clearBars = toolbarVisibility(r,choice,menu,hide);
   choice(
     "鼠标样式",
     [
@@ -1717,6 +1823,7 @@ function controls(r, anchor) {
     document.removeEventListener("fullscreenchange", fullscreen);
     for (const event of ["keydown", "mousedown"])
       r._canvas.removeEventListener(event, focusKey, true);
+    clearBars();
     clearTools();
     clearTouch();
     clearDisplay();
@@ -3311,7 +3418,7 @@ function touchControls(r,choice) {
     viewer,
     "pointerdown",
     (e) => {
-      if (e.target.closest(".tools")) reset();
+      if (e.target.closest(".tools,#deskHandle")) reset();
     },
     { capture: true },
   );
@@ -3405,7 +3512,12 @@ export function monitor(r, output) {
   output.before(panel);
   panel.append(heading, output, metrics, playback, note);
   panel.ontoggle = () => {
-    if (panel.open) panel.scrollIntoView({ block: "nearest" });
+    if(!panel.open)return;
+    const menu=document.getElementById("deskMenu");
+    const bounds=menu.getBoundingClientRect(),details=panel.getBoundingClientRect();
+    if(details.bottom>bounds.bottom)
+      menu.scrollTop+=Math.min(details.top-bounds.top-menu.querySelector(".deskHeading").offsetHeight,
+        details.bottom-bounds.bottom+6);
   };
   const avg = (sum, count) => (count ? (sum / count).toFixed(2) + " ms" : "—");
   let sampleTime = "",

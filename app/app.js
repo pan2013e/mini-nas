@@ -1265,6 +1265,12 @@ async function refresh(snapshot = null) {
 }
 const homeScreenApp=navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
 const iPhoneClient=/iPhone|iPod/i.test(navigator.platform+" "+navigator.userAgent);
+// Installed iOS viewers can extend down to the home indicator even when
+// WebKit reports a zero bottom inset. Leave the other console pages alone.
+const iosHome=navigator.standalone===true||(homeScreenApp&&
+  (iPhoneClient||/iPad|^iOS/.test(navigator.userAgentData?.platform||navigator.platform)||
+    (navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1)));
+$("viewer").classList.toggle("iosHome",iosHome);
 function desktopLink(link){
   if(!homeScreenApp)return;
   link.target="_self";
@@ -1498,7 +1504,7 @@ for (const [path, section] of Object.entries(sections)) {
 let desktopModule;
 function loadDesktop() {
   if (!desktopModule) {
-    desktopModule = import("/desktop.mjs?touch=3");
+    desktopModule = import("/desktop.mjs?touch=4");
     // Start the roots of noVNC's deeper import chains together. These are
     // already dependencies of the pinned client. Do not fetch on dashboard load.
     for (const src of [
@@ -2329,6 +2335,7 @@ function syncViewerFullscreen(){
   button.setAttribute("aria-pressed",String(active));
   const canEnter=!!((document.fullscreenEnabled!==false&&$("viewer").requestFullscreen)||
     (document.webkitFullscreenEnabled!==false&&$("viewer").webkitRequestFullscreen));
+  $("viewer").classList.toggle("browserFull",active);
   button.hidden=homeScreenApp&&!canEnter&&!active;
   button.title=active?"退出浏览器全屏":!canEnter&&iPhoneClient?"如何隐藏 Safari 工具栏":"进入浏览器全屏";
   button.setAttribute("aria-label",button.title);

@@ -114,6 +114,8 @@ try {
       hasTouch: mode === "touch" || mode === "hybrid",
       isMobile: mode === "touch",
     });
+    const iosHome=mode==="touch"&&!!process.env.IOS_HOME;
+    if(iosHome)await page.addInitScript(()=>Object.defineProperty(navigator,"standalone",{value:true}));
     page.setDefaultTimeout(10000);
     page.on("pageerror", (e) => console.log("error", e.message));
     page.on("console", (m) => {
@@ -679,6 +681,20 @@ try {
         }
       }
       console.log("single-row toolbar passed");
+      await page.setViewportSize({width:1280,height:720});
+      const handle=page.locator("#deskHandle"), tools=page.locator("#viewer .tools");
+      assert(await handle.isHidden()&&await tools.isVisible());
+      await page.click("#deskOptions");
+      const bars=page.getByLabel("工具栏",{exact:true});
+      assert.equal(await bars.inputValue(),"fixed");
+      await bars.selectOption("auto");
+      await page.waitForSelector("#deskHandle");
+      assert(await tools.isHidden());
+      await handle.click();assert(await tools.isVisible());
+      await page.click("#deskOptions");
+      await bars.selectOption("fixed");
+      assert(await handle.isHidden()&&await tools.isVisible());
+      console.log("Desktop tools default visible and opt-in folding passed");
     }
     if(mode!=="touch"){
       assert.equal(await page.locator("#touchDock,#touchPointer,.touchViewer").count(),0);
@@ -743,7 +759,7 @@ try {
         );
       }
       const dock = page.locator("#touchDock");
-      await dock.waitFor();
+      await dock.waitFor({state:"attached"});
       const cdp = await page.context().newCDPSession(page);
       const fingers = (type, ...points) =>
         cdp.send("Input.dispatchTouchEvent", {
@@ -765,6 +781,56 @@ try {
       ]) {
         await page.setViewportSize({ width, height });
         await page.waitForTimeout(300);
+        const handle=page.locator("#deskHandle"),tools=page.locator("#viewer .tools");
+        if(width>height){
+          assert(await handle.isVisible());
+          await preview("landscape-hidden");
+          assert(await dock.isHidden()&&await tools.isHidden());
+          assert.equal(await handle.getAttribute("aria-expanded"),"false");
+          const before=await page.locator("#screen canvas").boundingBox();
+          assert(before.height>=height-2);
+          if(iosHome)console.log("Standalone landscape uses all available height");
+          const f=await handle.boundingBox();
+          await fingers("touchStart",[f.x+22,f.y+22]);
+          await fingers("touchMove",[width-60,150]);
+          await fingers("touchEnd");await wait();
+          assert((await handle.boundingBox()).x>width/2&&await tools.isHidden());
+          await handle.tap();await wait();
+          assert(await tools.isVisible()&&await dock.isVisible());
+          assert.deepEqual(await page.locator("#screen canvas").boundingBox(),before);
+          await page.tap("#deskOptions");
+          const menu=page.locator("#deskMenu"),rect=await menu.boundingBox();
+          const swipeMenu=async distance=>{
+            const x=rect.x+12,y=rect.y+rect.height*(distance>0?.24:.78);
+            await fingers("touchStart",[x,y]);
+            for(let i=1;i<=8;i++)await fingers("touchMove",[x,y+distance*i/8]);
+            await fingers("touchEnd");await wait();
+          };
+          await swipeMenu(120);
+          assert.equal(await menu.evaluate(m=>m.scrollTop),0);
+          await swipeMenu(-130);
+          assert(await menu.evaluate(m=>m.scrollTop>0));
+          await menu.evaluate(m=>{m.scrollTop=m.scrollHeight});
+          await swipeMenu(-100);
+          assert(await page.evaluate(()=>scrollY===0&&scrollX===0&&
+            getComputedStyle(document.body).position==="fixed"&&getComputedStyle(document.documentElement).overflow==="hidden"));
+          assert.deepEqual(await page.locator("#screen canvas").boundingBox(),before);
+          if(apple==="native"){
+            await page.waitForTimeout(5100);
+            assert(await menu.isVisible());
+          }
+          await page.tap("#closeOptions");
+          if(apple==="native"){
+            await page.waitForSelector("#viewer.barsFolded",{timeout:6500});
+            assert(await tools.isHidden()&&await dock.isHidden());
+            await handle.tap();
+          }
+          await handle.tap();assert(await tools.isHidden());
+          await handle.tap();assert(await tools.isVisible());
+          console.log("Landscape floating control, stable canvas and contained menu scrolling passed");
+        }else{
+          assert(await handle.isHidden()&&await dock.isVisible()&&await tools.isVisible());
+        }
         const dims = await page.evaluate(() =>
           [".tools", "#touchDock", "#screen canvas"].map((sel) => {
             const el = document.querySelector(sel),
@@ -778,6 +844,20 @@ try {
             ];
           }),
         );
+        if(iosHome){
+          const keys=await dock.locator(".touchActions").boundingBox();
+          if(width>height)assert(height-keys.y-keys.height<18);
+          else {
+            assert(keys.y+keys.height<=height-18);
+            await page.tap("#full");
+            await page.waitForSelector("#viewer.browserFull");
+            assert(await dock.evaluate(el=>parseFloat(getComputedStyle(el).paddingBottom)<18));
+            await page.tap("#full");
+            await page.waitForSelector("#viewer.browserFull",{state:"detached"});
+            assert(await dock.evaluate(el=>parseFloat(getComputedStyle(el).paddingBottom)>=18));
+            console.log("Standalone portrait inset and fullscreen exemption passed");
+          }
+        }
         console.log("touch layout", width, dims);
         await preview(width);
         if(width>height){
@@ -795,8 +875,13 @@ try {
             Object.defineProperty(document,"fullscreenEnabled",{configurable:true,value:false});
             Object.defineProperty(document,"webkitFullscreenEnabled",{configurable:true,value:false});
           });
-          await full.tap();
-          assert.match(await page.innerText("#touchNote"),/iPhone Safari 不支持网页全屏.*添加到主屏幕/);
+          if(iosHome){
+            await page.evaluate(()=>document.dispatchEvent(new Event("fullscreenchange")));
+            assert(await full.isHidden());
+          }else{
+            await full.tap();
+            assert.match(await page.innerText("#touchNote"),/iPhone Safari 不支持网页全屏.*添加到主屏幕/);
+          }
           await page.evaluate(()=>{
             // Model a WebKit-only browser, including asynchronous state events.
             Object.defineProperty(document,"webkitFullscreenElement",{configurable:true,writable:true,value:null});
@@ -807,6 +892,7 @@ try {
             };
             document.getElementById("viewer").webkitRequestFullscreen=function(){change(this)};
             document.webkitExitFullscreen=()=>change(null);
+            document.dispatchEvent(new Event("webkitfullscreenchange"));
           });
           await full.tap();assert.equal(await full.getAttribute("aria-pressed"),"true");
           await full.tap();assert.equal(await full.getAttribute("aria-pressed"),"false");
@@ -1012,6 +1098,8 @@ try {
       await page.tap("#closeOptions");
       await page.tap("#leave");
       assert.equal(await dock.count(), 0);
+      assert.equal(await page.locator("#deskHandle").count(),0);
+      assert(await page.evaluate(()=>getComputedStyle(document.body).position!=="fixed"));
       console.log(
         "touch pointer, right click, drag/cancel, scroll, zoom, IME, keyboard and disconnect passed",
       );
