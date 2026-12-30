@@ -1,12 +1,15 @@
 // Passive check required before using native desktop helpers or reusing approvals.
 // A connected WebSocket is not evidence of Mac login. Recognize the negotiated
-// RFB 3.8 server success and ServerInit. Never retain client credentials, server
+// RFB 3.8 or Apple 003.889 server success and ServerInit. Never retain client credentials, server
 // challenges, names or framebuffer data. Unknown formats keep the Mac prompt.
 export class DesktopLogin {
   authenticated = false;
   #sent = 0;
   #received = 0;
   #scheme = 0;
+  #applePeer = true;
+  #appleClient = true;
+  #standardClient = true;
   #challenge = 0;
   #length = 0;
   #result = 0;
@@ -22,7 +25,9 @@ export class DesktopLogin {
         this.#scheme = byte;
         break;
       }
-      if (byte !== "RFB 003.008\n".charCodeAt(i)) {
+      if(byte!=="RFB 003.008\n".charCodeAt(i))this.#standardClient=false;
+      if(byte!=="RFB 003.889\n".charCodeAt(i))this.#appleClient=false;
+      if(!this.#standardClient&&!(this.#applePeer&&this.#appleClient&&this.#received>=12)){
         this.#done = true;
         break;
       }
@@ -32,7 +37,10 @@ export class DesktopLogin {
     if (this.#done) return;
     for (const byte of chunk) {
       const i = this.#received++;
-      if (i < 12) continue;
+      if (i < 12) {
+        if(byte!=="RFB 003.889\n".charCodeAt(i))this.#applePeer=false;
+        continue;
+      }
       if (i === 12) {
         if (!byte) {
           this.#done = true;

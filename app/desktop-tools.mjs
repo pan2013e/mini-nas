@@ -774,7 +774,9 @@ export function textSync({ board, controls, trigger, busy, flash }) {
 // The caller supplies a single display and normalized coordinates from its canvas.
 const coordinate = n => {
   if (!Number.isFinite(n)||n<0||n>1) throw RangeError("outside display");
-  return Math.round(n*65535);
+  // The 16-bit fields hold logical digitizer units. Measured on macOS
+  // 27.3.1: a value of 32768 lands at ~82% of both display dimensions.
+  return Math.round(n*40000);
 };
 export class ContactFrames {
   #slots=new Map();

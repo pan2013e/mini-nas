@@ -21,16 +21,29 @@ struct TouchDisplay: Encodable {
     let width: Int
     let height: Int
 }
-// Project just the current console display. Never accept a display ID from IPC.
+// A long-lived agent can retain an obsolete NSScreen.touchCapabilities value
+// across reconnects. Match the live Screen Sharing digitizer and display.
 func touchDisplay() -> TouchDisplay? {
-    guard #available(macOS 27.3, *), !testing, inputEnabled,
-          NSScreen.screens.count == 1, let screen=NSScreen.screens.first,
-          screen.touchCapabilities.contains(.multiTouch),
-          let id=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-          id.uint32Value==CGMainDisplayID(), CGDisplayIsOnline(id.uint32Value) != 0,
-          CGDisplayIsInMirrorSet(id.uint32Value) == 0,
-          let mode=CGDisplayCopyDisplayMode(id.uint32Value) else {return nil}
-    return TouchDisplay(id:id.uint32Value,width:mode.width,height:mode.height)
+  guard #available(macOS 27.3, *), !testing, inputEnabled else{return nil}
+  let d=CGMainDisplayID()
+  var count: UInt32 = 0
+  guard CGGetActiveDisplayList(0,nil,&count) == .success, count==1,
+        CGDisplayIsOnline(d) != 0, CGDisplayIsInMirrorSet(d)==0 else{return nil}
+  let p=Process(), output=Pipe()
+  p.executableURL=URL(fileURLWithPath:"/usr/bin/hidutil")
+  p.arguments=["list","--ndjson","--matching",#"{"PrimaryUsagePage":13,"PrimaryUsage":4,"VendorID":1452,"ProductID":34304}"#]
+  p.standardOutput=output
+  p.standardError=FileHandle.nullDevice
+  do {try p.run()}catch{return nil}
+  let deadline=ProcessInfo.processInfo.systemUptime+0.4
+  while p.isRunning && ProcessInfo.processInfo.systemUptime<deadline {Thread.sleep(forTimeInterval:0.004)}
+  if p.isRunning {p.terminate();return nil}
+  let result=output.fileHandleForReading.readDataToEndOfFile()
+  p.waitUntilExit()
+  guard p.terminationStatus==0,let item=try? JSONSerialization.jsonObject(with:result) as? [String:Any],
+        item["type"] as? String=="service",item["Product"] as? String=="V-Virtual Touch Display \(d)" else{return nil}
+  guard d==CGMainDisplayID(),let mode=CGDisplayCopyDisplayMode(d) else{return nil}
+  return TouchDisplay(id:d,width:mode.width,height:mode.height)
 }
 struct Response: Encodable {
     var text: String? = nil

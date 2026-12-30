@@ -271,6 +271,7 @@ try {
         prev = 0;
       ws.onMessage((chunk) => {
         if (stage === 0) {
+          assert.equal(Buffer.from(chunk).toString(),apple?"RFB 003.889\n":"RFB 003.008\n");
           stage++;
           ws.send(Buffer.from([1, 1]));
           return;

@@ -1489,7 +1489,7 @@ for (const [path, section] of Object.entries(sections)) {
 let desktopModule;
 function loadDesktop() {
   if (!desktopModule) {
-    desktopModule = import("/desktop.mjs");
+    desktopModule = import("/desktop.mjs?touch=2");
     // Start the roots of noVNC's deeper import chains together. These are
     // already dependencies of the pinned client. Do not fetch on dashboard load.
     for (const src of [
@@ -2142,7 +2142,7 @@ async function openViewer(version, retry = false) {
       clearTimeout(handshakeTimer);
       handshakeTimer = setTimeout(() => {
         if (current() && rfb === r) {
-          if(r.touchInit)skipTouchInit=true;
+          if(r.appleVersion)skipTouchInit=true;
           retryDesktop("连接超时");
         }
       }, 16000);
@@ -2252,7 +2252,7 @@ async function openViewer(version, retry = false) {
         notify("Mac 登录失败或授权已撤销，请重新连接。");
         return;
       }
-      if(r.touchInit)skipTouchInit=true;
+      if(r.appleVersion)skipTouchInit=true;
       if (usedSaved && !r.wasLive) volatileMac = null;
       retryDesktop("连接中断");
     });
@@ -2282,7 +2282,7 @@ $("credentials").onsubmit = (e) => {
   const currentClient = rfb;
   handshakeTimer = setTimeout(() => {
     if (rfb === currentClient) {
-      if(currentClient?.touchInit)skipTouchInit=true;
+      if(currentClient?.appleVersion)skipTouchInit=true;
       retryDesktop("登录超时");
     }
   }, 16000);

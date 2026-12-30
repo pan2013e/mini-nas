@@ -10,9 +10,9 @@
 
 ## 离线实验
 
-依据 [Marionette 的互操作记录](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#touches-0x26)，Apple 屏幕共享可以在支持该功能的会话中接收触点。此扩展没有公开的 Apple 兼容性承诺。当前客户端沿用 noVNC 的 RFB 3.8 登录流程。对 Apple 服务器，在登录成功后请求扩展 ClientInit，检查 ServerInit 控制标志和输入消息位。未实现完整的 Apple 003.889 专有协议栈。若对端只返回标准 ServerInit 则无法使用原生触摸。单屏标识和尺寸由主机助手从 AppKit 和 CoreGraphics 读取，不持久保存。
+依据 [Marionette 的互操作记录](https://github.com/TuringSoftware/Marionette/blob/854290c3f68b9f6e46e73fc097eb10842d10f0ac/Docs/protocol/apple-screen-sharing.md#touches-0x26)，Apple 屏幕共享可以在支持该功能的会话中接收触点。此扩展没有公开的 Apple 兼容性承诺。触控客户端在对端声明 Apple 003.889 且用户选择优先原生时，回应同一版本。登录仍由 noVNC 完成，成功后才请求扩展 ClientInit，检查 ServerInit 控制标志和输入消息位。该实现仅针对触摸输入，未实现完整的 Apple 专有协议栈。若对端只返回标准 ServerInit 则无法使用原生触摸。单屏标识和尺寸由本机助手通过当前屏幕共享虚拟触屏和 CoreGraphics 核对，避免重连后沿用旧的触摸能力。
 
-运行 `node --test experiments/desktop-touch/frames.test.mjs`。测试覆盖多指编号稳定性、坐标、抬起、全部取消和数量边界。测试数据按第三方协议描述构造，尚未与真实 Mac 客户端做端到端互通。测试用显示器编号是虚构值。
+运行 `node --test experiments/desktop-touch/frames.test.mjs`。测试覆盖多指编号稳定性、坐标、抬起、全部取消和数量边界。测试数据按第三方协议描述和实测坐标构造。测试用显示器编号是虚构值。
 
 用已安装的 Playwright 运行浏览器模拟器。分别设置 APPLE_TOUCH 为 native、restricted 和 plain，覆盖协商成功、权限不足和标准响应。
 
@@ -29,3 +29,9 @@ TOUCH_ONLY=1 APPLE_TOUCH=native node scripts/check-desktop.mjs
 2. 只对直触区域生效。映射可见画布的真实边界，扣除黑边、缩放和偏移，触控板与工具栏不传递触点。一次手势只使用一种输入路径。进入原生模式时避免把双指同时解释为本地缩放。
 3. 处理取消、失焦、切换模式、旋转、显示器重建及断开。单次采样若同时出现超过五个活动和释放记录，先释放旧触点，禁止错误复用编号。
 4. 在专用测试窗口使用 [AppKit 手势识别器](https://developer.apple.com/documentation/appkit/adopting-gesture-recognizers-in-your-app) 验证同时收到两个直接触点。仅看到滚动、放大、显示器标志或连接成功都不足以验收。
+
+## iPhone Safari 与 macOS 27.3.1 的实测
+
+在单台 2× 虚拟显示器上，使用标准 RFB 3.8 登录后请求扩展初始化只收到了普通回复。回应 Apple 003.889 后，AppKit 测试窗口实际收到了直接触点。这里只验证了单指，尚未从 Mac 的触点计数确认双指同时到达。
+
+坐标字段宽度是 16 位。按照 65535 的满量程编码时，点击画面中心会落到横纵约 82% 的位置。按实测将横纵满量程改为 40000 后，位于画面 25%、50%、75% 的三个目标均可正常点按。该比例来自测试环境，其他系统版本或显示配置应重新验证。坐标先相对显示画布归一化，避免重复计入 Retina 倍率。

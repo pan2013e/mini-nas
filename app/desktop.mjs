@@ -2,7 +2,7 @@ const localStorage = {
   getItem(key){try{return window.localStorage.getItem(key)}catch{return null}},
   setItem(key,value){try{window.localStorage.setItem(key,value)}catch{}}
 };
-import { desktopTools, textSync, ContactFrames, touchCapability, matchedTouchDisplay } from "./desktop-tools.mjs";
+import { desktopTools, textSync, ContactFrames, touchCapability, matchedTouchDisplay } from "./desktop-tools.mjs?touch=2";
 // Adapter for the pinned noVNC 1.7 client. The handshake, authentication,
 // and desktop resolution remain unchanged. Input settings are local to this browser.
 import RFB from "/novnc/core/rfb.js";
@@ -277,19 +277,24 @@ export class Desktop extends RFB {
       d._renderQPush({ type: "img", img, x, y, width, height });
     };
   }
-  // Keep noVNC's version selection and authentication intact. Only change
-  // the shared ClientInit after the Mac accepts the normal login.
+  // Request Apple's dialect only from an Apple peer for a touch viewer.
+  // Keep noVNC's 3.8-compatible security negotiation and authentication.
   _negotiateProtocolVersion(){
-    if(!this._sock.rQwait("version",12)){
-      const banner=String.fromCharCode(...this._sock.rQpeekBytes(12));
-      this.appleServer=banner==="RFB 003.889\n";
-    }
-    return super._negotiateProtocolVersion();
+    if(this._sock.rQwait("version",12))return false;
+    const banner=String.fromCharCode(...this._sock.rQpeekBytes(12));
+    this.appleServer=banner==="RFB 003.889\n";
+    if(!this.appleServer||!navigator.maxTouchPoints||this.skipTouchInit||
+       this._viewOnly||localStorage.getItem("mini-native-touch")==="compat")
+      return super._negotiateProtocolVersion();
+    this.appleVersion=true;
+    this._sock.rQskipBytes(12);
+    this._rfbVersion=3.8;
+    this._sock.sQpushString(banner);
+    this._sock.flush();
+    this._rfbInitState="Security";
   }
   _initMsg(){
-    if(this._rfbInitState==="ClientInitialisation" && this.appleServer &&
-       navigator.maxTouchPoints && !this.skipTouchInit && !this._viewOnly &&
-       localStorage.getItem("mini-native-touch")!=="compat"){
+    if(this._rfbInitState==="ClientInitialisation" && this.appleVersion){
       this.touchInit=true;
       this._sock.sQpush8(0x81);
       this._sock.flush();
@@ -2817,14 +2822,14 @@ function touchControls(r,choice) {
   function describe(){
     const reason=!nativeEnabled?"手动选择":r.skipTouchInit?"扩展中断，已自动回退":
       !r.touchInit?(r.appleServer?"重连后尝试原生":"标准 VNC"):
-      r.touchSupport==="plain"?"Mac 返回标准 VNC":
+      r.touchSupport==="plain"?"Apple 889 未返回扩展能力":
       r.touchSupport==="restricted"?"未获得控制权限":
       r.touchSupport!=="supported"?"Mac 未声明触摸支持":
       !display?"未确认可用的单一触摸屏":!direct?"指针模式":
       performance.now()<nativeAfter?"正在等待 Mac 就绪":"等待显示器确认";
-    touchStatus.textContent=capable()&&direct?"已协商原生触摸 · 最多 5 指":"兼容输入 · "+reason;
+    touchStatus.textContent=capable()&&direct?"Apple 889 · 已协商原生触摸 · 校准版 2 · 最多 5 指":"兼容输入 · "+reason;
     if(mobile){
-      const label=capable()&&direct?"原生":direct?"直触":"指针";
+      const label=capable()&&direct?"原生✓":direct?"直触":"指针";
       button("surface").textContent=label;
       if(direct)dock.querySelector("#touchGuide").textContent=capable()?
         "画面手势发送到 Mac · 使用倍数按钮缩放本地画面":"画面上单指滚动 · 按住后拖动 · 双指缩放";

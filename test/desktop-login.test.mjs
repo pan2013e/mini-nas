@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DesktopLogin } from "../app/desktop-login.mjs";
-function handshake(scheme, success = true) {
+function handshake(scheme, success = true,client="008",peer="889") {
   const login = new DesktopLogin();
-  login.server(Buffer.from("RFB 003.889\n"));
-  login.client(Buffer.from("RFB 003.008\n"));
+  login.server(Buffer.from("RFB 003."+peer+"\n"));
+  login.client(Buffer.from("RFB 003."+client+"\n"));
   login.server(Buffer.from([2, 30, 2]));
   login.client(Buffer.from([scheme]));
   const challenge =
@@ -76,4 +76,12 @@ test("Parallel independent sources queue only the expensive check", async () => 
     return true;
   };
   assert.deepEqual(await Promise.all(["a","b","a"].map(k => q.run(k,verify))), [true,true,true]);
+});
+
+test("Apple extension requires an exact server offer and accepted Mac login",()=>{
+  assert(handshake(30,true,"889").authenticated);
+  assert(!handshake(30,false,"889").authenticated);
+  assert(!handshake(30,true,"889","008").authenticated);
+  assert(!handshake(30,true,"809").authenticated);
+  assert(!handshake(1,true,"889").authenticated);
 });
