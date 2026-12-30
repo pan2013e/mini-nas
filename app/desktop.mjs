@@ -1369,17 +1369,47 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
   viewer.append(handle);
   let auto=(localStorage.getItem(key)??(mobile?"auto":"fixed"))==="auto";
   let enabled=false,expanded=true,timer,held=false,hover=false,move=null,moved=false;
-  // Store the dock edge and center relative to the viewer, never raw pixels.
+  // Both coordinates are fractions of the whole viewer, including letterboxing.
+  // Retain the previous edge preference until the first free drag.
   const positionKey=key+"-position";
-  let position={right:false,y:.5},fadeTimer;
+  let position={x:0,y:.5},fadeTimer;
+  const valid=n=>Number.isFinite(n)&&n>=0&&n<=1;
   try{
     const saved=JSON.parse(localStorage.getItem(positionKey));
-    if(typeof saved?.right==="boolean"&&Number.isFinite(saved.y)&&saved.y>=0&&saved.y<=1)
-      position=saved;
+    if(valid(saved?.y)){
+      if(valid(saved.x))position={x:saved.x,y:saved.y};
+      else if(typeof saved.right==="boolean")position={x:saved.right?1:0,y:saved.y};
+    }
   }catch{}
-  function place({right,y}){
-    handle.classList.toggle("rightEdge",right);
-    handle.style.setProperty("--handleY",100*y+"%");
+  // In landscape, WebKit may reserve symmetric side gutters even though
+  // only the center of one short edge contains the camera island.
+  const phone=mobile&&/iPhone/i.test(navigator.platform+" "+navigator.userAgent);
+  const viewport=phone&&document.querySelector('meta[name="viewport"]');
+  const originalViewport=viewport?.content;
+  let preview=position;
+  function fitEdges(){
+    if(!viewport)return;
+    const next=enabled?originalViewport+",viewport-fit=cover":originalViewport;
+    if(viewport.content!==next)viewport.content=next;
+  }
+  function avoidIsland(){
+    if(!phone||!enabled||handle.hidden)return;
+    const b=handle.getBoundingClientRect(),area=viewer.getBoundingClientRect();
+    const center=b.top+b.height/2-area.top;
+    // Safari's legacy orientation uses the opposite sign to ScreenOrientation.
+    const legacy=window.orientation,angle=window.screen.orientation?.angle;
+    const right=Math.abs(legacy)===90?legacy<0:angle===90?true:angle===270?false:null;
+    const near=Math.abs(center-area.height/2)<(66+b.height/2);
+    handle.classList.toggle("nearIsland",near&&(right===null||right===(preview.x>.5)));
+    const screenWidth=Math.max(window.screen.width,window.screen.height);
+    handle.classList.toggle("edgeToEdge",right!==null&&screenWidth>=812&&area.width>=screenWidth-2);
+  }
+  function place(next){
+    preview=next;
+    handle.classList.toggle("rightHalf",next.x>.5);
+    handle.style.setProperty("--handleX",100*next.x+"%");
+    handle.style.setProperty("--handleY",100*next.y+"%");
+    avoidIsland();
   }
   place(position);
   function wake(){
@@ -1407,7 +1437,7 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
     handle.setAttribute("aria-expanded",String(expanded));
     handle.title=expanded?"收起工具栏":"显示工具栏";
     handle.setAttribute("aria-label",handle.title);
-    wake();schedule();
+    avoidIsland();wake();schedule();
   }
   function sync(){
     // A software keyboard changes the viewport aspect ratio on some phones.
@@ -1418,6 +1448,7 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
     hover=held=false;
     viewer.classList.toggle("floatingBars",enabled);
     handle.hidden=!enabled;
+    fitEdges();
     show(!enabled||!!viewer.querySelector("dialog[open]"));
   }
   choice("工具栏",[["fixed","始终显示"],["auto",mobile?"横屏自动隐藏":"自动隐藏"]],
@@ -1425,6 +1456,14 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
       auto=value==="auto";localStorage.setItem(key,value);sync();
     });
   on(landscape,"change",sync);
+  if(phone){
+    on(window,"resize",avoidIsland);
+    on(window,"orientationchange",avoidIsland);
+    if(window.screen.orientation)on(window.screen.orientation,"change",avoidIsland);
+    const boundsObserver=new ResizeObserver(avoidIsland);
+    boundsObserver.observe(viewer);
+    abort.signal.addEventListener("abort",()=>boundsObserver.disconnect());
+  }
   // Re-evaluate after the keyboard closes, even when no orientation event fired.
   const observer=new MutationObserver(()=>{sync();schedule()});
   observer.observe(viewer,{attributes:true,attributeFilter:["class"]});
@@ -1440,7 +1479,9 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
   for(const type of ["pointerup","pointercancel","blur"])on(window,type,release,{capture:true});
   on(handle,"pointerdown",e=>{
     if(!e.isPrimary||e.button!==0)return;
-    moved=false;move={x:e.clientX,y:e.clientY,id:e.pointerId};
+    const rect=handle.getBoundingClientRect();
+    moved=false;move={x:e.clientX,y:e.clientY,id:e.pointerId,
+      dx:rect.left+rect.width/2-e.clientX,dy:rect.top+rect.height/2-e.clientY};
     wake();
     handle.setPointerCapture(e.pointerId);
     clearTimeout(timer);
@@ -1449,22 +1490,20 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
     if(!move||e.pointerId!==move.id)return;
     if(!moved&&Math.hypot(e.clientX-move.x,e.clientY-move.y)<6)return;
     moved=true;
+    handle.classList.add("moving");
     const rect=viewer.getBoundingClientRect();
-    if(rect.height<=0)return;
-    place({right:e.clientX>rect.left+rect.width/2,
-      y:Math.max(0,Math.min(1,(e.clientY-rect.top)/rect.height))});
+    if(rect.height<=0||rect.width<=0)return;
+    place({x:Math.max(0,Math.min(1,(e.clientX+move.dx-rect.left)/rect.width)),
+      y:Math.max(0,Math.min(1,(e.clientY+move.dy-rect.top)/rect.height))});
   });
   on(handle,"pointerup",e=>{
     if(!moved||move?.id!==e.pointerId)return;
-    const rect=viewer.getBoundingClientRect(),button=handle.getBoundingClientRect();
-    if(!rect.height||!button.height)return;
-    // Respect CSS edge limits when a finger finishes outside the usable area.
-    position={right:handle.classList.contains("rightEdge"),
-      y:Math.max(0,Math.min(1,(button.top+button.height/2-rect.top)/rect.height))};
+    // Keep the intended position, not the current camera or toolbar offset.
+    position=preview;
     localStorage.setItem(positionKey,JSON.stringify(position));
   });
   on(handle,"lostpointercapture",()=>{
-    move=null;place(position);wake();schedule();
+    move=null;handle.classList.remove("moving");place(position);wake();schedule();
   });
   on(handle,"pointerleave",e=>{if(e.pointerType==="mouse")wake()});
   on(handle,"click",e=>{
@@ -1485,6 +1524,7 @@ function toolbarVisibility(r,choice,menu,hideMenu) {
   sync();
   return ()=>{
     observer.disconnect();abort.abort();clearTimeout(timer);clearTimeout(fadeTimer);
+    enabled=false;fitEdges();
     viewer.classList.remove("floatingBars","barsFolded");
     handle.remove();
     tools.removeAttribute("id");
@@ -2983,13 +3023,21 @@ function touchControls(r,choice) {
   });
   // Local toolbar and pad always stay local. Decide once at contact start,
   // never replay an unfinished native gesture as a click after a mode change.
-  let nativeFrame=null,display=0,checked=0,probeBusy=false,probingTimer;
+  let nativeFrame=null,display=0,checked=0,probingTimer;
+  let displayEpoch=0,pendingEpoch=null,misses=0;
   let nativeEnabled=localStorage.getItem("mini-native-touch")!=="compat";
   let nativeAfter=performance.now()+2200, blocked=false;
   const touchStatus=document.createElement("small");
   touchStatus.id="nativeTouchStatus";
   touchStatus.setAttribute("role","status");
   document.getElementById("deskFields").append(touchStatus);
+  const retryTouch=document.createElement("button");
+  retryTouch.id="retryNativeTouch";
+  retryTouch.type="button";
+  retryTouch.textContent="重连并尝试原生触摸";
+  retryTouch.hidden=true;
+  touchStatus.after(retryTouch);
+  on(retryTouch,"click",()=>r.retryNative?.());
   const selector=choice("触摸输入",[["auto","优先原生 · 实验性"],["compat","兼容 · 鼠标和滚动"]],
     nativeEnabled?"auto":"compat",value=>{
       reset();
@@ -3005,7 +3053,8 @@ function touchControls(r,choice) {
   const capable=()=>nativeEnabled && r.touchSupport==="supported" && !r._viewOnly &&
     !!display && performance.now()-checked<16000 && performance.now()>=nativeAfter;
   function describe(){
-    const reason=!nativeEnabled?"手动选择":r.skipTouchInit?"扩展中断，已自动回退":
+    retryTouch.hidden=!(nativeEnabled&&r.appleServer&&!r.touchInit&&r.retryNative);
+    const reason=!nativeEnabled?"手动选择":r.skipTouchInit?"扩展协商连续失败，本次使用兼容模式":
       !r.touchInit?(r.appleServer?"重连后尝试原生":"标准 VNC"):
       r.touchSupport==="plain"?"Apple 889 未返回扩展能力":
       r.touchSupport==="restricted"?"未获得控制权限":
@@ -3034,8 +3083,10 @@ function touchControls(r,choice) {
     }
   }
   async function checkScreen(){
-    if(!nativeEnabled||r.touchSupport!=="supported"||probeBusy||!r.clipboardRequest||document.hidden)return;
-    probeBusy=true;
+    if(!nativeEnabled||r.touchSupport!=="supported"||pendingEpoch===displayEpoch||
+       !r.clipboardRequest||document.hidden||cleanup.signal.aborted)return;
+    const epoch=pendingEpoch=displayEpoch;
+    clearTimeout(probingTimer);
     const width=r._fbWidth,height=r._fbHeight;
     let next=0;
     try {
@@ -3043,12 +3094,18 @@ function touchControls(r,choice) {
       if(width===r._fbWidth&&height===r._fbHeight)
         next=matchedTouchDisplay(info.touch,width,height);
     } catch {}
-    probeBusy=false;
-    if(cleanup.signal.aborted)return;
+    // Discard a reply from before a rotation, session change or suspension.
+    if(cleanup.signal.aborted||displayEpoch!==epoch)return;
+    pendingEpoch=null;
+    if(!nativeEnabled||document.hidden)return;
     if(next!==display)cancelNative();
     checked=performance.now();
     display=next;
     describe();
+    // A newly resumed Mac may still be publishing its virtual digitizer.
+    if(next)misses=0;
+    const delay=next?10000:([450,1200,2500][misses++]??10000);
+    probingTimer=setTimeout(checkScreen,delay);
   }
   function nativeInput(e){
     const pts=Array.from(e.targetTouches);
@@ -3096,6 +3153,9 @@ function touchControls(r,choice) {
   }
   function resetDisplay(){
     cancelNative();
+    clearTimeout(probingTimer);
+    displayEpoch++;
+    misses=0;
     display=0;
     describe();void checkScreen();
   }
@@ -3103,12 +3163,12 @@ function touchControls(r,choice) {
   const warmup=setTimeout(describe,2250);
   if(r.touchSupport==="supported"){
     void checkScreen();
-    probingTimer=setInterval(checkScreen,10000);
     on(document,"visibilitychange",resetDisplay);
   }
   describe();
   cleanup.signal.addEventListener("abort",()=>{
-    clearInterval(probingTimer);clearTimeout(warmup);
+    clearTimeout(probingTimer);clearTimeout(warmup);
+    retryTouch.remove();
     r.touchDisplayChanged=null;
     touchStatus.remove();
   });

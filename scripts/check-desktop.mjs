@@ -163,7 +163,9 @@ try {
     };
     const direct = [], reports=[];
     const apple=mode==="touch"&&process.env.APPLE_TOUCH;
-    const extended=apple==="native"||apple==="restricted";
+    const testingResume=apple==="native"&&process.env.TEST_RESUME;
+    const dialects=[];
+    let peer,failInits=0,missingDisplay=0;
     let loginCount = 0;
     let hint = "text";
     let remoteChinese = true;
@@ -205,6 +207,10 @@ try {
         const message = r.request().postDataJSON();
         if (message.op === "cursor")
           return r.fulfill({ json: { cursor: hint } });
+        if (message.op === "inputStatus" && missingDisplay>0){
+          missingDisplay--;
+          return r.fulfill({json:{authorized:true,pixelScroll:true}});
+        }
         if (message.op === "inputStatus")
           return r.fulfill({
             json: { authorized: true, pixelScroll:true, chinese: remoteChinese,touch:apple?{id:77,width:W,height:H}:undefined },
@@ -268,12 +274,17 @@ try {
           Math.round(performance.now() - startDesktop),
           "ms",
         );
+      peer=ws;
+      let clientApple=false;
       let stage = 0,
         index = 0,
         prev = 0;
       ws.onMessage((chunk) => {
         if (stage === 0) {
-          assert.equal(Buffer.from(chunk).toString(),apple?"RFB 003.889\n":"RFB 003.008\n");
+          const dialect=Buffer.from(chunk).toString();
+          clientApple=dialect==="RFB 003.889\n";
+          dialects.push(clientApple?"apple":"standard");
+          if(!testingResume)assert.equal(dialect,apple?"RFB 003.889\n":"RFB 003.008\n");
           stage++;
           ws.send(Buffer.from([1, 1]));
           return;
@@ -285,7 +296,9 @@ try {
         }
         if (stage === 2) {
           stage++;
-          assert.equal(chunk[0],apple?0x81:1);
+          assert.equal(chunk[0],clientApple?0x81:1);
+          if(failInits&&clientApple){failInits--;void ws.close();return}
+          const extended=clientApple&&(apple==="native"||apple==="restricted");
           let header = Buffer.alloc(extended?50:28);
           header.writeUInt16BE(W);
           header.writeUInt16BE(H, 2);
@@ -696,6 +709,52 @@ try {
       assert(await handle.isHidden()&&await tools.isVisible());
       console.log("Desktop tools default visible and opt-in folding passed");
     }
+    if(testingResume){
+      const visibility=async hidden=>page.evaluate(hidden=>{
+        Object.defineProperty(document,"hidden",{configurable:true,value:hidden});
+        document.dispatchEvent(new Event("visibilitychange"));
+      },hidden);
+      const native=()=>page.waitForFunction(()=>document.querySelector("#nativeTouchStatus")?.textContent.includes("已协商"));
+      const drop=async()=>{
+        await peer.close();
+        await page.waitForSelector("#retryDesk");
+      };
+      await native();
+      await visibility(true);
+      await drop();
+      await page.waitForTimeout(1500);
+      assert.equal(dialects.length,1,"no connection attempts in the background");
+      await visibility(false);
+      await native();
+      assert.deepEqual(dialects,["apple","apple"]);
+      console.log("Background disconnect and foreground native renegotiation passed");
+      await visibility(true);
+      missingDisplay=1;
+      await visibility(false);
+      await page.waitForFunction(()=>document.querySelector("#nativeTouchStatus")?.textContent.includes("未确认"));
+      await page.waitForFunction(()=>document.querySelector("#nativeTouchStatus")?.textContent.includes("已协商"),null,{timeout:4000});
+      assert.equal(dialects.length,2,"live socket retained on display refresh");
+      await drop();await native();
+      assert.equal(dialects.at(-1),"apple");
+      console.log("Delayed socket close and missing display on resume passed");
+      failInits=2;
+      await drop();
+      await page.waitForFunction(()=>document.querySelector("#nativeTouchStatus")?.textContent.includes("兼容输入"),null,{timeout:13000});
+      assert.deepEqual(dialects.slice(-3),["apple","apple","standard"]);
+      await page.click("#deskHandle");
+      await page.click("#deskOptions");
+      await page.click("#retryNativeTouch");
+      await native();
+      assert.equal(dialects.at(-1),"apple");
+      console.log("Two failed Apple initializations, temporary fallback and explicit retry passed");
+      await page.evaluate(()=>localStorage.setItem("mini-native-touch","compat"));
+      await visibility(true);await drop();await visibility(false);
+      await page.waitForFunction(()=>document.querySelector("#nativeTouchStatus")?.textContent.includes("手动选择"));
+      assert.equal(dialects.at(-1),"standard");
+      await page.close();
+      console.log("Manual compatibility preference retained");
+      continue;
+    }
     if(mode!=="touch"){
       assert.equal(await page.locator("#touchDock,#touchPointer,.touchViewer").count(),0);
     }
@@ -791,13 +850,49 @@ try {
           const before=await page.locator("#screen canvas").boundingBox();
           assert(before.height>=height-2);
           if(iosHome)console.log("Standalone landscape uses all available height");
+          if(iosHome){
+            const rotate=angle=>page.evaluate(angle=>{
+              Object.defineProperty(window,"orientation",{configurable:true,value:angle});
+              Object.defineProperty(window.screen,"width",{configurable:true,value:390});
+              Object.defineProperty(window.screen,"height",{configurable:true,value:844});
+              window.dispatchEvent(new Event("orientationchange"));
+            },angle);
+            const dragTo=async(x,y)=>{
+              const box=await handle.boundingBox();
+              await fingers("touchStart",[box.x+22,box.y+22]);
+              await fingers("touchMove",[x,y]);await fingers("touchEnd");await wait();
+              return handle.boundingBox();
+            };
+            await rotate(90);
+            assert((await handle.boundingBox()).x>=62);
+            await rotate(-90);
+            assert.equal((await handle.boundingBox()).x,0);
+            const bottom=await dragTo(width-5,height-5);
+            assert.equal(bottom.x+bottom.width,width);
+            assert(Math.abs(bottom.y+bottom.height-height)<.1);
+            await handle.tap();await wait();
+            assert((await handle.boundingBox()).y+44<height-40);
+            await handle.tap();await wait();
+            assert(Math.abs((await handle.boundingBox()).y+44-height)<.1);
+            const top=await dragTo(8,5);
+            assert.equal(top.y,0);assert.equal(top.x,0);
+            const island=await dragTo(width-5,height/2);
+            assert(island.x+44<=width-62);
+            await rotate(90);
+            assert.equal((await handle.boundingBox()).x+44,width);
+            const middle=await dragTo(312,180);
+            assert(Math.abs(middle.x+22-312)<1&&Math.abs(middle.y+22-180)<1);
+            const gutter=await dragTo(39,82);
+            assert(Math.abs(gutter.x+22-39)<1&&gutter.x+44<before.x);
+            console.log("Free placement on canvas and gutter, edge travel and island avoidance passed");
+          }
           const f=await handle.boundingBox();
           await fingers("touchStart",[f.x+22,f.y+22]);
           await fingers("touchMove",[width-60,150]);
           await fingers("touchEnd");await wait();
           assert((await handle.boundingBox()).x>width/2&&await tools.isHidden());
           const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem("mini-bars-mobile-position")));
-          assert(saved.right&&Math.abs(saved.y-150/height)<.01);
+          assert(Math.abs(saved.x-(width-60)/width)<.002&&Math.abs(saved.y-150/height)<.002);
           await page.waitForFunction(()=>Number(getComputedStyle(document.getElementById("deskHandle")).opacity)<.24);
           await preview("faded");
           await handle.tap();await page.waitForTimeout(170);
@@ -1107,6 +1202,7 @@ try {
       await page.tap("#leave");
       assert.equal(await dock.count(), 0);
       assert.equal(await page.locator("#deskHandle").count(),0);
+      assert(!(await page.getAttribute('meta[name="viewport"]',"content")).includes("viewport-fit=cover"));
       assert(await page.evaluate(()=>getComputedStyle(document.body).position!=="fixed"));
       if(iosHome){
         await page.waitForFunction(()=>location.pathname!=="/desktop");
@@ -1120,13 +1216,13 @@ try {
         const restored=page.locator("#deskHandle");
         await restored.waitFor();
         const b=await restored.boundingBox();
-        assert(b.x>478&&Math.abs((b.y+b.height/2)/440-150/390)<.01);
+        assert(Math.abs((b.x+b.width/2)/956-784/844)<.002&&Math.abs((b.y+b.height/2)/440-150/390)<.002);
         await fingers("touchStart",[b.x+22,b.y+22]);
         await fingers("touchMove",[65,250]);
         await fingers("touchCancel");await wait();
-        assert((await restored.boundingBox()).x>478);
+        assert.deepEqual(await restored.boundingBox(),b);
         await preview("restored");
-        console.log("Dock side, proportional height and cancelled drag verified after reconnect");
+        console.log("Free relative position and cancelled drag verified after reconnect");
       }
       console.log(
         "touch pointer, right click, drag/cancel, scroll, zoom, IME, keyboard and disconnect passed",

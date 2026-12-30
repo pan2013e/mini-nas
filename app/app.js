@@ -1504,7 +1504,7 @@ for (const [path, section] of Object.entries(sections)) {
 let desktopModule;
 function loadDesktop() {
   if (!desktopModule) {
-    desktopModule = import("/desktop.mjs?touch=5");
+    desktopModule = import("/desktop.mjs?touch=6");
     // Start the roots of noVNC's deeper import chains together. These are
     // already dependencies of the pinned client. Do not fetch on dashboard load.
     for (const src of [
@@ -2006,7 +2006,7 @@ let stopMonitor = null,
   connection = 0,
   waiting = false,
   wasConnected = false,
-  skipTouchInit = false;
+  appleInitFailures = 0;
 const retrySteps = [1, 2, 4, 8, 15, 30];
 function releaseDesktop() {
   clearTimeout(handshakeTimer);
@@ -2022,8 +2022,17 @@ function releaseDesktop() {
   $("password").value = "";
   $("screen").replaceChildren();
 }
+// A suspended tab can lose a previously healthy socket. This says nothing
+// about Apple protocol support. Only repeated foreground negotiation failures
+// may temporarily select standard VNC. Never change the user's preference.
+function failedDesktopAttempt(client,reason) {
+  if(client!==rfb)return;
+  if(!client.wasLive && client.appleVersion && !client.suspended &&
+      !document.hidden && navigator.onLine)appleInitFailures++;
+  retryDesktop(reason);
+}
 function retryNow() {
-  if (!waiting || !session || currentPath !== "/desktop") return;
+  if (!waiting || !session || currentPath !== "/desktop" || document.hidden || !navigator.onLine) return;
   waiting = false;
   clearTimeout(retryTimer);
   openViewer(routing, true);
@@ -2032,7 +2041,8 @@ function retryDesktop(reason) {
   if (!session || currentPath !== "/desktop" || $("viewer").hidden) return;
   releaseDesktop();
   waiting = true;
-  const wait = retrySteps[attempts++];
+  const wait = retrySteps[attempts];
+  if(!document.hidden&&navigator.onLine)attempts++;
   if (!wait) volatileMac = null;
   const note = !navigator.onLine
     ? "网络已断开，恢复后自动重连"
@@ -2042,18 +2052,24 @@ function retryDesktop(reason) {
   put("retryNote", note);
   put("state", "等待重连");
   $("retryDesk").hidden = false;
-  if (wait && navigator.onLine) retryTimer = setTimeout(retryNow, wait * 1000);
+  if (wait && navigator.onLine && !document.hidden) retryTimer = setTimeout(retryNow, wait * 1000);
 }
-$("retryNow").onclick = () => {
-  attempts = 0;
+function resumeDesktop(){
+  if(!waiting||document.hidden||!navigator.onLine)return;
+  appleInitFailures=attempts=0;
   retryNow();
-};
+}
+$("retryNow").onclick = resumeDesktop;
 $("retryLeave").onclick = closeViewer;
-window.addEventListener("online", () => {
-  if (waiting) {
-    attempts = 0;
-    retryNow();
+window.addEventListener("online",resumeDesktop);
+document.addEventListener("visibilitychange",()=>{
+  if(currentPath!=="/desktop")return;
+  if(document.hidden){
+    clearTimeout(retryTimer);
+    if(rfb&&!rfb.wasLive)rfb.suspended=true;
+    return;
   }
+  if(attempts<=retrySteps.length)resumeDesktop();
 });
 window.addEventListener("offline", () => {
   if (wasConnected && !waiting) retryDesktop("网络已断开");
@@ -2081,7 +2097,7 @@ function closeViewer() {
 }
 async function openViewer(version, retry = false) {
   if (!retry) {
-    skipTouchInit=false;
+    appleInitFailures=0;
     releaseDesktop();
     volatileMac = null;
     wasConnected = false;
@@ -2152,13 +2168,19 @@ async function openViewer(version, retry = false) {
         r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
     });
     const r = (rfb = new Desktop($("screen"), socket));
-    r.skipTouchInit=skipTouchInit;
+    r.skipTouchInit=appleInitFailures>=2;
+    r.suspended=document.hidden;
+    r.retryNative=()=>{
+      if(!current()||rfb!==r||!r.wasLive||document.hidden||!navigator.onLine)return;
+      appleInitFailures=attempts=0;
+      releaseDesktop();
+      void openViewer(routing,true);
+    };
     const deadline = () => {
       clearTimeout(handshakeTimer);
       handshakeTimer = setTimeout(() => {
         if (current() && rfb === r) {
-          if(r.appleVersion)skipTouchInit=true;
-          retryDesktop("连接超时");
+          failedDesktopAttempt(r,"连接超时");
         }
       }, 16000);
     };
@@ -2244,7 +2266,8 @@ async function openViewer(version, retry = false) {
     });
     r.addEventListener("connect", () => {
       if (!current()) return;
-      attempts = 0;
+      attempts = appleInitFailures = 0;
+      r.wasLive = true;
       wasConnected = true;
       clearTimeout(handshakeTimer);
       $("retryDesk").hidden = true;
@@ -2267,12 +2290,8 @@ async function openViewer(version, retry = false) {
         notify("Mac 登录失败或授权已撤销，请重新连接。");
         return;
       }
-      if(r.appleVersion)skipTouchInit=true;
       if (usedSaved && !r.wasLive) volatileMac = null;
-      retryDesktop("连接中断");
-    });
-    r.addEventListener("connect", () => {
-      r.wasLive = true;
+      failedDesktopAttempt(r,"连接中断");
     });
   } catch (e) {
     if (!current()) return;
@@ -2297,8 +2316,7 @@ $("credentials").onsubmit = (e) => {
   const currentClient = rfb;
   handshakeTimer = setTimeout(() => {
     if (rfb === currentClient) {
-      if(currentClient?.appleVersion)skipTouchInit=true;
-      retryDesktop("登录超时");
+      failedDesktopAttempt(currentClient,"登录超时");
     }
   }, 16000);
   rfb.sendCredentials({ ...login });

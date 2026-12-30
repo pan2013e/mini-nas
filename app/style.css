@@ -3616,12 +3616,15 @@ body:has(#viewer:not([hidden])) { position: fixed; inset: 0; }
 #viewer.barsFolded .tools,
 #viewer.barsFolded #touchDock { visibility: hidden; pointer-events: none; }
 #viewer #deskHandle {
-  --handleInset: max(8px,env(safe-area-inset-left));
+  --handleLeft: 0px;
+  --handleRight: 0px;
+  --handleTop: 22px;
+  --handleBottom: 22px;
   position: absolute;
   z-index: 4;
-  left: var(--handleInset);
-  top: clamp(66px,var(--handleY,50%),calc(100% - 78px));
-  transform: translateY(-50%);
+  left: clamp(calc(22px + var(--handleLeft)),var(--handleX,0%),calc(100% - 22px - var(--handleRight)));
+  top: clamp(var(--handleTop),var(--handleY,50%),calc(100% - var(--handleBottom)));
+  transform: translate(-50%,-50%);
   display: grid;
   place-items: center;
   padding: 0;
@@ -3641,7 +3644,18 @@ body:has(#viewer:not([hidden])) { position: fixed; inset: 0; }
   -webkit-user-select: none;
   cursor: grab;
 }
-#viewer #deskHandle.rightEdge { left: auto; right: max(8px,env(safe-area-inset-right)); }
+/* Overlay clearance is temporary. Dragging and storing use the full viewport. */
+#viewer:not(.barsFolded) #deskHandle:not(.moving) { --handleTop: 70px; }
+#viewer.touchViewer:not(.barsFolded) #deskHandle:not(.moving) {
+  --handleBottom: calc(76px + env(safe-area-inset-bottom, 0px));
+}
+#viewer #deskHandle.nearIsland:not(.rightHalf) {
+  --handleLeft: max(var(--islandDepth, 0px), env(safe-area-inset-left, 0px));
+}
+#viewer #deskHandle.nearIsland.rightHalf {
+  --handleRight: max(var(--islandDepth, 0px), env(safe-area-inset-right, 0px));
+}
+#viewer #deskHandle.edgeToEdge { --islandDepth: 62px; }
 #viewer #deskHandle.faded {
   opacity: .22;
   backdrop-filter: none;
