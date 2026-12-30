@@ -474,6 +474,15 @@ const path = require("node:path");
           await page.screenshot({path:path.join(process.env.CAPTURE_DIR,filename+".png"),fullPage:true,animations:"disabled"});
         }
       }
+      if(width===390){
+        await page.addInitScript(()=>Object.defineProperty(navigator,"standalone",{value:true}));
+        await page.goto("https://storage.test/portal");
+        await page.waitForSelector('.portalCard[href="/desktop"],.portalCard[href="https://storage.test/desktop"]');
+        assert.equal(await page.getAttribute("#desktop","target"),"_self");
+        assert.equal(await page.locator('.portalCard[href$="/desktop"]').getAttribute("target"),"_self");
+        assert.equal(await page.locator('.portalCard[href^="https://bt."]').getAttribute("target"),"_blank");
+        console.log("Home screen app keeps the desktop in its existing window");
+      }
       assert.deepEqual(errors, []);
       console.log(width, "storage UI ok");
       await page.close();

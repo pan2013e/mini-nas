@@ -415,11 +415,17 @@ export class Desktop extends RFB {
       this._display.scale *= this.touchZoom;
   }
   _handleMouse(ev) {
+    if(ev.sourceCapabilities?.firesTouchEvents || this.hideHardwareCursor)return;
     if (ev.type === "mousedown" || ev.type === "mouseup") this.stopWheel();
     super._handleMouse(ev);
   }
   _refreshCursor() {
     if (!this._canvas || !this._cursor?._target) return;
+    if(this.hideHardwareCursor){
+      if(this._cursor._canvas?.width)this._cursor.clear();
+      this._canvas.style.cursor="none";
+      return;
+    }
     const image = this._cursorImage;
     const mode = this.cursorMode || "auto";
     if (
@@ -2680,21 +2686,55 @@ function touchControls(r,choice) {
     Math.min(r._fbWidth - 1, Math.floor(x * r._fbWidth)),
     Math.min(r._fbHeight - 1, Math.floor(y * r._fbHeight)),
   ];
+  // There is only one pointer owner. Native fingers never generate VNC
+  // hover, and a physical mouse never has a second mobile arrow over it.
+  let owner=mobile?"pad":"hardware",primaryTouch=null;
   function paint() {
     if(!mobile)return;
+    if(owner!=="pad"){cursor.hidden=true;return}
     const b = box(),
       v = screen.getBoundingClientRect();
     const px = b.left + x * b.width,
       py = b.top + y * b.height;
     cursor.hidden =
       !b.width || px < v.left || px > v.right || py < v.top || py > v.bottom;
-    cursor.style.transform = "translate3d(" + px + "px," + py + "px,0)";
+    // The SVG arrow tip is at (2,2).
+    cursor.style.transform = "translate3d(" + (px-2) + "px," + (py-2) + "px,0)";
   }
-  function notice(text) {
+  function own(next){
+    if(next===owner)return;
+    owner=next;
+    r.hideHardwareCursor=next!=="hardware";
+    r._refreshCursor();
+    paint();
+  }
+  function padPointer(){
+    if(!mobile||owner==="pad")return;
+    const fromNative=owner==="native";
+    own("pad");
+    // Only synchronize the hidden pointer when the pad actually takes over.
+    if(fromNative)pointer(0);
+  }
+  function hardware(e){
+    if(!e.isTrusted||e.sourceCapabilities?.firesTouchEvents||
+       (e.pointerType && !["mouse","pen"].includes(e.pointerType)))return;
+    if(owner!=="hardware"){
+      reset();
+      own("hardware");
+    }
+    absolute(e.clientX,e.clientY);
+  }
+  for(const type of window.PointerEvent?["pointermove","pointerdown","wheel"]:["mousemove","mousedown","wheel"])
+    on(canvas,type,hardware,{capture:true,passive:true});
+  cleanup.signal.addEventListener("abort",()=>{
+    r.hideHardwareCursor=false;
+    r._refreshCursor();
+  });
+  function notice(text,duration=2300) {
     clearTimeout(noticeTimer);
     hint.textContent = text;
     hint.hidden = false;
-    noticeTimer = setTimeout(() => (hint.hidden = true), 2300);
+    noticeTimer = setTimeout(() => (hint.hidden = true), duration);
   }
   r.touchNotice = notice;
   let direct = !mobile || localStorage.getItem("mini-touch-mode")!=="pad", holdTimer;
@@ -2704,7 +2744,10 @@ function touchControls(r,choice) {
     dock.querySelector("#touchGuide").textContent=direct?
       "画面上单指滚动 · 按住后拖动 · 双指缩放":"画面上单指移鼠标 · 双指滚动或缩放";
   }
-  if(mobile)surface();
+  if(mobile){
+    surface();
+    if(direct && r.touchSupport==="supported")own("native");
+  }
   function absolute(u,v){
     const b=box();
     if(!b.width||!b.height)return;
@@ -2813,7 +2856,10 @@ function touchControls(r,choice) {
       reset();
       nativeEnabled=value==="auto";
       localStorage.setItem("mini-native-touch",value);
-      if(nativeEnabled)checkScreen();
+      if(nativeEnabled){
+        if(direct&&r.touchSupport==="supported")own("native");
+        checkScreen();
+      }else if(owner==="native")own(mobile?"pad":"hardware");
       describe();
       notice(touchStatus.textContent);
     });
@@ -2880,12 +2926,24 @@ function touchControls(r,choice) {
       r.stopWheel();
       endPixels();
       r.focus({preventScroll:true});
+      clearTimeout(r._mouseMoveTimer);
+      r._mouseMoveTimer=null;
+      primaryTouch=pts[0]?.identifier;
+      own("native");
       nativeFrame=new ContactFrames(display);
     }
     if(!capable()||!b.width||!b.height||e.type==="touchcancel"||pts.length>5){
       cancelNative();return true;
     }
     try {
+      // Remember just the primary finger, including the final lift. Secondary
+      // fingers must not teleport the pad pointer during a pinch or pan.
+      const anchor=[...pts,...e.changedTouches].find(t=>t.identifier===primaryTouch);
+      if(anchor){
+        x=clamp((anchor.clientX-b.left)/b.width);
+        y=clamp((anchor.clientY-b.top)/b.height);
+        if(e.type==="touchend"&&!pts.some(t=>t.identifier===primaryTouch))primaryTouch=null;
+      }
       const frame=nativeFrame.frame(pts.map(t=>({
         id:t.identifier,x:clamp((t.clientX-b.left)/b.width),y:clamp((t.clientY-b.top)/b.height)
       })));
@@ -2921,6 +2979,7 @@ function touchControls(r,choice) {
     e.stopImmediatePropagation();
     const points = Array.from(e.touches),
       onPad = e.currentTarget === pad;
+    if(owner==="hardware"&&r._mouseButtonMask)return;
     if(!onPad&&nativeInput(e))return;
     if(onPad&&nativeFrame){cancelNative();return}
     if (e.type === "touchcancel" || points.length > 2) {
@@ -2928,6 +2987,8 @@ function touchControls(r,choice) {
       return;
     }
     if (e.type === "touchstart") {
+      if(onPad||!direct)padPointer();
+      else if(owner==="native"||mobile)own(mobile?"pad":"hardware");
       clearTimeout(holdTimer);
       endPixels();
       r.stopWheel();
@@ -3210,11 +3271,15 @@ function touchControls(r,choice) {
         return;
       }
       if(name==="surface"){
-        reset();direct=!direct;surface();describe();
+        reset();direct=!direct;
+        if(!direct)padPointer();
+        else if(capable())own("native");
+        surface();describe();
         localStorage.setItem("mini-touch-mode",direct?"direct":"pad");
         notice(dock.querySelector("#touchGuide").textContent);
         return;
       }
+      if(["primary","secondary","drag"].includes(name))padPointer();
       if (name === "cmd") modifier(!cmd);
       else if (commands[name]) sendKey(commands[name]);
       else if (name === "drag") dragging(!drag);

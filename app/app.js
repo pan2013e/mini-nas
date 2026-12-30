@@ -1263,6 +1263,14 @@ async function refresh(snapshot = null) {
     loading = false;
   }
 }
+const homeScreenApp=navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
+const iPhoneClient=/iPhone|iPod/i.test(navigator.platform+" "+navigator.userAgent);
+function desktopLink(link){
+  if(!homeScreenApp)return;
+  link.target="_self";
+  link.onclick=e=>{e.preventDefault();navigate("/desktop")};
+}
+desktopLink($("desktop"));
 let portalKey = "";
 function drawPortal() {
   const links = [...(settings.portal || [])];
@@ -1279,6 +1287,7 @@ function drawPortal() {
     const card = el("a","","portalCard");
     card.href=target.href;
     card.target="_blank";
+    if(link.url==="/desktop")desktopLink(card);
     card.rel="noopener noreferrer";
     const head=el("div","","portalHeading");
     const badge=el("span","","portalIcon");
@@ -1489,7 +1498,7 @@ for (const [path, section] of Object.entries(sections)) {
 let desktopModule;
 function loadDesktop() {
   if (!desktopModule) {
-    desktopModule = import("/desktop.mjs?touch=2");
+    desktopModule = import("/desktop.mjs?touch=3");
     // Start the roots of noVNC's deeper import chains together. These are
     // already dependencies of the pinned client. Do not fetch on dashboard load.
     for (const src of [
@@ -2318,12 +2327,15 @@ async function exitViewerFullscreen(){
 function syncViewerFullscreen(){
   const active=viewerFullscreen(),button=$("full");
   button.setAttribute("aria-pressed",String(active));
-  button.title=active?"退出浏览器全屏":"进入浏览器全屏";
+  const canEnter=!!((document.fullscreenEnabled!==false&&$("viewer").requestFullscreen)||
+    (document.webkitFullscreenEnabled!==false&&$("viewer").webkitRequestFullscreen));
+  button.hidden=homeScreenApp&&!canEnter&&!active;
+  button.title=active?"退出浏览器全屏":!canEnter&&iPhoneClient?"如何隐藏 Safari 工具栏":"进入浏览器全屏";
   button.setAttribute("aria-label",button.title);
   requestAnimationFrame(()=>rfb?.positionVideo?.());
 }
-function fullNotice(text){
-  if(rfb?.touchNotice)rfb.touchNotice(text);
+function fullNotice(text,duration){
+  if(rfb?.touchNotice)rfb.touchNotice(text,duration);
   else notify(text);
 }
 const fullFailed=()=>fullNotice("浏览器未允许全屏，请检查网站权限");
@@ -2341,7 +2353,9 @@ $("full").onclick = async () => {
     else if(viewer.webkitRequestFullscreen && document.webkitFullscreenEnabled!==false)
       await viewer.webkitRequestFullscreen();
     else {
-      fullNotice("当前浏览器不支持网页全屏或已禁用此权限");
+      if(iPhoneClient)
+        fullNotice("iPhone Safari 不支持网页全屏。点「分享」→「添加到主屏幕」，开启「作为网页 App 打开」，再从主屏幕启动。",7500);
+      else fullNotice("当前浏览器不支持网页全屏或已禁用此权限");
       return;
     }
     syncViewerFullscreen();

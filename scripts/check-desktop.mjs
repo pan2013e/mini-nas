@@ -796,7 +796,7 @@ try {
             Object.defineProperty(document,"webkitFullscreenEnabled",{configurable:true,value:false});
           });
           await full.tap();
-          assert.match(await page.innerText("#touchNote"),/不支持网页全屏/);
+          assert.match(await page.innerText("#touchNote"),/iPhone Safari 不支持网页全屏.*添加到主屏幕/);
           await page.evaluate(()=>{
             // Model a WebKit-only browser, including asynchronous state events.
             Object.defineProperty(document,"webkitFullscreenElement",{configurable:true,writable:true,value:null});
@@ -838,6 +838,39 @@ try {
         assert.equal((await page.locator("#screen canvas").boundingBox()).width,c.width);
         await fingers("touchStart",[x,y]);await fingers("touchCancel");await wait();
         assert((reports.at(-1)[76]&64)!==0);
+        const arrow=page.locator("#touchPointer"), screenCanvas=page.locator("#screen canvas");
+        const cursorStyle=()=>screenCanvas.evaluate(el=>el.style.cursor);
+        const px=Math.floor(c.x+c.width*.3),py=Math.floor(c.y+c.height*.65);
+        await page.touchscreen.tap(px,py);await wait();
+        assert(await arrow.isHidden());
+        assert.equal(await cursorStyle(),"none");
+        assert.deepEqual(wheels,[]);
+        await fingers("touchStart",[100,pad.y+70]);await wait();
+        const location=await arrow.boundingBox();
+        assert(location&&Math.abs(location.x+2-px)<2&&Math.abs(location.y+2-py)<2);
+        assert(Math.abs(lastPointer[0]-(px-c.x)*W/c.width)<12);
+        assert(Math.abs(lastPointer[1]-(py-c.y)*H/c.height)<12);
+        assert.deepEqual(wheels,[0]);
+        await fingers("touchMove",[120,pad.y+78]);await fingers("touchEnd");await wait();
+        assert((await arrow.boundingBox()).x>location.x+15);
+        await page.touchscreen.tap(px,py);await wait();
+        assert(await arrow.isHidden());
+        const mx=Math.floor(x+32),my=Math.floor(y-26);
+        await page.mouse.move(mx,my);await wait();
+        assert(await arrow.isHidden());
+        assert.notEqual(await cursorStyle(),"none");
+        assert(Math.abs(lastPointer[0]-(mx-c.x)*W/c.width)<12);
+        assert(Math.abs(lastPointer[1]-(my-c.y)*H/c.height)<12);
+        await tap("surface");await wait();
+        const afterMouse=await arrow.boundingBox();
+        assert(afterMouse&&Math.abs(afterMouse.x+2-mx)<2&&Math.abs(afterMouse.y+2-my)<2);
+        await tap("surface");await wait();
+        assert(await arrow.isHidden());
+        await page.touchscreen.tap(px,py);await wait();
+        assert(await arrow.isHidden());
+        assert.equal(await cursorStyle(),"none");
+        console.log("Native touch, relative pad, physical mouse and pointer restoration passed");
+        wheels=[];
         await page.click("#deskOptions");
         await page.selectOption('select[aria-label="触摸输入"]',"compat");
         console.log("Apple native reports, multiple contacts, cancel and fallback passed");
