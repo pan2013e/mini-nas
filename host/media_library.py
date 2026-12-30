@@ -121,7 +121,8 @@ def identify(rel,rules,disc=False):
             episode_id+=f'-E{multi[-1]:02}'
         cut=re.search(r'(?i)(?:^|[ ._-])(parta|partb|pure)(?=[ ._-]|$)',stem)
         version={'parta':'01 上','partb':'02 下','pure':'03 纯享'}.get(cut[1].lower()) if cut else None
-        name=title+' '+episode_id+(' - '+version if version else '')
+        basename=clean(rule.get('fileTitle', title)) or title
+        name=basename+' '+episode_id+(' - '+version if version else '')
         return Path('Shows',folder,f'Season {season:02}',name+rel.suffix.lower())
     movie=rules.get('movies',{}).get(str(rel),{})
     title=clean(movie.get('title',title)) or clean(stem)

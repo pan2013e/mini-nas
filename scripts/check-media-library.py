@@ -45,6 +45,11 @@ class Library(unittest.TestCase):
         self.assertEqual(identify(Path('Example (1998) [tmdbid-4321].mp4'),rules),
                          Path('Movies/Example (1998) [tmdbid-4321].mp4'))
 
+    def test_file_title_override_preserves_series_identity(self):
+        rules={'series':{'demo':dict(title='节目',fileTitle='Demo',id=77,year=2024)}}
+        result=identify(Path('Demo.S02E03.PartB.2025.mp4'),rules)
+        self.assertEqual(result,Path('Shows/节目 (2024) [tmdbid-77]/Season 02/Demo S02E03 - 02 下.mp4'))
+
     def test_versions_subtitles_and_flattening(self):
         for version in ('PartA','PartB','Pure'):
             self.link('bundle/Show.S02E05.'+version+'.mp4')
