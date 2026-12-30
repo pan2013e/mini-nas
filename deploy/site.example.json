@@ -24,6 +24,7 @@
     "muteSpeaker": false,
     "virtualMic": false,
     "displayName": "",
+    "live": false,
     "metrics": false,
     "health": false,
     "checkTailnet": false

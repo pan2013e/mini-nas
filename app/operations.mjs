@@ -4,6 +4,16 @@ import fs from "node:fs";
 import { persist } from "./state.mjs";
 import { History } from "./history.mjs";
 
+export const dashboardKeys = ["cpu","gpu","ram","watts","temp","gpuTemp","swap","fan",
+  "rx","tx","disk","reads","writes","running","net","storage","projects","shares","checks","stats","alerts","recent"];
+export const dashboardDefault = ["cpu","gpu","ram","watts","temp","gpuTemp","reads","writes",
+  "net","storage","projects","shares","checks","stats"];
+export function dashboardLayout(value) {
+  if(!Array.isArray(value) || !value.length || new Set(value).size!==value.length ||
+    !value.every(k=>dashboardKeys.includes(k)))throw Error("请至少选择一项有效的首页内容");
+  return value;
+}
+
 export const severity = ["info", "warning", "critical"];
 const rank = (level) => severity.indexOf(level);
 export const severityLabel = {
@@ -87,6 +97,30 @@ export function healthItems(h, config) {
     }))
     .sort((a, b) => rank(b.level) - rank(a.level));
 }
+const friendly={
+  internet_probes:"代理出口探测异常",native_immich_ml:"Immich 原生机器学习",immich_worker:"Immich 媒体处理",
+  immich_server_http:"Immich 本机 API",immich_https:"Immich HTTPS",transmission_https:"Transmission HTTPS",
+  caddy_meta_https:"Meta-Harness HTTPS",meta_harness:"Meta-Harness 服务",surge_gateway:"Surge 网关",
+  surge_groups:"Surge 策略组",surge_traffic:"Surge 流量统计",coredns:"内网 DNS",mutagen:"工作区转发",
+  tailscale:"Tailscale 在线状态",orbstack_docker:"OrbStack 引擎",surge:"Surge 控制器",
+  surge_login:"Surge 登录启动",surge_updater:"Surge 订阅更新",mihomo_sync:"Mihomo 同步"
+};
+export const issueName=(key,icons={})=>icons[key]?.[0]||friendly[key]||key;
+function retired(key){
+  return /^(container|health)\/(immich_machine_learning|immich_ml|nas-storage-[a-f0-9]+-1|lab-.*|r[0-9]+lab.*)$/.test(key)
+    ||key==="volume/cache";
+}
+export function displayNotice(entry,icons={},store={}){
+  const [domain,id]=entry.key.split("/");
+  let title=entry.title;
+  if(domain==="container")title=issueName(id,icons)+" · 容器状态";
+  if(domain==="health"&&id!=="stale"&&id!=="missing")title=issueName(id,icons);
+  if(domain==="drive"||domain==="volume"){
+    const slot=domain==="volume"?id:Object.keys(store?.slots||{}).find(k=>store.slots[k]?.physical===id);
+    title=title.replace(/^disk[0-9]+/,slot?"数据盘 "+slot.slice(4):"外置硬盘");
+  }
+  return {...entry,title};
+}
 export class Operations {
   constructor(dir = "/data", config = {}) {
     this.dir = dir;
@@ -105,13 +139,13 @@ export class Operations {
       this.series = null;
     }
     this.events = load("audit", []);
-    this.notices = load("notifications", []).map((v) => ({
+    this.notices = load("notifications", []).filter(n=>!retired(n.key)).map((v) => ({
       ...v,
       level: v.level || (v.state === "alert" ? "warning" : "info"),
     }));
     this.lastHost = null;
     const saved = load("incidents", null);
-    this.active = new Map(saved || []);
+    this.active = new Map((saved || []).filter(([key])=>!retired(key)));
     if (!saved)
       for (const item of [...this.notices].reverse()) {
         if (item.state === "alert")
@@ -140,7 +174,7 @@ export class Operations {
     const now = Date.now();
     const event = { at: now, action, ok, target };
     const prev = this.events[0];
-    if (!ok && prev?.action === action && !prev.ok && now - prev.at < 10000) {
+    if (!ok && prev?.action === action && prev.target===target && !prev.ok && now - prev.at < 10000) {
       prev.at = now;
       prev.times = (prev.times || 1) + 1;
     } else this.events.unshift(event);
@@ -307,6 +341,7 @@ export class Operations {
         );
       }
       for (const d of store.disks ?? []) {
+        if(d.smartDeferred&&!d.smart){mark("drive/"+d.id);continue}
         const smart = d.smart;
         const level = smart?.level ?? "warning";
         this.alert(
@@ -336,7 +371,9 @@ export class Operations {
         }
       }
     }
+    const present=new Set((v.containers||[]).map(c=>c.name));
     for (const { key, level } of healthItems(v.health, cfg)) {
+      if(present.has(key)||retired("health/"+key))continue;
       const text =
         key === "stale"
           ? "主机健康检查已过期"
@@ -348,6 +385,7 @@ export class Operations {
     if (v.containers) {
       m.running = v.containers.filter((c) => c.state === "running").length;
       for (const c of v.containers) {
+        if(retired("container/"+c.name))continue;
         const key = mark("container/" + c.name);
         this.alert(
           key,

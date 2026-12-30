@@ -878,35 +878,92 @@ function machine(v) {
   put("chip", h ? h.chip + (h.cores ? " · " + h.cores + " 核" : "") : "—");
   put("physical", h ? gi(h.ram) + " GiB" : "—");
   put("age", h ? "" : "数据未更新");
-  const metrics = $("sensors");
-  if (!h) {
-    metrics.replaceChildren(el("small", "暂时收不到 Mac 的状态数据"));
-    return;
+  drawHome(v,h);
+}
+const defaultHome=["cpu","gpu","ram","watts","temp","gpuTemp","reads","writes","net","storage","projects","shares","checks","stats"];
+const homeSections={net:["网卡速率","netCard"],storage:["存储空间","disks"],projects:["Docker 项目","grid"],
+  shares:["存储目录","simpleShares"],checks:["运行检查","checks"],stats:["容器资源","stats"],
+  alerts:["当前告警","alertHome"],recent:["近期操作","auditHome"]};
+let lastHome=defaultHome;
+function homeChooser(selected) {
+  const metrics=$("metricChoices"), sections=$("sectionChoices");
+  metrics.replaceChildren();sections.replaceChildren();
+  const fields=new Map(ops.fields.map(([key,name])=>[key,name]));
+  for(const key of new Set([...selected,...fields.keys(),...Object.keys(homeSections)])){
+    const metric=fields.has(key),name=metric?fields.get(key):homeSections[key]?.[0];
+    if(!name)continue;
+    const line=el("div","","pickLine"), check=el("input"),caption=el("label");
+    check.type="checkbox";check.value=key;check.checked=selected.includes(key);
+    caption.append(check,document.createTextNode(name));line.append(caption);
+    if(metric)for(const [arrow,title,up] of [["↑","上移",true],["↓","下移",false]]){
+      const b=el("button",arrow,"plain");b.type="button";b.setAttribute("aria-label",title+name);
+      b.onclick=()=>{const sibling=up?line.previousElementSibling:line.nextElementSibling;
+        if(sibling){if(up)sibling.before(line);else sibling.after(line);b.focus()}};
+      line.append(b);
+    }
+    (metric?metrics:sections).append(line);
   }
-  const temp = (t) =>
-    Number.isFinite(t) && t > 0 ? t.toFixed(1) + " °C" : "—";
-  const pct = (t) => (Number.isFinite(t) ? Math.round(100 * t) + "%" : "—");
-  const pairs = [
-    ["CPU 活跃率", pct(h.cpu)],
-    ["GPU 活跃率", pct(h.gpu)],
-    ["内存已用", gi(h.used) + " GiB"],
-    ["系统功耗", Number.isFinite(h.watts) ? h.watts.toFixed(1) + " W" : "—"],
-    ["CPU 温度", temp(h.cpuTemp)],
-    ["GPU 温度", temp(h.gpuTemp)],
-    ["交换空间", Number.isFinite(h.swap) ? gi(h.swap) + " GiB" : "—"],
-    ["风扇转速", Number.isFinite(h.fan) ? Math.round(h.fan) + " rpm" : "—"],
-  ];
-  metrics.replaceChildren(
-    ...pairs.map(([k, value], i) => {
-      const cell = el("div", "", "sensor");
-      cell.append(el("small", k), el("strong", value));
-      if ((i === 4 || i === 5) && value !== "—")
-        cell.dataset.level=parseFloat(value)>=80?"hot":parseFloat(value)>=65?"warm":"normal";
-      const ratio=[h.cpu,h.gpu,h.used/h.ram][i];
-      if(Number.isFinite(ratio))cell.style.setProperty("--fill",Math.min(100,Math.max(0,ratio*100))+"%");
-      return cell;
-    }),
-  );
+}
+$("editHome").onclick=()=>{homeChooser(lastHome);$("homeEditor").showModal()};
+$("homeCancel").onclick=()=>$("homeEditor").close();
+$("homeReset").onclick=()=>homeChooser(defaultHome);
+$("homeForm").onsubmit=async e=>{
+  e.preventDefault();
+  const layout=Array.from($("homeForm").querySelectorAll("input:checked"),x=>x.value);
+  if(!layout.length)return notify("请至少选择一项");
+  try{await api("dashboard/layout",{layout});$("homeEditor").close();await refresh()}
+  catch(err){notify(err.message)}
+};
+$("homeNotices").onclick=()=>navigate("/notifications");
+$("homeAudit").onclick=()=>navigate("/audit");
+function drawHome(v,h){
+  const dash=v.dashboard||{},points=dash.trend||[],links=v.links?.interfaces||[];
+  const selected=lastHome=dash.layout||defaultHome;
+  const latest=points.at(-1)||{};
+  const now={...(Date.now()-latest.at<160000?latest:{}),cpu:h?.cpu*100,gpu:h?.gpu*100,temp:h?.cpuTemp,
+    gpuTemp:h?.gpuTemp,watts:h?.watts,ram:h?.ram?h.used/h.ram*100:null,swap:h?.swap/1073741824,
+    fan:h?.fan,running:v.containers?.filter(x=>x.state==="running").length};
+  const sys=v.disks.find(x=>x.kind==="system")||v.disks[0];
+  now.disk=sys?.total?(1-sys.free/sys.total)*100:null;
+  if(links.length)for(const key of ["rx","tx"])now[key]=links.reduce((a,b)=>a+b[key],0)/1048576;
+  const metrics=$("sensors");metrics.replaceChildren();
+  for(const key of selected){
+    const field=ops.fields.find(f=>f[0]===key);if(!field)continue;
+    const [,title,suffix]=field,n=now[key], cell=el("button","","homeMetric");
+    const value=!Number.isFinite(n)?"—":suffix==="MiB/s"?unit(n*1048576,true):n.toLocaleString("zh-CN",{maximumFractionDigits:1})+(suffix==="%"?"":" ")+suffix;
+    cell.append(el("small",title),el("strong",value));
+    cell.title=title+" · 最近一小时，点击查看资源历史";
+    cell.onclick=()=>navigate("/operations");
+    const spark=el("canvas");spark.width=300;spark.height=48;spark.setAttribute("aria-hidden","true");
+    const ctx=spark.getContext("2d");
+    const high=Math.max(1,...points.map(p=>p[key]||0));
+    ctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue("--muted");ctx.lineWidth=3;ctx.lineJoin="round";
+    let t=null;ctx.beginPath();
+    for(const point of points){
+      if(!Number.isFinite(point[key])){t=null;continue}
+      const x=298-(Date.now()-point.at)/12000,y=44-39*point[key]/high;
+      if(!t||point.at-t>90000)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+      t=point.at;
+    }
+    ctx.stroke();
+    if((suffix==="%"&&n>90)||(suffix==="°C"&&n>=80))cell.dataset.hot="yes";
+    cell.append(spark);metrics.append(cell);
+  }
+  metrics.hidden=!metrics.childElementCount;
+  for(const [key,[,id]] of Object.entries(homeSections)){
+    const box=$(id).closest("article");
+    box.hidden=!selected.includes(key)||(key==="checks"&&!$("checkRows").childElementCount);
+  }
+  for(const [key,id] of [["recent","auditHome"],["alerts","alertHome"]]){
+    const box=$(id).lastElementChild;box.replaceChildren();
+    for(const r of dash[key]||[]){
+      const item=el("div","","homeEvent");
+      item.append(el("span",key==="recent"?ops.titles[r.action]||r.action:r.title),
+        el("small",new Date(r.at||r.since).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})));
+      box.append(item);
+    }
+    if(!box.childElementCount)box.append(el("p",key==="recent"?"暂无操作":"没有未解决的告警"));
+  }
 }
 for (const [key, mode] of [
   ["showList", "list"],
@@ -921,7 +978,7 @@ $("stateFilter").onchange = () => {
   services();
   remember();
 };
-$("opsTab").onclick = () => navigate("/operations");
+$("opsTab").onclick = () => navigate($("noticesCount").hidden?"/operations":"/notifications");
 $("search").oninput = () => {
   services();
   if(!searchTimer)remember();
@@ -980,9 +1037,43 @@ function charts(v) {
     }),
   );
 }
+let latestStorage=null;
+const dataDiskName = key => /^disk[1-9]\d*$/.test(key) ? "数据盘 "+key.slice(4) : "未分配硬盘";
+const diskEntries = info => Object.entries(info?.slots||{}).filter(([k])=>/^disk[1-9]\d*$/.test(k))
+  .sort(([a],[b])=>Number(a.slice(4))-Number(b.slice(4)));
+function unit(bytes,rate=false) {
+  if(!Number.isFinite(bytes))return "—";
+  const levels=["B","KiB","MiB","GiB","TiB","PiB"];
+  let n=0;
+  while(bytes>=1024 && n<levels.length-1){bytes/=1024;n++}
+  return bytes.toLocaleString("zh-CN",{maximumFractionDigits:n>=1?2:0})+" "+levels[n]+(rate?"/s":"");
+}
+function linkPanel(data) {
+  const links=data?.interfaces||[];
+  $("netCard").hidden=!lastHome.includes("net");
+  $("netLinks").replaceChildren();
+  if(!links.length) {
+    $("netLinks").append(el("small","暂无活动网卡或采样已过期"));return;
+  }
+  for(const link of links){
+    const box=el("div","","netLink"),head=el("div","","row"),rates=el("div","","row");
+    const speed=link.mbps ? (link.mbps>=1000?link.mbps/1000+" Gbps":link.mbps+" Mbps") : "";
+    head.append(el("b",link.name),el("small",speed?"协商速率 "+speed:"已连接"));
+    for(const [k,t] of [["rx","↓ 接收"],["tx","↑ 发送"]]){
+      const part=el("div");
+      part.append(el("small",t),el("b",unit(link[k],true)));
+      rates.append(part);
+    }
+    box.append(head,rates);$("netLinks").append(box);
+  }
+}
 function storage(v) {
+  linkPanel(v.links);
+  const data=diskEntries(v.host?.storage).map(([key,d])=>({
+    name:dataDiskName(key),kind:"data",total:d.online?d.size:null,free:d.online?d.free:null
+  }));
   $("disks").replaceChildren(
-    ...v.disks.map((d) => {
+    ...[...data,...v.disks].map((d) => {
       const card = el("div", "", "disk"),
         row = el("div", "", "row"),
         bar = el("progress", ""),
@@ -998,9 +1089,9 @@ function storage(v) {
       meta.append(
         el(
           "small",
-          "系统盘",
+          d.kind==="data"?"NAS":"系统盘",
         ),
-        el("small", "可用 " + gi(d.free) + " / " + gi(d.total) + " GiB"),
+        el("small", known?"可用 "+unit(d.free)+" / "+unit(d.total):"离线"),
       );
       card.append(row, bar, meta);
       return card;
@@ -1008,12 +1099,8 @@ function storage(v) {
   );
 }
 function diskLabel(r) {
-  if (r.target === "auto") return "自动选盘";
-  return r.target === "disk2"
-    ? "数据盘 2"
-    : r.target === "disk1"
-      ? "数据盘 1"
-      : "硬盘";
+  if (r.target === "auto" && !latestStorage?.placement?.[r.name]) return "自动选盘";
+  return dataDiskName(r.target==="auto"?latestStorage.placement[r.name]:r.target);
 }
 let memberRequest = 0;
 function describeAccess(r) {
@@ -1062,7 +1149,14 @@ function shareRows(p, compact) {
         if(j<0)return notify("目录已变更，请刷新后重新选择");
         edit(j);
       };
-      return row;
+      if(compact)return row;
+      const wrap=el("div","","shareLine");
+      const calc=el("button","计算大小","measureShare");
+      calc.dataset.name=r.name;calc.title="按文件逻辑大小统计，不跟随符号链接";
+      calc.setAttribute("aria-label","计算 "+r.name+" 使用空间");
+      calc.onclick=()=>measureShare(r.name);
+      wrap.append(row,calc);
+      return wrap;
     }),
   );
   if(p.unavailable){area.replaceChildren(el("small","目录策略暂不可用"));return;}
@@ -1095,6 +1189,7 @@ async function refresh(snapshot = null) {
     const v = snapshot || (await api("status"));
     if (settings.refreshSeconds !== v.ui.refreshSeconds)
       schedule(v.ui.refreshSeconds);
+    latestStorage=v.host?.storage??null;
     customize(v);
     ops.badge(v.notifications);
     if (!$("opsPage").hidden)
@@ -1319,7 +1414,7 @@ async function navigate(
   currentPath = path;
   if (oldPath === "/desktop" && path !== "/desktop" && !$("viewer").hidden)
     teardownViewer();
-  for(const id of ["detail","editor","identity","appSheet","stepUp"]) $(id)?.close("cancel");
+  for(const id of ["detail","editor","identity","appSheet","stepUp","homeEditor"]) $(id)?.close("cancel");
   document.querySelectorAll("dialog.miniConfirm").forEach(d=>d.close("cancel"));
   const area = section ? "preferences" : pages[path];
   if (area === "viewer") {
@@ -1453,7 +1548,7 @@ function drawDrives(host) {
     const line = el("div", "", "row driveLine");
     const name = el(
       "b",
-      disk.id + "　" + (disk.size / 1e12).toFixed(2) + " TB",
+      dataDiskName(diskEntries(info).find(([,v])=>v.physical===disk.id)?.[0])+"　"+(disk.size / 1e12).toFixed(2)+" TB",
     );
     name.prepend(icon("hard-drive"));
     line.append(name);
@@ -1461,7 +1556,7 @@ function drawDrives(host) {
     list.append(line);
     const s = disk.smart;
     if (!s) {
-      list.append(el("small", "暂时无法读取健康状态"));
+      list.append(el("small",disk.smartDeferred?"硬盘空闲，等待有读写时采集 SMART":"暂时无法读取健康状态"));
       continue;
     }
     const card = el("div", "", "driveHealth");
@@ -1493,6 +1588,7 @@ function drawDrives(host) {
       el("span", s.level === "ok" ? "健康" : s.issues.join("、")),
     );
     card.append(head, metrics);
+    if(s.at)card.append(el("small",(disk.smartDeferred?"空闲时沿用上次采样 · ":"采样时间 · ")+new Date(s.at*1000).toLocaleString("zh-CN")));
     if (s.history?.length) {
       const graph = el("canvas", "");
       graph.width = 1000;
@@ -1537,10 +1633,8 @@ function drawDrives(host) {
   }
   const volumes = $("volumeList");
   volumes?.replaceChildren();
-  for (const [key, slot] of Object.entries(info?.slots || {})) {
-    const name = { disk1: "数据盘 1", disk2: "数据盘 2" }[
-      key
-    ];
+  for (const [key, slot] of diskEntries(info)) {
+    const name = dataDiskName(key);
     const row = el("div", "", "row driveLine");
     row.append(
       el("b", name),
@@ -1557,7 +1651,7 @@ function drawDrives(host) {
     );
     volumes?.append(row);
   }
-  const job = info?.check;
+  const job = info?.check?.reviewed || info?.check?.state==="passed" ? null : info?.check;
   $("verifyPanel").hidden = !job;
   if (!job) return;
   const active = job.state === "running";
@@ -1629,6 +1723,7 @@ async function updateDrives() {
     if(generation!==driveGeneration)return;
     if ($("smbActual"))
       put("smbActual", v.smb ? "SMB 可用" : "SMB 未就绪");
+    latestStorage=v.host?.storage??null;
     drawDrives(v.host);
     drawFileTasks(v.host?.storage?.tasks);
   } catch {
@@ -1703,7 +1798,7 @@ function drawApplication(){
   if(!panel)return;
   panel.hidden=!job;
   $("new").disabled=!!job?.pending;
-  for(const b of $("policies").querySelectorAll("button"))b.disabled=!!job?.pending;
+  for(const b of $("policies").querySelectorAll(".shareRow"))b.disabled=!!job?.pending;
   $("shareHelp").hidden=!!job;
   if(!job){clearTimeout(shareTimer);return;}
   const phase=job.state;
@@ -1756,11 +1851,51 @@ async function submitApplication(cancel){
 }
 if($("publishShares"))$("publishShares").onclick=()=>submitApplication(false);
 if($("withdrawShare"))$("withdrawShare").onclick=()=>submitApplication(true);
+const sizeByName=new Map();
+let sizeTimer,sizePending=false;
+function renderSizes(report){
+  clearTimeout(sizeTimer);
+  const running=["queued","running"].includes(report?.status);
+  if(report?.revision===plan.revision)sizeByName.set(report.name,report);
+  for(const button of $("policies").querySelectorAll(".measureShare")){
+    const r=sizeByName.get(button.dataset.name);
+    button.disabled=!!plan.apply?.pending||running||sizePending;
+    if(r?.revision!==plan.revision)continue;
+    button.textContent=r.status==="done"?unit(r.bytes)+(r.skipped?" *":""):
+      r.status==="failed"?"重新统计":r.status==="queued"?"等待统计":"统计中…";
+    if(r.status==="done"){
+      button.append(el("small",new Date(r.at*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})));
+      button.title=r.files+" 个文件 · "+r.dirs+" 个目录 · "+new Date(r.at*1000).toLocaleString()+
+        (r.skipped?" · 跳过 "+r.skipped+" 项":"")+" · 点击重新计算";
+      button.setAttribute("aria-label",r.name+" "+unit(r.bytes)+" "+button.title);
+    }
+  }
+  if(running&&!$("shares").hidden)sizeTimer=setTimeout(pollSize,2000);
+}
+async function pollSize(){
+  if(!session||$("shares").hidden)return;
+  try{
+    const result=await api("files/usage");
+    for(const row of result.rows||[])if(row.revision===plan.revision)sizeByName.set(row.name,row);
+    renderSizes(result.report);
+  }
+  catch{if(session&&!$("shares").hidden)sizeTimer=setTimeout(pollSize,4000)}
+}
+async function measureShare(name){
+  if(sizePending)return;
+  sizePending=true;
+  try{
+    const result=await api("files/measure",{name,revision:plan.revision});
+    sizePending=false;renderSizes(result.report);
+  }catch(e){notify(e.message);void pollSize()}
+  finally{sizePending=false}
+}
 function draw() {
   drawFileTasks(null);
   $("config").hidden = true;
   shareRows(plan, false);
   drawApplication();
+  void pollSize();
 }
 $("new").onclick = () => edit(-1);
 function edit(i) {
@@ -1770,11 +1905,17 @@ function edit(i) {
   for (let id of ["name", "rw", "ro"])
     $(id).value = r[id] ?? "";
   $("targetField").hidden = !plan.diskTargets;
-  if ($("diskTarget"))
-    $("diskTarget").value = ["disk2", "auto"].includes(r.target)
-      ? r.target
-      : "disk1";
-  if ($("replica")) $("replica").checked = r.replica === true;
+  const online=diskEntries(latestStorage).filter(([,v])=>v.online);
+  const target=$("diskTarget");
+  target.replaceChildren();
+  if(i<0&&!online.length)return notify("暂无已绑定的在线数据盘，请检查硬盘连接。");
+  if(online.length>1||r.target==="auto")target.add(new Option("首次分配到剩余空间较大的盘","auto"));
+  for(const [key,v] of online)target.add(new Option(dataDiskName(key)+" · 可用 "+unit(v.free),key));
+  if(i>=0 && r.target!=="auto" && !online.some(([k])=>k===r.target))
+    target.add(new Option(dataDiskName(r.target)+" · 离线",r.target));
+  target.value=r.target||online[0]?.[0]||"";
+  $("replicaField").hidden=online.length<2&&!r.replica;
+  $("replica").checked=r.replica===true;
   $("del").hidden = i < 0;
   put("heading", i < 0 ? "新建存储目录" : "编辑存储目录");
   put("alert", "");
@@ -1989,6 +2130,7 @@ async function openViewer(version, retry = false) {
         if (!r.speakerMuted)
           r.inputWarning?.("无法确认 Mac 内置扬声器静音，请检查系统声音设置。");
       }
+      if (event.data === "scroll-unavailable") r.pixelScroll=false;
       if (event.data === "input-failed")
         r.inputWarning?.("Mac 输入失败，请确认输入助手授权");
     });

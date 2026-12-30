@@ -114,3 +114,22 @@ test("preview rejects foreign resources, unavailable ports, stale ticket and loc
   responses["/containers/json?all=true"]=[{Names:["/console-app-test"],Id:"external",Labels:{}}];
   await assert.rejects(preview(base),/接管/);
 });
+
+test("custom deployment is opt-in, pinned, unprivileged and uses scoped folders", () => {
+  const cat=catalog({custom:true,appData:{slot:"disk3",path:"/Volumes/External/MiniNAS/AppData"}},{});
+  const spec={...base,template:"custom",image:"example/server@sha256:"+"b".repeat(64),
+    protocol:"tcp",target:8080,user:"1001:1001",extraPorts:[{protocol:"udp",port:22002,target:5001}],
+    variables:[{key:"GREETING",value:"$HOME"}],dirs:[{slot:"data",target:"/data",access:"rw"}]};
+  const svc=compile(cat,spec,id).services.app;
+  assert.equal(svc.environment.GREETING,"$$HOME");
+  assert.equal(svc.ports[1].protocol,"udp");
+  assert.equal(svc.volumes[0].source,cat.appData.path+"/console-app-test/data");
+  assert.equal(svc.volumes[0].bind.create_host_path,false);
+  assert.deepEqual(svc.cap_drop,["ALL"]);
+  assert.throws(()=>compile(catalog({},{}),spec,id));
+  for(const change of [{image:"demo:latest"},{image:"localhost/"+spec.image},{user:"0:0"},{memory:5000},
+      {extraPorts:[{protocol:"udp",port:22001,target:5001}]},{variables:[{key:"PASSWORD",value:"demo"}]},
+      {dirs:[{...spec.dirs[0],slot:"../"}]},{dirs:[{...spec.dirs[0],target:"/var/run"}]},
+      {dirs:[...spec.dirs,{slot:"nested",target:"/data/nested",access:"ro"}]},{privileged:true}])
+    assert.throws(()=>compile(cat,{...spec,...change},id));
+});

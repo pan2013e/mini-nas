@@ -203,7 +203,7 @@ try {
           return r.fulfill({ json: { cursor: hint } });
         if (message.op === "inputStatus")
           return r.fulfill({
-            json: { authorized: true, chinese: remoteChinese },
+            json: { authorized: true, pixelScroll:true, chinese: remoteChinese },
           });
         if (message.op === "punctuation" && !remoteChinese)
           return r.fulfill({ json: { chinese: false } });
@@ -290,7 +290,9 @@ try {
           return;
         }
         if (typeof chunk === "string") {
-          direct.push(JSON.parse(chunk).text);
+          const cmd=JSON.parse(chunk);
+          if(cmd.op==="scroll"){direct.push(cmd);ws.send("scroll-unavailable");return}
+          direct.push(cmd.text);
           return;
         }
         const data = Buffer.from(chunk);
@@ -357,16 +359,16 @@ try {
       );
     await page.click("#cancelIdentity");
     await page.click("#settingsTab");
-    await page.click("[data-section=resources]");
-    assert.equal(new URL(page.url()).pathname, "/settings/storage");
+    await page.click("[data-section=portalSettings]");
+    assert.equal(new URL(page.url()).pathname, "/settings/portal");
     await page.reload();
-    await page.waitForSelector("#resources");
+    await page.waitForSelector("#portalSettings");
     assert.equal(loginCount, 1);
     await page.click("#shareTab");
     await page.waitForSelector("#shares");
     await page.goBack();
-    await page.waitForSelector("#resources");
-    assert.equal(new URL(page.url()).pathname, "/settings/storage");
+    await page.waitForSelector("#portalSettings");
+    assert.equal(new URL(page.url()).pathname, "/settings/portal");
     console.log("refresh, history, latency and autofill guards passed");
     await page.evaluate(() => {
       // The Playwright WebSocket mock inherits methods from a second prototype.
@@ -740,6 +742,28 @@ try {
         Math.abs(lastPointer[0] - W / 4) < 10 &&
           Math.abs(lastPointer[1] - H / 2) < 10,
       );
+      // Only the fixture RFB socket receives these gestures.
+      wheels=[];
+      await fingers("touchStart",[145,160]);await fingers("touchMove",[145,98]);await fingers("touchEnd");await wait();
+      const pixels=direct.pop();
+      assert(pixels.op==="scroll" && pixels.dy<0 && pixels.dx===0 && !wheels.includes(1));
+      wheels=[];
+      await fingers("touchStart",[145,160]);await fingers("touchMove",[145,98]);await fingers("touchEnd");await wait();
+      assert(wheels.includes(16)&&!wheels.includes(1));
+      wheels=[];
+      await fingers("touchStart",[118,154],[174,154]);await fingers("touchEnd");await wait();
+      assert.deepEqual(wheels,[4,0]);
+      wheels=[];
+      await fingers("touchStart",[126,145]);await page.waitForTimeout(510);
+      await fingers("touchMove",[176,166]);await fingers("touchEnd");await wait();
+      assert(wheels[0]===1&&wheels.at(-1)===0&&!wheels.includes(4));
+      await tap("surface");
+      assert.equal(await page.textContent('[data-tap="surface"]'),"指针");
+      wheels=[];
+      await fingers("touchStart",[126,145]);await fingers("touchMove",[178,169]);await fingers("touchEnd");await wait();
+      assert(!wheels.includes(1)&&!wheels.includes(16));
+      await tap("surface");
+      console.log("Direct swipe, two-finger secondary click, hold-to-drag and relative mode passed");
       await tap("secondary");
       await wait();
       assert.deepEqual(wheels.slice(-2), [4, 0]);

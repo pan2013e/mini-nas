@@ -663,6 +663,7 @@ function textTools(r, button, choice) {
       .then((v) => {
         r.hasInputAPI = typeof v.authorized === "boolean";
         r.nativeText = v.authorized === true;
+        r.pixelScroll=r.nativeText && v.pixelScroll===true;
       })
       .catch(() => {});
 
@@ -2536,11 +2537,7 @@ function videoControls(r, choice, menu, put) {
 // Touch phones use a relative pad in the portrait letterbox and absolute
 // positioning on the display. Keep a single pointer in framebuffer units.
 function touchControls(r) {
-  if (
-    !navigator.maxTouchPoints ||
-    !matchMedia("(pointer: coarse), (hover: none)").matches
-  )
-    return () => {};
+  if (!navigator.maxTouchPoints) return () => {};
   const viewer = document.getElementById("viewer"),
     screen = document.getElementById("screen"),
     canvas = r._canvas,
@@ -2558,7 +2555,7 @@ function touchControls(r) {
       </svg>
       <strong>触控板</strong>
       <span>单指移动 · 轻点左键 · 双指滚动</span>
-      <span>在画面上双指缩放或平移</span>
+      <span id="touchGuide"></span>
     </div>
     <div class="touchTyping" hidden>
       <input id="touchInput" aria-label="远程键盘输入" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="enter">
@@ -2573,6 +2570,7 @@ function touchControls(r) {
       <button data-tap="erase" aria-label="退格">⌫</button>
     </div>
     <div class="touchActions">
+      <button data-tap="surface" title="切换屏幕触控模式" aria-label="切换触控模式">直触</button>
       <button data-tap="primary">左键</button><button data-tap="secondary">右键</button>
       <button data-tap="drag" aria-pressed="false">拖动</button>
       <button data-tap="zoom" aria-label="缩放画面">1×</button>
@@ -2596,6 +2594,7 @@ function touchControls(r) {
   viewer.classList.add("touchViewer");
   const mode = document.getElementById("widthMode");
   document.getElementById("full").disabled = !document.fullscreenEnabled;
+  const originalModeParent=mode.parentElement,originalModeNext=mode.nextElementSibling;
   const modeLabel = document.createElement("label");
   modeLabel.textContent = "标点与全角输入";
   modeLabel.append(mode);
@@ -2631,6 +2630,19 @@ function touchControls(r) {
     noticeTimer = setTimeout(() => (hint.hidden = true), 2300);
   }
   r.touchNotice = notice;
+  let direct = localStorage.getItem("mini-touch-mode")!=="pad", holdTimer;
+  function surface() {
+    button("surface").textContent=direct?"直触":"指针";
+    button("surface").setAttribute("aria-pressed",String(direct));
+    dock.querySelector("#touchGuide").textContent=direct?
+      "画面上单指滚动 · 按住后拖动 · 双指缩放":"画面上单指移鼠标 · 双指滚动或缩放";
+  }
+  surface();
+  function absolute(u,v){
+    const b=box();
+    if(!b.width||!b.height)return;
+    x=clamp((u-b.x)/b.width);y=clamp((v-b.y)/b.height);paint();
+  }
   function pointer(mask) {
     if (r._rfbConnectionState !== "connected" || r._viewOnly) return;
     const [px, py] = coords();
@@ -2656,11 +2668,33 @@ function touchControls(r) {
     pointer(mask);
     pointer(0);
   }
+  let pendingX=0,pendingY=0,pixelTimer,postedAt=-100;
+  function flushPixels(){
+    pixelTimer=null;
+    if(!r.pixelScroll||r._rfbConnectionState!=="connected"||r._viewOnly)return;
+    const dx=clamp(Math.round(pendingX),-512,512),dy=clamp(Math.round(pendingY),-512,512);
+    pendingX-=Math.round(pendingX);pendingY-=Math.round(pendingY);
+    if(!dx&&!dy)return;
+    postedAt=performance.now();
+    r.orderedInput({op:"scroll",dx,dy});
+  }
+  function endPixels(){
+    clearTimeout(pixelTimer);pixelTimer=null;pendingX=pendingY=0;
+  }
   function scroll(dx, dy) {
     if (drag) return;
     if (!dx && !dy) return;
     const b = box();
     r.markInput();
+    if(r.pixelScroll&&r.orderedInput&&!r._viewOnly&&gesture){
+      if(!gesture.anchored){
+        pointer(0);gesture.anchored=true;
+      }
+      const factor=Math.min(4,Math.max(1,r._fbWidth/Math.max(1,b.width)))*r.wheelSpeed/24;
+      pendingX-=dx*factor;pendingY-=dy*factor;
+      if(!pixelTimer)pixelTimer=setTimeout(flushPixels,Math.max(0,20-(performance.now()-postedAt)));
+      return;
+    }
     // The wheel queue applies the selected speed and accumulates substeps.
     // Both touch surfaces supply raw CSS pixels, just like a trackpad wheel.
     r._handleWheel({
@@ -2708,15 +2742,18 @@ function touchControls(r) {
       return;
     }
     if (e.type === "touchstart") {
+      clearTimeout(holdTimer);
+      endPixels();
       r.stopWheel();
       if (typing.hidden && !document.querySelector("#viewer dialog[open]"))
         r.focus({ preventScroll: true });
       const b = box();
       if (!b.width || !b.height) return;
       if (points.length === 2) {
+        if(gesture?.autoDrag)dragging(false);
         const p = mid(points);
         gesture = {
-          multi: true,
+          multi: true, since: performance.now(), noTap: !!gesture?.moved || drag,
           start: p,
           last: p,
           level: zoom,
@@ -2731,7 +2768,16 @@ function touchControls(r) {
           gesture = null;
           return;
         }
-        gesture = { u, v, start: performance.now(), px: x, py: y };
+        const g=gesture={u,v,start:performance.now(),px:x,py:y,lastX:u,lastY:v,
+          relative:onPad||!direct, screenTouch:!onPad&&direct&&!drag};
+        if(g.screenTouch){
+          holdTimer=setTimeout(()=>{
+            if(gesture===g&&!g.moved){
+              absolute(u,v);
+              notice("移动以拖动，松开显示右键菜单");
+            }
+          },450);
+        }
       }
       return;
     }
@@ -2740,6 +2786,10 @@ function touchControls(r) {
     if (g.multi) {
       if (points.length < 2) {
         gesture = null;
+        if(!g.kind&&!g.noTap&&e.type==="touchend"&&performance.now()-g.since<300){
+          if(!onPad&&direct)absolute(g.start.x,g.start.y);
+          click(4);
+        }
         return;
       }
       const p = mid(points);
@@ -2755,6 +2805,7 @@ function touchControls(r) {
       }
       if (g.kind === "scroll") {
         const dx = g.last.x - p.x, dy = g.last.y - p.y;
+        if(!onPad&&direct&&!g.anchored)absolute(g.start.x,g.start.y);
         // Ignore incidental cross-axis drift, without locking the direction
         // for the rest of a gesture or losing intentional diagonal scrolling.
         scroll(Math.abs(dx) * 3 < Math.abs(dy) ? 0 : dx,
@@ -2775,8 +2826,27 @@ function touchControls(r) {
     const b = box(),
       dx = pt.clientX - g.u,
       dy = pt.clientY - g.v;
-    if (Math.hypot(dx, dy) > 5) g.moved = true;
-    if (!onPad) {
+    if (!g.moved && Math.hypot(dx,dy)>6) {
+      g.moved=true;
+      clearTimeout(holdTimer);
+      if(g.screenTouch){
+        absolute(g.u,g.v);
+        if(performance.now()-g.start>=450){
+          g.autoDrag=true;
+          dragging(true);
+          notice("拖动中 · 松开手指放下");
+        } else g.scrolling=true;
+      }
+    }
+    if(g.scrolling){
+      const sx=g.lastX-pt.clientX,sy=g.lastY-pt.clientY;
+      // Anchor the wheel to the control under the initial contact.
+      scroll(Math.abs(sx)*3<Math.abs(sy)?0:sx,Math.abs(sy)*3<Math.abs(sx)?0:sy);
+      g.lastX=pt.clientX;g.lastY=pt.clientY;
+      if(e.type==="touchend")gesture=null;
+      return;
+    }
+    if (!g.relative) {
       x = clamp((pt.clientX - b.x) / b.width);
       y = clamp((pt.clientY - b.y) / b.height);
     } else if (g.moved) {
@@ -2795,7 +2865,12 @@ function touchControls(r) {
     }
     if (e.type === "touchend") {
       gesture = null;
-      if (!g.moved) click(performance.now() - g.start > 500 ? 4 : 1);
+      clearTimeout(holdTimer);
+      if(g.autoDrag)dragging(false);
+      if(!g.moved){
+        if(g.screenTouch)hint.hidden=true;
+        click(performance.now()-g.start>=(g.screenTouch?450:500)?4:1);
+      }
     }
   }
   for (const el of [screen, pad]) {
@@ -2945,6 +3020,12 @@ function touchControls(r) {
       keyboard(name === "keyboard");
       return;
     }
+    if(name==="surface"){
+      reset();direct=!direct;surface();
+      localStorage.setItem("mini-touch-mode",direct?"direct":"pad");
+      notice(dock.querySelector("#touchGuide").textContent);
+      return;
+    }
     if (name === "cmd") modifier(!cmd);
     else if (commands[name]) sendKey(commands[name]);
     else if (name === "drag") dragging(!drag);
@@ -2959,6 +3040,8 @@ function touchControls(r) {
     if (!typing.hidden) field.focus({ preventScroll: true });
   });
   function reset() {
+    endPixels();
+    clearTimeout(holdTimer);
     gesture = null;
     dragging(false);
     r.stopWheel();
@@ -3015,6 +3098,7 @@ function touchControls(r) {
     dock.remove();
     cursor.remove();
     hint.remove();
+    originalModeParent.insertBefore(mode,originalModeNext?.parentElement===originalModeParent?originalModeNext:null);
     modeLabel.remove();
   };
 }

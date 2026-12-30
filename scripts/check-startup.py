@@ -28,6 +28,32 @@ class Boot(unittest.TestCase):
         for path in ('policy/bindings.json','policy/shares.json','files.json'):atomic(self.base/path,{'ok':True})
     def guard(self,**kw):
         admission(self.cfg,self.policy,{**self.lease,**kw},100,lambda _:self.probe)
+    def test_live(self):
+        from live import rates,counters
+        snapshot=counters('en0 1500 <Link#3> address 35 0 5000 60 0 3000 0')
+        self.assertEqual(rates(snapshot,{'en0':(2000,1000)},2,{'en0':2500}),
+                         [dict(name='en0',rx=1500,tx=1000,mbps=2500)])
+        self.assertFalse(rates(snapshot,{'en0':(9000,0)},2,{'en0':2500}))
+        self.assertFalse(rates(snapshot,snapshot,99,{'en0':1000}))
+
+    def test_idle(self):
+        from drive_state import health
+        import plistlib
+        (self.base/'bin').mkdir()
+        (self.base/'bin/drive-smart').touch()
+        disks=[dict(id='disk9')]
+        with patch('drive_state.subprocess.check_output',return_value=plistlib.dumps(
+                    [{'BSD Name':'disk9','IORegistryEntryID':17}])) as invoke:
+            health(disks,{},self.base,set())
+            self.assertTrue(disks[0]['smartDeferred'])
+            self.assertEqual(invoke.call_count,1)
+            self.assertIn('ioreg',invoke.call_args.args[0][0])
+
+    def test_more_disks(self):
+        available={k:dict(online=k!='disk2',free=n*2**30) for k,n in [('disk1',20),('disk2',80),('disk7',30)]}
+        result=storagectl.place([dict(name='Test',target='auto',mode='direct',replica=True)],available,{})
+        self.assertEqual((result[0]['target'],result[0]['secondary']),('disk7','disk1'))
+
     def test_progress_is_advisory(self):
         from storage_snapshot import continued, progress
         initial=progress('100 READ_VERIFY 20/100 12.0 MB/s elapsed 20s STOPPED',101)

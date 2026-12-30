@@ -43,7 +43,7 @@ def check(tmp,cache_lab=None,disk_lab=None):
     cfg=dict(bindings={},project=project,addresses=['127.0.0.1'])
     tokens={}
     ids={}
-    for i in ctl.SLOTS:
+    for i in ("disk1","disk2"):
         p=dict(cache=cache,disk1=disk1).get(i,tmp/i)/'MiniNAS'
         p.mkdir(parents=True)
         p.chmod(0o711)
@@ -95,7 +95,7 @@ def check(tmp,cache_lab=None,disk_lab=None):
     def signal(ok):
         atomic(ctl.GUARD/'check.json',dict(at=int(time.time()),volumes=ids if ok else {},planHash=digest))
     signal(True)
-    spec=ctl.manifest(cfg,set(ctl.SLOTS),True,True,isolated=True)
+    spec=ctl.manifest(cfg,set(cfg["bindings"]),True,True,isolated=True)
     services=spec['services']
     for service in services.values():
         service['image']=runtime

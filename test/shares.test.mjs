@@ -72,7 +72,7 @@ assert.equal(validate([rows[2]])[0].target, "disk1");
 assert.equal(validate([{ ...rows[2], target: "disk2" }])[0].target, "disk2");
 assert.equal(validate([{ ...rows[1], target: "disk1" }])[0].target, "disk1");
 assert.equal(validate([{ ...rows[0], target: "disk2" }])[0].target, "disk2");
-for (const target of ["cache", "/Volumes/Evil", "../disk2", "disk3", true, 1]) {
+for (const target of ["cache", "/Volumes/Evil", "../disk2", "disk0", "disk03", "diskX", true, 1]) {
   assert.throws(() => validate([{ ...rows[2], target }]));
 }
 const protectedRow = { ...rows[2], replica: true, target: "auto" };

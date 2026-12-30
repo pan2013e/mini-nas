@@ -10,7 +10,14 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-SLOTS = ('disk1', 'disk2')
+def valid_slot(value):
+    return isinstance(value, str) and re.fullmatch(r'disk[1-9][0-9]*', value) is not None
+
+
+def parse_slot(value):
+    if not valid_slot(value):
+        raise ValueError('expected disk followed by a positive number')
+    return value
 
 
 def atomic(path, obj):
@@ -36,7 +43,7 @@ def info(path):
 
 def match(slot, identity, actual):
     path = Path(identity['mount'])
-    if not (slot in SLOTS and path.parent == Path('/Volumes') and
+    if not (valid_slot(slot) and path.parent == Path('/Volumes') and
             path.name not in ('', '.', '..') and path.is_absolute() and
             actual.get('MountPoint') == str(path) and
             actual.get('FilesystemType') == 'apfs' and
@@ -66,7 +73,7 @@ def inspect(slot, identity):
 def bound(identities):
     online, seen = {}, {}
     for slot, identity in identities.items():
-        if slot not in SLOTS:
+        if not valid_slot(slot):
             raise ValueError('unknown slot')
         try:
             row = inspect(slot,identity)
@@ -101,7 +108,35 @@ def evaluate(sample, warn=45, critical=52):
                 issues=problems)
 
 
-def health(disks, config, root=ROOT):
+def busy_disks(root=ROOT):
+    """Use kernel byte counters, never a read on the external disk, to gate SMART."""
+    file=root/'stats/drive-activity.json'
+    try: previous=json.loads(file.read_text())
+    except (OSError,ValueError):previous={}
+    now=int(time.time())
+    records={}
+    try:
+        rows=plistlib.loads(subprocess.check_output(['/usr/sbin/ioreg','-rc','IOBlockStorageDriver','-a','-l'],timeout=2))
+    except (OSError,ValueError,subprocess.SubprocessError,plistlib.InvalidFileException):
+        return set()
+    for row in rows:
+        stats=row.get('Statistics',{})
+        total=stats.get('Bytes (Read)',0)+stats.get('Bytes (Write)',0)
+        for dev in row.get('IORegistryEntryChildren',[]):
+            name=dev.get('BSD Name')
+            if not name or not re.fullmatch('disk[0-9]+',name):continue
+            last=previous.get(name,{})
+            seen=last.get('active',0)
+            if last.get('id')!=dev.get('IORegistryEntryID') or now-last.get('at',0)>90:
+                seen=0
+            elif total>last.get('bytes',total):
+                seen=now
+            records[name]=dict(id=dev.get('IORegistryEntryID'),bytes=total,active=seen,at=now)
+    atomic(file,records)
+    return {n for n,s in records.items() if 0<=now-s['active']<=60}
+
+
+def health(disks, config, root=ROOT, active=None):
     now = int(time.time())
     state = root/'stats/drive-samples.json'
     helper = root/'bin/drive-smart'
@@ -132,7 +167,11 @@ def health(disks, config, root=ROOT):
         # Persist the retry budget so unsupported bridges stay on the slow cadence.
         same = current == recent.get('registry')
         retry = same and recent.get('retry') is True
-        if not same or not 0 <= now-recent.get('at',0)<(30 if retry else 300):
+        if not same:recent={}
+        due=not same or not 0 <= now-recent.get('at',0)<(30 if retry else 300)
+        if due and active is not None and disk not in active:
+            drive['smartDeferred']=True
+        elif due:
             changed = True
             recent = dict(at=now,registry=current)
             try:

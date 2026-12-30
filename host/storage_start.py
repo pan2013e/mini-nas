@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from drive_state import atomic, bound
+from drive_state import atomic, bound, valid_slot
 
 
 def require(ok, reason):
@@ -46,7 +46,7 @@ def check_roots(cfg, slots, unused=None, probe=bound):
     slots=sorted(slots)
     names={k:(unused or {}).get(k,[]) for k in slots}
     ids=cfg['bindings']
-    require(slots and set(slots)<={'disk1','disk2'},'invalid slots')
+    require(slots and all(valid_slot(s) and s in ids for s in slots),'invalid slots')
     for k in slots:
         require(all(n and n not in ('.','..') and '/' not in n for n in names[k]),'bad folder')
     mode=cfg.get('volumeProbe','native')
@@ -151,11 +151,12 @@ def resume(runtime, running, launch):
     state = json.loads(desired.read_text())
     if not state.get('approval'):
         return False
-    require(state['approval'] == fingerprint(runtime), 'automatic recovery needs a new manual start')
     if running:
         if state['attempts'] and time.time()-state['since'] >= 300:
+            require(state['approval'] == fingerprint(runtime), 'approval changed')
             remember(runtime, True)
         return False
+    require(state['approval'] == fingerprint(runtime), 'automatic recovery needs a new manual start')
     require(type(state['attempts']) is int and 0 <= state['attempts'] < 3,
             'automatic recovery locked after three failed starts')
     # Claim before spawning so interruptions cannot bypass the retry bound.

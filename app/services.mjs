@@ -241,7 +241,9 @@ export function serviceTools({
       error(Error("浏览器未允许本地存储"));
     }
   }
-  const find = (id) => data.templates.find((x) => x.id === id);
+  const find = (id) => id==="custom" && data.custom ?
+    {id:"custom",title:"自定义镜像",image:"",description:"独立网络 · 非 root · 只读根文件系统",ready:true} :
+    data.templates.find((x) => x.id === id);
   function title(t) {
     $("sheetTitle").textContent = t;
     body.replaceChildren();
@@ -463,7 +465,7 @@ export function serviceTools({
               : "可管理",
         r.locked ? "lock" : "container",
       ),
-      line(t?.title || r.spec.template, t?.image.split("@")[0] || "模板已停用"),
+      line(t?.title || r.spec.template, (r.spec.image||t?.image||"").split("@")[0] || "模板已停用"),
       line(
         "连接",
         scopeText[r.spec.scope] +
@@ -472,7 +474,7 @@ export function serviceTools({
           ":" +
           r.spec.port +
           " → " +
-          t?.port,
+          (r.spec.target||t?.port),
       ),
       line(
         "资源",
@@ -482,7 +484,7 @@ export function serviceTools({
         "存储",
         t?.volume&&!r.spec.mounts?.some(m=>m.slot==="data")
           ? "独立数据卷"
-          : r.spec.mounts?.length?"共享目录":"不保存数据",
+          : r.spec.dirs?.length?"AppData · "+r.spec.dirs.map(m=>m.slot).join("、"):r.spec.mounts?.length?"共享目录":"不保存数据",
       ),
     );
     for(const m of r.spec.mounts||[]){
@@ -577,7 +579,7 @@ export function serviceTools({
   }
   function editor(initial = {}, r) {
     title(r ? "编辑配置" : "创建容器");
-    if (!data.enabled || !data.templates.length) {
+    if (!data.enabled || (!data.templates.length&&!data.custom)) {
       body.append(el("p", "未启用应用创建，或没有可用的模板。"));
       return;
     }
@@ -599,11 +601,11 @@ export function serviceTools({
     const tpl = field(
       "应用模板",
       "template",
-      initial.template || data.templates[0]?.id,
-      data.templates.map((t) => [
+      initial.template || data.templates[0]?.id || "custom",
+      [...data.templates.map((t) => [
         t.id,
         t.title + (t.ready ? "" : " · 镜像未就绪"),
-      ]),
+      ]),...(data.custom?[["custom","自定义镜像"]]:[])],
     );
     const name = field("应用名称", "name", initial.name || "");
     name.placeholder = "示例  my-tools";
@@ -612,7 +614,7 @@ export function serviceTools({
     if (r) tpl.disabled = name.disabled = true;
     let next = data.lo;
     while (data.ports.includes(next) && next < data.hi) next++;
-    const port = field("端口", "port", initial.port || next);
+    const port = field("主机端口", "port", initial.port || next);
     port.type = "number";
     port.min = data.lo;
     port.max = data.hi;
@@ -711,12 +713,100 @@ export function serviceTools({
         row.help.textContent=problem||src+" → "+target;
       }
     }
+    const custom=el("fieldset","","customConfig");
+    const image=el("select"),source=el("input"),pullStatus=el("small");
+    const pack=(title,input)=>{const l=el("label",title);l.append(input);return l};
+    const num=(value,lo,hi,step=1)=>{
+      const x=el("input");x.type="number";x.min=lo;x.max=hi;x.step=step;x.required=true;x.value=value;return x;
+    };
+    const pick=(values,value)=>{
+      const x=el("select");for(const [k,label] of values)x.add(new Option(label,k));x.value=value;return x;
+    };
+    const protocols=[["tcp","TCP"],["udp","UDP"]];
+    const target=num(initial.target||8080,1,65535),protocol=pick(protocols,initial.protocol||"tcp");
+    const uid=el("input");uid.value=initial.user||"1000:1000";uid.required=true;
+    const cores=num(initial.cpu??0.5,.25,4,.25),ram=num(initial.memory??256,64,4096);
+    image.name="image";image.required=true;target.name="target";uid.name="user";
+    function images(preferred){
+      image.replaceChildren(new Option("选择本机镜像…",""));
+      for(const im of data.images||[])for(const ref of im.refs||[]){
+        const [repo,digest]=ref.split("@"),tag=im.tags?.find(t=>t.startsWith(repo+":"));
+        image.add(new Option((tag||repo)+" · "+digest.slice(7,19),ref));
+      }
+      if(preferred)image.value=preferred;
+    }
+    images(initial.image);
+    source.placeholder="例如 nginx:alpine 或 ghcr.io/组织/镜像:版本";
+    source.setAttribute("aria-label","拉取公开镜像");
+    const pull=button("拉取镜像",async()=>{
+      const ref=source.value.trim();
+      if(!ref)return error(Error("请填写镜像名称和标签"));
+      const current=await stepUp("拉取公开镜像",ref,true);
+      if(current===null||current===""||!sheet.open)return;
+      const generation=serial;
+      try{
+        pull.disabled=true;pullStatus.textContent="正在拉取…";
+        await request("pull",{spec:{image:ref},current});
+        while(sheet.open&&generation===serial){
+          await new Promise(r=>setTimeout(r,1600));
+          if(!sheet.open||generation!==serial)return;
+          const result=await request("inventory");
+          if(!sheet.open||generation!==serial)return;
+          if(result.pull?.running)continue;
+          if(!result.pull?.ok || result.pull.image!==ref)throw Error("拉取失败，请核对镜像标签和仓库连接");
+          data=result;
+          const im=result.images.find(x=>x.tags.includes(ref)||x.refs?.includes(ref)||x.tags.includes(ref.replace(/^docker\.io\/(library\/)?/,"")));
+          images(im?.refs?.[0]);pullStatus.textContent="已拉取，请核对镜像及摘要。";update();break;
+        }
+      }catch(e){pullStatus.textContent=e.message}
+      finally{pull.disabled=false}
+    });
+    const pullRow=el("div","","imagePull");pullRow.append(source,pull);
+    const infoGrid=el("div","","launchGrid");
+    infoGrid.append(pack("容器端口",target),pack("协议",protocol),pack("CPU 上限（核）",cores),
+      pack("内存上限（MiB）",ram),pack("运行用户 UID:GID",uid));
+    custom.append(el("legend","镜像与运行参数"),pack("本机镜像 · 固定摘要",image),pullRow,pullStatus,infoGrid);
+    const collection=(title,limit,make,values,disabled=false)=>{
+      const list=el("div"),items=[],head=el("div","","mountHead");
+      function append(value={}){
+        if(items.length>=limit)return;
+        const node=el("div","","customRow"),controls=make(value);
+        const read=()=>Object.fromEntries(controls.map(([key,,c])=>[key,c.type==="number"?Number(c.value):c.value]));
+        items.push(read);
+        for(const [key,label,c] of controls){c.dataset.key=key;node.append(pack(label,c))}
+        node.append(button("移除",()=>{items.splice(items.indexOf(read),1);node.remove()}));
+        list.append(node);
+      }
+      const add=button("＋ 添加",()=>append());add.disabled=disabled;
+      head.append(el("b",title),add);custom.append(head,list);
+      for(const v of values||[])append(v);
+      return ()=>items.map(f=>f());
+    };
+    function input(value,hint,max=128,required=true){
+      const x=el("input");x.placeholder=hint;x.value=value??"";x.required=required;x.maxLength=max;return x;
+    }
+    const extra=collection("附加端口",7,m=>[
+      ["port","主机端口",num(m.port??"",data.lo,data.hi)],["target","容器端口",num(m.target??"",1,65535)],
+      ["protocol","协议",pick(protocols,m.protocol||"tcp")]],initial.extraPorts);
+    const variables=collection("环境变量",32,m=>[
+      ["key","变量名",input(m.key,"LANG",64)],["value","值",input(m.value,"C.UTF-8",512,false)]],initial.variables);
+    custom.append(el("small","普通变量会明文保存在配置和预览中，请勿填写密码、令牌或密钥。"));
+    const directories=collection("专用目录",8,m=>[
+      ["slot","目录名",input(m.slot,"config",31)],["target","容器路径",input(m.target,"/config",150)],
+      ["access","权限",pick([["rw","读写"],["ro","只读"]],m.access||"rw")]],initial.dirs,!data.appFolders);
+    const locationHint=el("small");custom.append(locationHint);
     const summary = el("div", "", "launchSummary"),
       tip = el("p", "", "launchNote");
     const update = () => {
       const t = find(tpl.value);
       if (!t) return;
-      updateStorage(t);
+      const customMode=tpl.value==="custom";
+      custom.hidden=custom.disabled=!customMode;
+      for(const c of [cpu,memory]){c.disabled=customMode;c.parentElement.hidden=customMode}
+      storage.hidden=customMode;
+      for(const x of storage.querySelectorAll("input,select"))x.disabled=customMode;
+      locationHint.textContent=data.appFolders?"来源固定为 AppData/"+data.prefix+"-"+(name.value||"应用名")+"/目录名。":"主机尚未配置 AppData。";
+      if(!customMode)updateStorage(t);
       scope.disabled = !!t.localOnly;
       if (t.localOnly) scope.value = "local";
       const card = el("div");
@@ -724,11 +814,11 @@ export function serviceTools({
         el("b", t.description || t.title),
         el(
           "small",
-          t.image.split("@")[0],
+          (customMode?image.value:t.image).split("@")[0],
         ),
         el(
           "small",
-          "端口 " + (port.value || "—") + " → " + t.port,
+          "端口 " + (port.value || "—") + " → " + (customMode?target.value:t.port),
         ),
       );
       summary.replaceChildren(
@@ -746,7 +836,7 @@ export function serviceTools({
     form.onchange = update;
     update();
     for(const m of initial.mounts||[])addMount(m);
-    form.append(grid, storage, summary, tip);
+    form.append(grid, custom, storage, summary, tip);
     body.append(form);
     if (!r) {
       const input = el("input");
@@ -772,7 +862,7 @@ export function serviceTools({
                   "memory",
                   "restart",
                   "timezone",
-                  "mounts",
+                  "mounts","image","target","user","protocol","extraPorts","dirs","variables",
                 ].includes(k),
             )
           )
@@ -794,7 +884,9 @@ export function serviceTools({
       memory: Number(memory.value),
       restart: restart.value,
       timezone: tz.value,
-      ...(rows.length?{mounts:rows.map(x=>({share:x.src.value,slot:x.slot.value,access:x.access.value}))}:{}),
+      ...(tpl.value==="custom"?{image:image.value,target:Number(target.value),user:uid.value,protocol:protocol.value,
+        cpu:Number(cores.value),memory:Number(ram.value),extraPorts:extra(),variables:variables(),dirs:directories()}:
+        rows.length?{mounts:rows.map(x=>({share:x.src.value,slot:x.slot.value,access:x.access.value}))}:{}),
     });
     form.onsubmit = (e) => {
       e.preventDefault();
@@ -831,6 +923,10 @@ export function serviceTools({
             spec.memory +
             " MiB",
         ),
+        ...(spec.template==="custom"?[line(spec.image.split("@")[0],"非 root · "+spec.user+" · 只读根文件系统"),
+          ...compose.services.app.ports.map(p=>line(p.host_ip+":"+p.published,"→ "+p.target+" / "+p.protocol.toUpperCase())),
+          ...spec.dirs.map(m=>line("AppData/"+compose.name+"/"+m.slot,"→ "+m.target+" · "+(m.access==="ro"?"只读":"读写"))),
+          ...(spec.variables.length?[line("环境变量",spec.variables.map(x=>x.key).join("、"))]:[])]:[]),
         ...(spec.mounts || []).map((m) =>
           line(m.share, "挂载名 " + m.slot + " · " + (m.access === "ro" ? "只读" : "读写")),
         ),

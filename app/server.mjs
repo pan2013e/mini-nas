@@ -1,3 +1,4 @@
+import {dashboardDefault,dashboardLayout,displayNotice,issueName} from "./operations.mjs";
 import { LoginQueue } from "./login-queue.mjs";
 import { DesktopLogin, orderedInput } from "./desktop-login.mjs";
 import { bridge, mediaBridge, maxImage } from "./clipboard.mjs";
@@ -110,9 +111,37 @@ function health() {
       (v) =>
         severityLabel[v.level] +
         " · " +
-        ({ stale: "数据过期", missing: "未找到快照" }[v.key] || v.key),
+        ({ stale: "数据过期", missing: "未找到快照" }[v.key] || issueName(v.key,ui.icons)),
     ),
   };
+}
+let dashboard=dashboardDefault;
+try { dashboard=dashboardLayout(readJson("/data/dashboard.json")); } catch {}
+let trendAt=0,trend=[];
+function homeData(){
+  if(Date.now()-trendAt>15000){
+    try {trend=ops.series?.query(1).points||[]}catch{trend=[]}
+    trendAt=Date.now();
+  }
+  return {layout:dashboard,trend,
+    alerts:dashboard.includes("alerts")?ops.overview("notifications").active.slice(0,4).map(e=>displayNotice(e,ui.icons,hostMetrics()?.storage)):[],
+    recent:dashboard.includes("recent")?ops.events.slice(0,5):[]};
+}
+function recentLinks() {
+  try {
+    const value=readJson("/stats/host/links.json");
+    const age=Date.now()/1000-value.at;
+    if(age>=-2 && age<=10 && Array.isArray(value.interfaces)) return value;
+  }catch{}
+  return null;
+}
+function sizeReport() {
+  const read=f=>{try{return readJson(f)}catch{return null}};
+  const q=read("/data/size-request.json"), report=read("/stats/host/usage.json");
+  if(!q)return null;
+  const age=Date.now()/1000-q.at;
+  if(report?.id===q.id && (report.status!=="running"||age<3680))return report;
+  return {...q,status:age<90?"queued":"failed"};
 }
 function hostMetrics() {
   try {
@@ -322,6 +351,8 @@ async function status() {
     notifications: ops.summary(),
     network,
     host: hostMetrics(),
+    links: recentLinks(),
+    dashboard:homeData(),
     health: health(),
     plan: (() => {
       try {
@@ -561,6 +592,7 @@ async function handle(req, res) {
     ["/logout", "logout"],
     ["/password", "password"],
     ["/settings/save", "settings"],
+    ["/dashboard/layout","layout"],
     ["/save", "shares"],
     ["/files/backup", "fileBackup"],
     ["/files/apply", "shareApply"],
@@ -656,6 +688,7 @@ async function handle(req, res) {
     const mutate = !["inventory", "preview"].includes(data.op);
     if (mutate) {
       const verb = [
+        "pull",
         "create",
         "update",
         "restore",
@@ -710,6 +743,14 @@ async function handle(req, res) {
       }
     }
   }
+  if(url==="/dashboard/layout"){
+    try{
+      const next=dashboardLayout(data.layout);
+      persist("/data/dashboard.json",next);
+      dashboard=next;
+      return send(200,homeData());
+    }catch{return send(400,{error:"布局无效或无法保存，请检查选择。"})}
+  }
   if (url === "/operations") {
     const view = data.view ?? "monitor",
       hours = data.hours ?? 24;
@@ -720,7 +761,12 @@ async function handle(req, res) {
       return send(400, {});
     if (data.revision === ops.rev)
       return send(200, { unchanged: true, summary: ops.summary() });
-    return send(200, ops.overview(view, hours));
+    const result=ops.overview(view,hours);
+    if(view==="notifications"){
+      const storage=hostMetrics()?.storage;
+      for(const key of ["active","notices"])result[key]=result[key].map(n=>displayNotice(n,ui.icons,storage));
+    }
+    return send(200,result);
   }
   if (url === "/notifications/read") {
     ops.read();
@@ -918,6 +964,22 @@ async function handle(req, res) {
     });
     return send(200, { queued: true });
   }
+  if (url === "/files/usage") {
+    let rows=[];
+    try { rows=readJson("/stats/host/share-sizes.json").rows; } catch {}
+    return send(200,{report:sizeReport(),rows});
+  }
+  if (url === "/files/measure") {
+    const plan=deployment.shareView();
+    if(!recentLinks()) return send(409,{error:"主机统计服务暂不可用"});
+    if(plan.apply?.pending || data.revision!==plan.revision || !plan.shares.some(r=>r.name===data.name))
+      return send(409,{error:"目录策略已变更，请刷新后再试"});
+    const previous=sizeReport();
+    if(["queued","running"].includes(previous?.status))return send(409,{error:"已有统计任务在进行"});
+    const q={id:crypto.randomBytes(16).toString("hex"),at:Math.floor(Date.now()/1000),revision:plan.revision,name:data.name};
+    persist("/data/size-request.json",q);
+    return send(200,{report:{...q,status:"queued"}});
+  }
   if (url === "/shares") return send(200, deployment.shareView());
   if (["/users", "/users/save", "/preview", "/save", "/files/apply", "/files/cancel"].includes(url)) {
     const write = url.endsWith("/save") || url.startsWith("/files/");
@@ -956,6 +1018,11 @@ async function handle(req, res) {
       if(!web)return send(200,update(data,members));
       if(url==="/save"&&!data.remove&&data.index>=0&&load().shares[data.index]?.name!==data.name)
         throw Error("现有目录不能通过编辑策略重命名。");
+      if (url==="/save" && !data.remove && data.index===-1 && web) {
+        const online=Object.entries(hostMetrics()?.storage?.slots??{}).filter(([,s])=>s.online).map(([k])=>k);
+        if(!online.length || (data.target!=="auto"&&!online.includes(data.target??"disk1")))throw Error("请选择已上线的数据盘。");
+        if(data.replica && online.length<2)throw Error("手动备份需要另一块在线数据盘。");
+      }
       const next=url==="/files/apply"?deployment.retry(data):propose(data,members);
       const shares=next.shares.filter(r=>r.exportSMB);
       if(shares.length){
@@ -1148,6 +1215,7 @@ async function handle(req, res) {
     }
   }
   if (url === "/clipboard") {
+    if(data.op==="scroll")return send(400,{});
     if (
       !ui.desktop ||
       !clipboard ||
@@ -1353,7 +1421,13 @@ function attach(s) {
           try {
             if (!clipboard || chunk.length > 512) throw Error();
             cmd = JSON.parse(chunk);
-            if (
+            if(cmd.op==="scroll"){
+              if(![cmd.dx,cmd.dy].every(n=>Number.isInteger(n)&&Math.abs(n)<=512))throw Error();
+              // Coalesced browser updates only. Bound the local IPC rate per viewer.
+              const now=performance.now();
+              if(now-(ws.lastScroll??-100)<10)return done();
+              ws.lastScroll=now;
+            }else if (
               !["type", "punctuation"].includes(cmd.op) ||
               typeof cmd.text !== "string" ||
               cmd.text.length > 8 ||
@@ -1367,7 +1441,7 @@ function attach(s) {
           }
           const warn = () => {
             if (ws.readyState === 1)
-              ws.send("input-failed", { binary: false, compress: false });
+              ws.send(cmd.op==="scroll"?"scroll-unavailable":"input-failed", { binary: false, compress: false });
             done();
           };
           const current = () => ui.desktop && active(ws.session, req);

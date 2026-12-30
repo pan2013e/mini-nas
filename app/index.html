@@ -980,7 +980,8 @@ SOFTWARE.
             </div>
             <div class="hostSensors">
               <div class="row">
-                <h2>macOS 主机</h2>
+                <h2>主机概览</h2>
+                <button id="editHome" class="plain"><svg class="ico" aria-hidden="true"><use href="#i-settings-2"/></svg>自定义首页</button>
                 <small id="age"></small>
               </div>
               <div id="sensors"></div>
@@ -1012,6 +1013,10 @@ SOFTWARE.
             </article>
           </div>
           <div class="stack">
+            <article id="netCard" hidden>
+              <div class="row"><h2>网卡速率</h2><small>近 2 秒平均</small></div>
+              <div id="netLinks"></div>
+            </article>
             <article id="checks" hidden>
               <div class="row"><h2>运行检查</h2></div>
               <div id="checkRows"></div>
@@ -1029,12 +1034,24 @@ SOFTWARE.
               </div>
               <div id="disks"></div>
             </article>
+            <article id="alertHome" hidden><div class="row"><h2>当前告警</h2><button id="homeNotices" class="plain">通知中心</button></div><div></div></article>
+            <article id="auditHome" hidden><div class="row"><h2>近期操作</h2><button id="homeAudit" class="plain">操作审计</button></div><div></div></article>
             <article id="diskSummary" class="diskSummary" hidden>
               <div class="row"><h2>硬盘校验</h2><span class="percent"></span></div>
               <progress max="100"></progress><p></p>
             </article>
           </div>
         </div>
+        <dialog id="homeEditor" aria-labelledby="homeHeading">
+          <form id="homeForm">
+            <h2 id="homeHeading">自定义首页</h2>
+            <p>选择要显示的指标和板块。使用箭头调整指标顺序，趋势显示最近一小时的采样。</p>
+            <div id="metricChoices"></div>
+            <h3>首页板块</h3>
+            <div id="sectionChoices"></div>
+            <div class="row"><button id="homeReset" type="button">恢复默认</button><button type="button" id="homeCancel">取消</button><button class="primary">保存布局</button></div>
+          </form>
+        </dialog>
         <div id="portalPage" hidden>
           <section class="row">
             <h1>门户网页</h1>
@@ -1047,11 +1064,13 @@ SOFTWARE.
           <section class="row"><h1>系统运维</h1><div class="opActions">
           <select id="opsHours" aria-label="时间范围"><option value="1">最近 1 小时</option><option value="6">最近 6 小时</option><option value="24">最近 24 小时</option><option value="168">最近 7 天</option><option value="720">最近 30 天</option></select>
           <select id="opsLevel" aria-label="告警级别" hidden><option value="">全部级别</option><option value="critical">严重</option><option value="warning">警告</option><option value="info">提示</option></select>
+          <select id="opsKind" aria-label="记录类别" hidden></select>
           <input type="search" id="opsQuery" placeholder="筛选记录" hidden>
           <button id="markRead" hidden>全部已读</button></div></section>
           <div id="opsTabs"><button data-view="monitor">资源历史</button><button data-view="notifications">通知中心</button><button data-view="audit">操作审计</button></div>
           <p id="opsSummary" role="status"></p>
           <div id="opsPane"></div>
+          <div class="row" id="opsPager" hidden><small id="opsTotal"></small><button id="opsPrev">上一页</button><span id="opsPageNo"></span><button id="opsNext">下一页</button></div>
         </div>
         <div id="dockerPage" hidden>
           <section class="row">
@@ -1412,13 +1431,11 @@ SOFTWARE.
         /></label>
         <label id="targetField" hidden>目标数据盘
           <select id="diskTarget">
-            <option value="disk1">数据盘 1</option>
-            <option value="disk2">数据盘 2</option>
-            <option value="auto">首次分配到剩余空间较大的盘</option>
+
           </select>
           <small>首次分配后固定磁盘。</small>
         </label>
-        <label class="exportToggle"><input type="checkbox" id="replica" />允许手动备份到另一块盘</label>
+        <label class="exportToggle" id="replicaField"><input type="checkbox" id="replica" />允许手动备份到另一块盘</label>
         <label class="exportToggle"
           ><input type="checkbox" id="exportSMB" />通过 SMB 共享</label
         >

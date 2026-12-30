@@ -4,7 +4,7 @@ import { randomBytes, createHash } from "node:crypto";
 import fs from "node:fs";
 import { join, dirname as rootOf } from "node:path";
 import {registry, bindings, choices, stable, volumes} from "./mounts.mjs";
-import { catalog, compile, exact, requireApp as check } from "./launch.mjs";
+import { catalog, compile, exact, customImage, templateFor, requireApp as check } from "./launch.mjs";
 
 const exec = promisify(execFile);
 const hash = (doc) =>
@@ -28,6 +28,51 @@ function write(file, data) {
     fs.closeSync(dir);
   }
 }
+// This fixed program runs in the approved file service. No host paths or
+// program text are accepted from clients. Existing unclaimed folders fail closed.
+const claimDirectories=String.raw`
+import os,json,sys,stat,re,fcntl
+from pathlib import Path
+from maintenance import guard
+from volume_guard import opened,require
+q=json.loads(sys.argv[1])
+project,uid,slot=q["project"],q["uid"],q["slot"]
+require(re.fullmatch('[a-z][a-z0-9-]{0,62}',project) and re.fullmatch('[a-f0-9]{24}',uid),'bad owner')
+b=json.loads(Path('/policy/bindings.json').read_text())
+plan=json.loads(Path('/policy/shares.json').read_text())
+r=next(x for x in plan['shares'] if x['name']=='AppData')
+require(b['approvedRevision']==plan['revision'] and b.get('driver')=='direct' and
+        r['mode']=='direct' and r.get('dockerAccess')=='apps' and not r['exportSMB'] and
+        r['target']==slot and slot in b['volumes'],'unapproved app root')
+guard(b)
+root=Path('/volumes')/slot/'AppData'
+claims=Path('/work/direct-claims')
+claims.mkdir(mode=0o700,exist_ok=True)
+def ensure(parent,name,claim,create):
+    marker=claims/claim
+    owner=[uid,b['volumes'][slot]]
+    if not marker.exists():
+        require(create,'unknown owner')
+        os.mkdir(name,0o700,dir_fd=parent)
+        with marker.open('x') as f:
+            json.dump(owner,f); f.flush();os.fsync(f.fileno())
+        os.fsync(parent)
+    require(json.loads(marker.read_text())==owner,'wrong owner')
+    info=os.stat(name,dir_fd=parent,follow_symlinks=False)
+    require(stat.S_ISDIR(info.st_mode) and info.st_dev==os.fstat(parent).st_dev,'invalid directory')
+with opened(claims) as lock, opened(root) as top:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    require(os.fstat(top).st_dev==root.parent.stat().st_dev,'nested mount')
+    ensure(top,project,project,q['new'])
+    with opened(project,parent=top) as parent:
+        for item in q['items']:
+            name=item['name']
+            require(re.fullmatch('[a-z][a-z0-9-]{0,30}',name),'bad slot')
+            ensure(parent,name,project+'.'+name,item['create'])
+    os.fsync(lock)
+guard(b)
+`;
+const portsFor=s=>[s.port,...(s.extraPorts||[]).map(x=>x.port)];
 export function deployer(
   api,
   policy,
@@ -48,7 +93,7 @@ export function deployer(
     }
   // Bind a short-lived ticket to the full preview, including its new owner label.
   const previews = new Map();
-  let busy = false;
+  let busy = false, pull=null;
   const protectedName = (p) =>
     policy.protectedProjects.includes(p) ||
     p === "mini-console" ||
@@ -128,6 +173,19 @@ export function deployer(
   const fingerprint = doc=>hash(stable(doc));
   const visible = all=>registry(all, process.env.CONSOLE_PROJECT,viewRoot);
   async function prepare(t, spec, views, project, uid, previous, provision) {
+    if(spec.template==="custom" && spec.dirs.length){
+      const projectName=process.env.CONSOLE_PROJECT;
+      const files=(await list()).find(c=>c.Labels?.[composeLabel]===projectName&&
+        c.Labels?.["com.docker.compose.service"]==="files"&&c.Labels?.["mini-nas.protected"]==="true"&&
+        c.State==="running"&&/\(healthy\)/.test(c.Status));
+      const root=files?.Mounts?.find(m=>m.Type==="bind"&&m.Destination==="/volumes/"+cat.appData.slot);
+      check(root && root.Source+"/AppData"===cat.appData.path,"AppData 不可用，已拒绝空目录挂载");
+      const q={project,uid,slot:cat.appData.slot,new:provision&&!previous?.dirs?.length,
+        items:spec.dirs.map(d=>({name:d.slot,create:provision&&!previous?.dirs?.some(x=>x.slot===d.slot)}))};
+      try{
+        await exec("/usr/local/bin/docker",["exec","-w","/storage",files.Id,"python3","-B","-c",claimDirectories,JSON.stringify(q)],{timeout:8000,maxBuffer:4096});
+      }catch{check(false,"挂载归属或磁盘核验失败，已有目录不会自动接管");}
+    }
     for(const m of bindings(t,spec,views)) {
       const exists=previous?.mounts?.some(x=>x.share===m.share && x.slot===m.slot);
       const action=provision&&!exists?"create":"existing";
@@ -152,6 +210,17 @@ export function deployer(
   });
   async function perform(body) {
     exact(body, ["op", "project", "spec", "revision", "proof"]);
+    if(body.op==="pull"){
+      check(cat.enabled && cat.custom,"未开放自定义镜像");
+      exact(body.spec,["image"]);
+      const image=customImage(body.spec.image);
+      check(!pull?.running,"已有镜像下载任务");
+      const job=pull={image,running:true};
+      exec("/usr/local/bin/docker",["pull",image],{cwd:root,timeout:600000,maxBuffer:4194304,
+        env:{HOME:"/tmp",PATH:"/usr/local/bin:/usr/bin:/bin",DOCKER_HOST:"unix:///var/run/docker.sock"}})
+        .then(()=>{job.ok=true},()=>{job.ok=false}).finally(()=>{job.running=false});
+      return {started:true};
+    }
     const { op, project, spec, revision, proof } = body;
     const [all, inv] = await Promise.all([list(), inventory()]);
     const views = visible(all);
@@ -162,6 +231,9 @@ export function deployer(
     if (op === "inventory") {
       return {
         enabled: cat.enabled,
+        custom: cat.custom,
+        appFolders:!!cat.appData?.path,
+        pull:pull?{...pull}:null,
         lo: cat.lo,
         hi: cat.hi,
         prefix: cat.prefix,
@@ -203,6 +275,7 @@ export function deployer(
         ],
         images: inv.images.map((x) => ({
           tags: x.RepoTags || [],
+          refs:(x.RepoDigests||[]).filter(ref=>{try{customImage(ref,true);return true}catch{return false}}),
           size: x.Size,
           id: x.Id.slice(7, 19),
         })),
@@ -252,7 +325,7 @@ export function deployer(
     if(retiring)check(!spec,"不可在清理操作中修改模板");
     const doc = retiring ? null : compile(cat,draft,uid,views),
       p = retiring ? existing.project : doc.name,
-      t = cat.templates.find((x) => x.id === draft.template);
+      t = retiring ? null : templateFor(cat,draft);
     check(
       !protectedName(p) && !policy.protectedProjects.includes(draft.name),
       "项目名称受保护",
@@ -317,6 +390,7 @@ export function deployer(
         );
         if (net) await api("DELETE", "/networks/" + net.Id).catch(() => {});
       } else {
+        if(op!=="stop" && r.spec.dirs?.length)await prepare(t,draft,views,p,uid,r.spec,false);
         if (op!=="stop" && r.spec.mounts?.length) {
           check(fingerprint(doc)===r.digest,"挂载配置已更改");
           await prepare(t,draft,views,p,uid,r.spec,false);
@@ -331,7 +405,9 @@ export function deployer(
       }
       return { project: p };
     }
-    check(available(t), "Mac 上还没有此镜像，下载后才能创建");
+    check(draft.template==="custom"?inv.images.some(i=>i.RepoDigests?.includes(t.image)):available(t),
+      "Mac 上还没有此镜像，下载后才能创建");
+    const wanted=portsFor(draft);
     check(
       !all.some(
         (c) =>
@@ -342,7 +418,7 @@ export function deployer(
     );
     check(
       ![...records.values()].some(
-        (x) => !x.removed && x.project !== p && x.spec.port === draft.port,
+        (x) => !x.removed && x.project !== p && portsFor(x.spec).some(n=>wanted.includes(n)),
       ),
       "端口已分配给其他应用",
     );
@@ -415,13 +491,12 @@ export function deployer(
           !/unhealthy|restarting/.test(fresh.Status),
         "启动检查失败",
       );
-      const rule = v.services.app.ports[0];
-      check(
+      for(const rule of v.services.app.ports)check(
         fresh.Ports.some(
           (p) =>
             p.IP === rule.host_ip &&
             p.PublicPort === Number(rule.published) &&
-            p.PrivatePort === rule.target,
+            p.PrivatePort === rule.target && p.Type===rule.protocol,
         ),
         "端口映射未生效",
       );

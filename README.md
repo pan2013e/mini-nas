@@ -351,3 +351,9 @@ SWING=1 EARLY=1 FIXED_HEIGHT=1440 ROUNDS=13 node scripts/check-network.mjs "$bun
 只改 Swift 且 Go 源码和构建版本没有变化时，可用 `MINI_REUSE_RTC=1 host/install-media.sh` 复用本机已经过同一专用签名身份核验的 rtc。首次安装和 Go 代码变更应使用完整构建。更新会断开当前媒体会话，macOS 是否继续认可屏幕录制授权由系统决定。
 
 服务故障隔离由 `python3 scripts/check-isolation.py` 在一次性项目验证。网页使用独立网络和静态存活检查，API 通过 Unix socket 访问无网络的 broker、accounts 和可选 vault。容器清单调用总时限 2.4 秒，Docker 不可用时显示降级状态。代理或账号服务不可用时对应的写操作失败关闭，其他已运行应用不随之停止。API 停止会中断桌面、登录和管理调用，反代、域名解析、Docker 引擎与宿主机仍是不同范围的共同故障点。自动重启策略不等于自动修复健康检查失败。
+
+## 触摸屏远程桌面
+
+直触模式下，轻点单击、单指滑动滚动、长按后移动拖放、长按松开或双指轻点右击。双指捏合缩放本地画面，放大后双指可平移。指针模式用单指移动鼠标、双指滚动。选择保存在当前浏览器。
+
+已安装并授权新版 Mini NAS Input 时，触摸滚动经当前已认证桌面连接交给 macOS 按像素处理。助手不支持时自动使用 VNC 滚轮。不会向应用注入系统多点触摸。升级助手请沿用原签名和 `host/install-input.sh`，安装后检查辅助功能权限。

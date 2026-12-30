@@ -20,6 +20,9 @@ CORE = [
     ('Chrome 远程桌面进程','远程桌面','remoting_me2me_host','远程桌面工作进程'),
 ]
 NAMED = {
+    'dev.local.immich-accelerator-ml':('Immich · 机器学习','应用与维护','常驻','Apple Silicon 原生推理'),
+    'dev.local.immich-accelerator-worker':('Immich · 媒体处理','应用与维护','常驻','缩略图与视频转码'),
+    'dev.local.mini-nas-live':('网卡与目录统计','网络与监控','常驻','网卡速率与按需目录统计'),
     'com.apple.screensharing':('屏幕共享 / VNC','远程桌面','按需','TCP 5900'),
     'com.openssh.sshd':('SSH / SFTP','系统服务','按需','远程登录'),
     'com.apple.AEServer':('Remote Apple Events','系统服务','按需','远程 Apple 事件'),
@@ -38,7 +41,7 @@ NAMED = {
     'io.mutagen.mutagen':('Mutagen','网络与监控','常驻','本机访问转发'),
     'com.p5sys.jump.connect.service':('Jump Desktop Connect','远程桌面','常驻','远程访问服务'),
     'org.chromium.chromoting':('Chrome 远程桌面','远程桌面','常驻','远程访问代理'),
-    'dev.local.mini-nas-storage':('文件维护','存储','定时','在线转存和手动备份请求'),
+    'dev.local.mini-nas-storage':('文件维护','存储','定时','共享策略、故障恢复与手动备份'),
 }
 
 

@@ -11,14 +11,15 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument("--metrics", action="store_true")
 parser.add_argument("--health", action="store_true")
+parser.add_argument("--live", action="store_true", help="network rates and on-demand share size")
 parser.add_argument("--storage", action="store_true")
 parser.add_argument("--web-storage", action="store_true",help="apply confirmed web share proposals via the local controller")
 parser.add_argument("--tailscale", action="store_true")
 parser.add_argument("--dry-run", action="store_true")
 parser.add_argument("--remove", action="store_true")
 args = parser.parse_args()
-if not (args.metrics or args.health or args.storage or args.web_storage):
-    parser.error("Select --metrics, --health, --storage or --web-storage")
+if not (args.live or args.metrics or args.health or args.storage or args.web_storage):
+    parser.error("Select --live, --metrics, --health, --storage or --web-storage")
 domain = f"gui/{os.getuid()}"
 tools = [str(root / "bin"), "/opt/homebrew/bin", "/usr/local/bin",
          "/Applications/OrbStack.app/Contents/MacOS/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -34,7 +35,7 @@ if args.web_storage and not args.dry_run and not args.remove:
     inbox.mkdir(mode=0o700,exist_ok=True)
     if inbox.is_symlink():raise SystemExit('invalid storage inbox')
 
-for name, enabled in [("sample", args.metrics), ("health", args.health),
+for name, enabled in [("live",args.live), ("sample", args.metrics), ("health", args.health),
                       ("storage", args.storage or args.web_storage)]:
     if not enabled:
         continue
@@ -61,6 +62,9 @@ for name, enabled in [("sample", args.metrics), ("health", args.health),
                    ProcessType="Background", EnvironmentVariables=env)
         if name=="storage" and args.web_storage:
             job.update(WatchPaths=[str(root/'data/share-apply')],StartInterval=15,ThrottleInterval=2)
+        if name=="live":
+            job.pop("StartInterval")
+            job.update(KeepAlive=True,ThrottleInterval=10)
         path.write_bytes(plistlib.dumps(job))
         subprocess.run(["plutil", "-lint", str(path)], check=True)
     if args.dry_run:

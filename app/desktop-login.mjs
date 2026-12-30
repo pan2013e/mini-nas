@@ -79,7 +79,7 @@ export class DesktopLogin {
   }
 }
 
-// Only ordered text controls use the native helper. The binary RFB transport
+// Only ordered text and pixel scroll controls use the native helper. The binary RFB transport
 // must stay usable during the handshake. Authorization belongs to this socket.
 export async function orderedInput(ws, active, invoke, cmd) {
   const allowed = () => ws.readyState === 1 &&
@@ -87,7 +87,7 @@ export async function orderedInput(ws, active, invoke, cmd) {
   if (!allowed()) throw Error("Desktop login required");
   let reply;
   try {
-    reply = await invoke({ op: cmd.op, text: cmd.text });
+    reply = await invoke(cmd.op==="scroll"?{op:"scroll",dx:cmd.dx,dy:cmd.dy}:{ op: cmd.op, text: cmd.text });
   } catch {
     reply = null;
   }

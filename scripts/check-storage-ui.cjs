@@ -48,11 +48,11 @@ const path = require("node:path");
             last: 1,
           },
         ],
-        ram: 16e9,
-        used: 1e9,
+        chip:"Apple M4", cores:10, cpu:.18, gpu:.12, watts:12.8, cpuTemp:45.2, gpuTemp:42.3, ram: 16*2**30,
+        used: 7*2**30,
         storage: {
           slots: {
-            disk1: { online: true, free: 28 * 2 ** 30, size: 32 * 2 ** 30 },
+            disk1: { physical:"disk4",online: true, free: 2000 * 2 ** 30, size: 2794 * 2 ** 30 },
           },
           disks: [
             {
@@ -108,7 +108,10 @@ const path = require("node:path");
         smb: false,
         network: { hosts: [] },
         up: 1,
-        disks: [],
+        disks: [{kind:"system",name:"内置 SSD",total:230*2**30,free:80*2**30}],
+        notifications:{unread:2,counts:{warning:1}},
+        links:{interfaces:[{name:"en0",rx:77123456,tx:9123456,mbps:1000}]},
+        dashboard:{trend:Array.from({length:60},(_,i)=>Object.fromEntries(["cpu","ram","temp","gpu","gpuTemp","watts","rx","tx","disk","reads","writes","running"].map((key,j)=>[key,30+Math.sin(i*.22+j)*12+i%4*3]).concat([["at",Date.now()-(59-i)*60000]])))},
         shortcuts: [],
         memory: 1,
         ram: 16e9,
@@ -119,6 +122,15 @@ const path = require("node:path");
         if (u.origin !== "https://storage.test") return r.abort();
         const key = u.pathname.slice(1);
         if (r.request().method() === "POST") {
+          if(key==="dashboard/layout"){
+            status.dashboard.layout=r.request().postDataJSON().layout;
+            return r.fulfill({json:status.dashboard});
+          }
+          if(key==="operations")return r.fulfill({json:{summary:status.notifications,active:[{level:"warning",title:"代理出口探测异常",since:Date.now()}],
+            notices:Array.from({length:32},(_,i)=>({at:Date.now()-i*60000,title:"存储检查 "+i,level:"warning",read:i>1,state:i%2?"resolved":"alert"})),
+            events:Array.from({length:34},(_,i)=>({at:Date.now()-i*60000,action:i%3?"login":"screen",ok:i%4!==0})),history:[],step:1}});
+          if(key==="files/usage")return r.fulfill({json:{report:null}});
+          if(key==="files/measure")return r.fulfill({json:{report:{name:r.request().postDataJSON().name,revision:plan.revision,at:Date.now()/1000,status:"done",bytes:65536,files:5,dirs:2}}});
           if (key==="settings" || key==="settings/save"){
             if (key==="settings/save"){
               const body=r.request().postDataJSON();
@@ -137,8 +149,8 @@ const path = require("node:path");
               mountPreview=b.spec;
               return r.fulfill({json:{compose:{name:"example-demo"},proof:"preview"}});
             }
-            return r.fulfill({json:{enabled:true,lo:20000,hi:30000,prefix:"example",addresses:{local:"127.0.0.1"},
-              ports:[],images:[],networks:[],records:[],volumes:[{name:"dbvol",native:true,location:"/var/lib/docker/volumes/dbvol/_data",users:[{container:"db",target:"/data",access:"rw"}]}],
+            return r.fulfill({json:{enabled:true,custom:true,appFolders:true,lo:20000,hi:30000,prefix:"example",addresses:{local:"127.0.0.1"},
+              ports:[],images:[{tags:["alpine:latest"],refs:["alpine@sha256:"+"a".repeat(64)],size:1024}],networks:[],records:[],volumes:[{name:"dbvol",native:true,location:"/var/lib/docker/volumes/dbvol/_data",users:[{container:"db",target:"/data",access:"rw"}]}],
               shares:[{name:"Photos",access:"ro"},{name:"AppData",access:"apps"}],
               templates:[{id:"static",title:"NGINX",port:80,image:"nginx@sha256:0123456789abcdef",ready:true,
                 mountable:true,volume:"/usr/share/nginx/html",mountTargets:[{slot:"data",target:"/usr/share/nginx/html",readonly:true}]}]}});
@@ -206,15 +218,22 @@ const path = require("node:path");
       assert.match(await page.innerText("#driveList"), /26–32/);
       Object.assign(check, { phase: "PASS", resumed: true, state: "review", reviewed: true, percent: 100, done: check.total });
       await page.reload();
-      await page.waitForSelector("#verifyPanel");
-      assert.equal(await page.textContent("#verifyTitle"), "全盘校验已复核");
-      assert.equal(await page.textContent("#verifyTip"), "");
+      await page.waitForSelector("#driveList .driveLine");
+      assert(await page.isHidden("#verifyPanel"));
+      assert(!/disk4/.test(await page.innerText("#driveList")));
+      await page.click("#new");
+      assert.equal(await page.locator("#diskTarget option").count(),1);
+      assert(await page.isHidden("#replica"));
+      await page.click("#cancel");
+      host.storage.slots.disk3={physical:"disk8",online:true,free:300e9,size:800e9};
+      await page.reload();
+      await page.waitForSelector("#driveList .driveLine");
       await page.click("#new");
       await page.check("#replica");
       await page.selectOption("#diskTarget", "auto");
       await page.click("#name");
       await page.fill("#name", "家庭照片");
-      await page.selectOption("#diskTarget", "disk2");
+      await page.selectOption("#diskTarget", "disk3");
       assert(await page.isVisible("#targetField"));
       assert.equal(await page.locator("#mode,#allocated,#threshold,#cacheGiB").count(),0);
       await page.check("#exportSMB");
@@ -222,10 +241,30 @@ const path = require("node:path");
       await page.uncheck("#exportSMB");
       await page.click("#edit .primary");
       await page.waitForSelector("#policies .shareRow");
-      assert.match(await page.innerText("#policies"), /数据盘 2/);
+      assert.match(await page.innerText("#policies"), /数据盘 3/);
       assert.equal(plan.shares[0].replica, true);
       assert.equal(plan.shares[0].exportSMB, false);
-      assert.equal(plan.shares[0].target, "disk2");
+      assert.equal(plan.shares[0].target,"disk3");
+      await page.click(".measureShare");await page.waitForFunction(()=>document.querySelector(".measureShare").textContent.includes("64 KiB"));
+      await page.click("#home");
+      assert.match(await page.innerText("#netLinks"),/1 Gbps/);
+      assert.match(await page.innerText("#disks"),/数据盘 1/);
+      if(process.env.NAS_SHOTS)await page.screenshot({path:path.join(process.env.NAS_SHOTS,"home"+width+".png"),fullPage:true});
+      await page.click("#editHome");
+      await page.uncheck('#metricChoices input[value="cpu"]');
+      await page.check('#metricChoices input[value="running"]');
+      await page.click("#homeForm .primary");
+      await page.waitForFunction(()=>document.querySelector("#sensors").innerText.includes("运行中容器"));
+      await page.click("#opsTab");
+      await page.waitForURL("https://storage.test/notifications");
+      await page.waitForSelector("#opsNext");
+      await page.click("#opsNext");assert.equal(await page.innerText("#opsPageNo"),"2 / 3");
+      await page.selectOption("#opsKind","unread");assert.equal(await page.innerText("#opsPageNo"),"1 / 1");
+      await page.click('[data-view="audit"]');
+      await page.selectOption("#opsKind","all");await page.click("#opsNext");
+      assert.equal(await page.innerText("#opsPageNo"),"2 / 3");
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.click("#shareTab");
       if (process.env.CAPTURE_DIR)
         await page.screenshot({
           path: path.join(process.env.CAPTURE_DIR, width + ".png"),
@@ -264,9 +303,18 @@ const path = require("node:path");
       assert.equal(status.ui.portal[2].url,"https://bt.example.test/");
       await page.click("#dockerTab");
       await page.click("#appCreate");
+      await page.selectOption('.launchForm [name=template]',"custom");
+      await page.selectOption('.customConfig [name=image]',{index:1});
+      await page.fill('.launchForm [name=name]',"scratch");
+      await page.locator(".customConfig .mountHead button").last().click();
+      await page.fill(".customConfig [data-key=slot]","config");
+      await page.fill(".customConfig [data-key=target]","/config");
+      assert(await page.locator("#appSheet").evaluate(x=>x.scrollWidth<=x.clientWidth+1));
+      if(process.env.NAS_SHOTS)await page.screenshot({path:path.join(process.env.NAS_SHOTS,"create"+width+".png")});
+      await page.click("#sheetClose");await page.click("#appCreate");
       await page.fill('.launchForm [name=name]',"demo");
-      await page.click(".mountHead button");
-      await page.click(".mountHead button");
+      await page.click(".appStorage .mountHead button");
+      await page.click(".appStorage .mountHead button");
       const second=page.locator(".mountRow").nth(1);
       await second.locator("select").first().selectOption("AppData");
       await second.locator("input").fill("config");

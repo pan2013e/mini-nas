@@ -140,8 +140,8 @@ def provision(obj,install):
     if host['clipboard']:run('./host/install-clipboard.sh')
     if host['directInput']:run('./host/install-input.sh')
     if host['media']:run('./host/install-media.sh')
-    if host['metrics'] or host['health']:
-        run('python3','host/install-stats.py',*[flag for k,flag in [('metrics','--metrics'),('health','--health'),('checkTailnet','--tailscale')] if host[k]])
+    if host['metrics'] or host['health'] or host['live']:
+        run('python3','host/install-stats.py',*[flag for k,flag in [('live','--live'),('metrics','--metrics'),('health','--health'),('checkTailnet','--tailscale')] if host[k]])
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser()

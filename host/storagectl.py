@@ -15,7 +15,7 @@ from storage_start import admission, check_roots, remember, resume
 import subprocess
 import sys
 import uuid
-from drive_state import ROOT, SLOTS, atomic, info, inspect, bound
+from drive_state import ROOT, valid_slot, parse_slot, atomic, info, inspect, bound
 
 CONFIG = ROOT/'local/storage.json'
 PLAN = ROOT/'data/shares.json'
@@ -98,14 +98,14 @@ def place(rows, available, pinned):
         if target=='auto':
             target=pinned.get(key,{}).get('target')
             if target is None:
-                candidates=[k for k in ('disk1','disk2') if available.get(k,{}).get('online')]
+                candidates=[k for k in sorted(available, key=lambda x:(len(x),x)) if valid_slot(k) and available.get(k,{}).get('online')]
                 require(candidates,'no data volume')
                 target=max(candidates,key=lambda k:available[k]['free'])
-        require(target in SLOTS,'invalid slot')
+        require(valid_slot(target) and target in available,'invalid slot')
         row['target']=target
         second=None
         if row.get('replica'):
-            choices=[k for k in ('disk1','disk2') if k!=target and available.get(k,{}).get('online')]
+            choices=[k for k in sorted(available, key=lambda x:(len(x),x)) if valid_slot(k) and k!=target and available.get(k,{}).get('online')]
             require(choices,'independent backup disk required')
             second=pinned.get(key,{}).get('secondary') or max(choices,key=lambda k:available[k]['free'])
             require(second in choices,'secondary unavailable')
@@ -279,7 +279,7 @@ def cli():
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest='action',required=True)
     bindcmd=sub.add_parser('bind')
-    bindcmd.add_argument('slot',choices=SLOTS)
+    bindcmd.add_argument('slot',type=parse_slot)
     bindcmd.add_argument('path')
     bindcmd.add_argument('uuid')
     for k in ['status','start','stop','recover','tick','apply-web','serve-web']:sub.add_parser(k)
@@ -287,7 +287,7 @@ def cli():
     sub.add_parser('backup').add_argument('--name')
     for k in ['versions','restore']:
         cmd=sub.add_parser(k)
-        cmd.add_argument('slot',choices=SLOTS[:2])
+        cmd.add_argument('slot',type=parse_slot)
         if k=='restore':cmd.add_argument('snapshot')
     args=parser.parse_args()
     cfg=read(CONFIG) if CONFIG.exists() else {}
@@ -395,8 +395,8 @@ def cli():
         return
     if action=='tick':
         if cfg.get('autoRecover') is True and any(r['exportSMB'] for r in rows):
-            verify()
             def guarded_start():
+                verify()
                 # Do not create vanished folders or erase ambiguous copies.
                 worker('verify-ready')
                 start()

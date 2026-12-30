@@ -88,7 +88,7 @@ export function validate(rows) {
     check(mode === "direct", "仅支持直接写入数据盘。");
     const target = r.target ?? "disk1";
     check(
-      ["disk1", "disk2", "auto"].includes(target),
+      target === "auto" || (typeof target === "string" && /^disk[1-9][0-9]*$/.test(target)),
       "目标数据盘无效",
     );
     check(
@@ -127,9 +127,7 @@ export function propose(data, members = []) {
       ...data,
       target:
         data.target ??
-        (["auto", "disk2"].includes(rows[i]?.target)
-          ? rows[i].target
-          : "disk1"),
+        rows[i]?.target ?? "disk1",
       dockerAccess: rows[i]?.dockerAccess ?? "",
       replica: data.replica ?? rows[i]?.replica ?? false,
       minFreeGiB: data.minFreeGiB ?? rows[i]?.minFreeGiB ?? 0,

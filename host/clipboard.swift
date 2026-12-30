@@ -1,4 +1,4 @@
-// A request-driven, text-only bridge. No network listener, clipboard watcher,
+// A request-driven, input and text bridge. No network listener, clipboard watcher,
 // background reads or shell commands. The staging mode uses a private pasteboard.
 import AppKit
 import CryptoKit
@@ -11,6 +11,8 @@ import ApplicationServices
 struct Request: Decodable {
     let op: String
     let time: Double
+    let dx: Int?
+    let dy: Int?
     let text: String?
     let change: Int?
 }
@@ -20,6 +22,7 @@ struct Response: Encodable {
     var error: String? = nil
     var cursor: String? = nil
     var authorized: Bool? = nil
+    var pixelScroll: Bool? = nil
     var chinese: Bool? = nil
 }
 enum BridgeError: Error { case invalid }
@@ -145,7 +148,17 @@ func perform(_ req:Request) -> Response {
     case "cursor":
         return Response(cursor:cursorHint())
     case "inputStatus":
-        return Response(authorized:inputEnabled && (testing || CGPreflightPostEventAccess()), chinese:chineseLayout())
+        return Response(authorized:inputEnabled && (testing || CGPreflightPostEventAccess()), pixelScroll:inputEnabled, chinese:chineseLayout())
+    case "scroll":
+        // No raw event types, targets or button state can be specified.
+        guard inputEnabled, testing || CGPreflightPostEventAccess(),
+              abs(Date().timeIntervalSince1970-req.time)<0.25,
+              let dx=req.dx,let dy=req.dy,(-512...512).contains(dx),(-512...512).contains(dy),
+              let event=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,
+                                wheel1:Int32(dy),wheel2:Int32(dx),wheel3:0)
+        else { return Response(authorized:false) }
+        if !testing {event.post(tap:.cghidEventTap)}
+        return Response(authorized:true)
     case "type", "punctuation":
         let zh = req.op == "punctuation"
         if zh && !chineseLayout() { return Response(chinese:false) }

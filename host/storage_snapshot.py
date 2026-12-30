@@ -47,7 +47,7 @@ def reviewed(check, cfg, slots, hashes):
     if not isinstance(note,dict) or not check or check.get('state')!='review':
         return False
     slot = note.get('slot')
-    return (slot in ('disk1','disk2') and slots.get(slot,{}).get('online') is True
+    return (isinstance(slot,str) and re.fullmatch(r'disk[1-9][0-9]*',slot) and slots.get(slot,{}).get('online') is True
             and note.get('uuid') == cfg['bindings'][slot]['uuid']
             and note.get('job') == cfg.get('verificationJob') == cfg.get('verificationResume')
             and note.get('completedAt') == check['at'] and note.get('bytes') == check['total']
@@ -131,7 +131,7 @@ def snapshot():
     except (OSError, ValueError, AttributeError, TypeError):
         pass
     try:
-        from drive_state import bound, health
+        from drive_state import bound, health, busy_disks
         volumes = cfg.get('bindings', {})
         slots = bound(volumes)
         result['slots'] = slots
@@ -140,10 +140,16 @@ def snapshot():
         if reviewed(result['check'], cfg, slots, hashes):
             result['check']['reviewed'] = True
         if result['disks']:
-            health(result['disks'], cfg)
+            health(result['disks'], cfg, active=busy_disks())
         if volumes:
             from storage_jobs import task_state
             result['tasks']=task_state(ROOT, guard)
+            policy=ROOT/'storage-runtime/policy'
+            b=json.loads((policy/'bindings.json').read_text())
+            if b['planHash']==guard.get('planHash'):
+                plan=json.loads((policy/'shares.json').read_text())
+                if plan['revision']==b['approvedRevision']:
+                    result['placement']={r['name']:r['target'] for r in plan['shares']}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError, plistlib.InvalidFileException):
         pass
     return result

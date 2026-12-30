@@ -1,6 +1,7 @@
 import { restartNames } from "/projects.mjs";
 const titles = {
   login: "管理登录",
+  layout: "调整首页布局",
   logout: "退出登录",
   password: "修改管理员密码",
   settings: "保存设置",
@@ -32,6 +33,8 @@ const format = (v, unit) =>
     ? v.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) + " " + unit
     : "—";
 export function operations({ $, el, api, put, navigate, stepUp }) {
+  let page=1;
+  const pageSize=15;
   let data,
     kind = "monitor",
     version = 0;
@@ -49,6 +52,8 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     ["gpu", "GPU", "%"],
     ["gpuTemp", "GPU 温度", "°C"],
     ["watts", "系统功耗", "W"],
+    ["swap", "交换空间", "GiB"],
+    ["fan", "风扇转速", "rpm"],
     ["rx", "网络接收", "MiB/s"],
     ["tx", "网络发送", "MiB/s"],
     ["disk", "内置 SSD 已用", "%"],
@@ -159,6 +164,14 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     $("opsLevel").hidden = kind !== "notifications";
     $("markRead").hidden = kind !== "notifications";
     $("opsQuery").hidden = monitor;
+    $("opsKind").hidden = monitor;
+    $("opsPager").hidden = monitor;
+    if(!monitor && $("opsKind").dataset.kind!==kind){
+      const filters=kind==="notifications"?{all:"全部通知",unread:"只看未读",alarm:"告警变化",resolved:"已恢复",security:"安全与提醒"}:
+        {key:"重要操作",all:"全部记录",failed:"只看失败",access:"身份与安全",system:"系统管理",desktop:"远程桌面"};
+      $("opsKind").replaceChildren(...Object.entries(filters).map(([key,text])=>new Option(text,key)));
+      $("opsKind").dataset.kind=kind;
+    }
   }
   function draw() {
     if (!data) return;
@@ -179,82 +192,66 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       return;
     }
     const notifications = kind === "notifications";
-    const source = notifications ? data.notices : data.events;
-    put(
-      "opsSummary",
-      notifications
-        ? Object.entries(levels)
-            .map(([k, label]) => label + " " + data.summary.counts[k])
-            .join(" · ") +
-            " · " +
-            data.summary.unread +
-            " 条未读"
-        : "最近 500 条",
-    );
-    const selected = $("opsLevel").value;
-    if (notifications) {
-      const banner = el("div", "", "openAlerts");
-      for (const incident of data.active) {
-        if (selected && incident.level !== selected) continue;
-        const tag = el("span", levels[incident.level], "opLevel");
-        tag.dataset.level = incident.level;
-        const item = el("div", "", "opRow");
-        item.append(
-          el("time", when(incident.since)),
-          el("b", incident.title),
-          tag,
-        );
-        banner.append(item);
-      }
-      if (banner.children.length) pane.append(el("h3", "当前状态"), banner);
-      pane.append(el("h3", "通知历史"));
+    const source=notifications?data.notices:data.events;
+    const query=$("opsQuery").value.trim().toLowerCase();
+    const filter=$("opsKind").value,level=$("opsLevel").value;
+    put("opsSummary",notifications?
+      "当前告警 "+data.active.length+" 项　·　未读 "+data.summary.unread+" 条":
+      filter==="key"?"显示登录、安全与系统变更。桌面连接和已读操作可在全部记录中查看。":"保留最近 500 条操作记录");
+    function entry(time,title,status,tone,unread=false){
+      const line=el("div","","opRow");
+      const chip=el("span",status,"opLevel");chip.dataset.level=tone;
+      const label=el("b",title);
+      if(unread){label.prepend(el("span","未读","opUnread"));line.classList.add("opNew")}
+      line.append(el("time",when(time)),label,chip);
+      return line;
     }
-    const query = $("opsQuery").value.trim().toLowerCase();
-    let count = 0;
-    for (const v of source) {
-      if (notifications && selected && v.level !== selected) continue;
-      const label = notifications
-        ? v.title
-        : (titles[v.action] || v.action) +
-          (v.target ? " · " + v.target : "") +
-          (v.times ? " × " + v.times : "");
-      const state = notifications
-        ? {
-            alert: levels[v.level],
-            resolved: "已恢复",
-            security: "提示",
-            escalated: "升级 · " + levels[v.level],
-            reduced: "降级 · " + levels[v.level],
-            updated: levels[v.level],
-          }[v.state]
-        : v.ok
-          ? "成功"
-          : "失败";
-      if (!(label + state + when(v.at)).toLowerCase().includes(query)) continue;
-      const line = el("div", "", "opRow");
-      line.append(
-        el("time", when(v.at)),
-        el("b", label),
-        el(
-          "span",
-          (notifications && !v.read ? "● " : "") + state,
-          v.ok === false || v.state === "alert" ? "stopped" : "good",
-        ),
-      );
-      if (notifications && v.state !== "resolved") {
-        line.lastElementChild.className = "opLevel";
-        line.lastElementChild.dataset.level = v.level;
+    if(notifications){
+      const banner=el("div","","openAlerts");
+      for(const v of data.active){
+        if(level&&level!==v.level)continue;
+        if(query&&!v.title.toLowerCase().includes(query))continue;
+        banner.append(entry(v.since,v.title,levels[v.level],v.level));
       }
-      count++;
-      pane.append(line);
+      if(banner.childElementCount)pane.append(el("h3","当前告警"),banner);
+      pane.append(el("h3","通知历史"));
     }
-    if (!count)
-      pane.append(el("p", query || selected ? "没有匹配的记录" : "暂无记录"));
+    const list=[];
+    for(const v of source){
+      let status,tone,title;
+      if(notifications){
+        const category=v.state==="resolved"?"resolved":["security","completed"].includes(v.state)?"security":"alarm";
+        if(level&&v.level!==level)continue;
+        if(filter==="unread"?v.read:filter!=="all"&&filter!==category)continue;
+        status=({alert:levels[v.level],resolved:"已恢复",security:"安全",completed:"已完成",escalated:"升级",reduced:"降级",updated:"更新"})[v.state]||"提示";
+        tone=category==="resolved"?"ok":v.level;title=v.title;
+      }else{
+        const category=["mac","screen","sound","mic","display"].includes(v.action)?"desktop":
+          ["password","login","logout","enroll","revoke","key"].includes(v.action)?"access":"system";
+        if(filter==="key"?(category==="desktop"||v.action==="seen"):
+          filter==="failed"?v.ok:filter!=="all"&&filter!==category)continue;
+        status=v.ok?"成功":"失败";tone=v.ok?"quiet":"critical";
+        title=(titles[v.action]||v.action)+(v.target?" · "+v.target:"")+(v.times?" × "+v.times:"");
+      }
+      if(!(title+" "+status+" "+when(v.at)+" "+(v.key||"")).toLowerCase().includes(query))continue;
+      list.push({v,title,status,tone});
+    }
+    const pages=Math.max(1,Math.ceil(list.length/pageSize));
+    page=Math.min(pages,Math.max(1,page));
+    for(const {v,title,status,tone} of list.slice((page-1)*pageSize,page*pageSize))
+      pane.append(entry(v.at,title,status,tone,notifications&&!v.read));
+    if(!list.length)pane.append(el("p","当前筛选条件下暂无记录"));
+    put("opsTotal","共 "+list.length+" 条");
+    put("opsPageNo",page+" / "+pages);
+    $("opsPrev").disabled=page===1;
+    $("opsNext").disabled=page===pages;
   }
   async function show(view) {
     const gen = ++version;
     if (kind !== view) {
       data = null;
+      page=1;
+      $("opsLevel").value="";
       put("opsQuery", "");
       $("opsQuery").value = "";
       pane.replaceChildren();
@@ -278,9 +275,14 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
       if(gen===version)put("opsSummary", e.message);
     }
   }
-  $("opsQuery").oninput = draw;
+  function resetPage(){page=1;draw()}
+  $("opsQuery").oninput = resetPage;
+  $("opsKind").onchange = resetPage;
+  for(const [id,delta] of [["opsPrev",-1],["opsNext",1]])$(id).onclick=()=>{
+    page+=delta;draw();$("opsSummary").scrollIntoView({block:"nearest"});
+  };
   $("opsHours").onchange = () => show(kind);
-  $("opsLevel").onchange = draw;
+  $("opsLevel").onchange = resetPage;
   $("markRead").onclick = async () => {
     const button=$("markRead");
     if(button.disabled)return;
@@ -365,5 +367,5 @@ export function operations({ $, el, api, put, navigate, stepUp }) {
     serial++;
     $("info").replaceChildren();
   });
-  return { show, badge, details };
+  return { show, badge, details, fields, titles };
 }

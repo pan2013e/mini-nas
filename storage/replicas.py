@@ -13,7 +13,7 @@ class Replicas:
         require(self.key.is_file() and self.key.stat().st_size >= 32, 'missing replica key')
 
     def volume(self, slot):
-        require(slot in ('disk1','disk2'), 'unknown slot')
+        require(re.fullmatch(r'disk[1-9][0-9]*',slot) and slot in self.volumes, 'unknown slot')
         path = self.base / slot
         with opened(path) as fd:
             mounted(fd, self.volumes[slot])
@@ -32,7 +32,7 @@ class Replicas:
         slots = [row['target']]
         require(row['mode']=='direct','expected direct storage')
         second = row['secondary']
-        require(second in ('disk1','disk2') and second not in slots and
+        require(re.fullmatch(r'disk[1-9][0-9]*',second) and second in self.volumes and second not in slots and
                 len(set(self.volumes.values()))==len(self.volumes), 'replica must be independent')
         sources = [self.volume(s)/name for s in slots]
         require(all(p.is_dir() and not p.is_symlink() for p in sources), 'missing source')

@@ -111,6 +111,8 @@ export function catalog(cfg, env) {
   }
   return {
     enabled: cfg.enabled === true,
+    custom: cfg.custom === true,
+    appData: cfg.appData,
     prefix,
     lo,
     hi,
@@ -127,6 +129,70 @@ export function exact(obj, keys) {
     "包含未获准的配置项",
   );
 }
+export function customImage(ref, pinned=false) {
+  requireApp(typeof ref==="string" && ref.length<=220 &&
+    /^(?:(?:docker\.io|ghcr\.io|lscr\.io|quay\.io)\/)?[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}|@sha256:[a-f0-9]{64})$/.test(ref),
+    "请指定镜像和版本标签或 SHA256 摘要");
+  const first=ref.split("/")[0];
+  requireApp(first!=="localhost","不允许本机仓库");
+  if(ref.includes("/")&&first.includes("."))requireApp(["docker.io","ghcr.io","lscr.io","quay.io"].includes(first),"不支持该仓库");
+  if(pinned)requireApp(digest.test(ref),"请先拉取镜像并选择固定摘要");
+  return ref;
+}
+
+export function templateFor(cat,s) {
+  if(s.template!=="custom")return cat.templates.find(t=>t.id===s.template);
+  requireApp(cat.custom,"主机未开放自定义部署");
+  const {image,target,user}=s;
+  customImage(image,true);
+  requireApp(Number.isInteger(target)&&target>=1&&target<=65535,"容器端口无效");
+  requireApp(typeof user==="string"&&/^[1-9]\d{0,5}:[1-9]\d{0,5}$/.test(user),"请使用非 root 用户 UID:GID");
+  return {id:"custom",port:target,image,user};
+}
+
+function customFields(cat,s,service,project) {
+  requireApp(!s.mounts && ["tcp","udp"].includes(s.protocol),"端口协议无效");
+  requireApp(Array.isArray(s.extraPorts)&&s.extraPorts.length<=7,"最多映射 8 个端口");
+  service.ports[0].protocol=s.protocol;
+  const used=new Set([s.port]);
+  for(const p of s.extraPorts){
+    exact(p,["port","target","protocol"]);
+    requireApp(Number.isInteger(p.port)&&p.port>=cat.lo&&p.port<=cat.hi&&!used.has(p.port)&&
+      Number.isInteger(p.target)&&p.target>=1&&p.target<=65535&&["tcp","udp"].includes(p.protocol),
+      "附加端口无效、超出范围或重复");
+    used.add(p.port);
+    service.ports.push({host_ip:cat.addresses[s.scope],target:p.target,published:String(p.port),protocol:p.protocol});
+  }
+  requireApp(Array.isArray(s.variables)&&s.variables.length<=32,"环境变量上限为 32 项");
+  for(const pair of s.variables){
+    exact(pair,["key","value"]);
+    const {key,value}=pair;
+    requireApp(typeof key==="string"&&/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)&&
+      !Object.hasOwn(service.environment,key)&&!/^(__|DOCKER_|COMPOSE_|LD_|DYLD_|MINI_NAS_)|^(PATH|NODE_OPTIONS|TZ|BASH_ENV|ENV|PYTHONPATH|HOSTNAME)$/i.test(key)&&
+      !/(PASSWORD|PASSWD|TOKEN|SECRET|PRIVATE_KEY|API_KEY)/i.test(key)&&
+      typeof value==="string"&&value.length<=512&&!/[\x00-\x1f]/.test(value),"环境变量无效、重复或属于保留项。请勿填写密钥。");
+    service.environment[key]=value.replaceAll("$",()=> "$$");
+  }
+  requireApp(Array.isArray(s.dirs)&&s.dirs.length<=8,"目录最多 8 个");
+  if(!s.dirs.length)return;
+  const root=cat.appData?.path;
+  requireApp(typeof root==="string"&&/^\/Volumes\/[a-zA-Z0-9_-]+\/MiniNAS\/AppData$/.test(root)&&
+    /^disk[1-9]\d*$/.test(cat.appData.slot),"请在主机配置专用 AppData 根目录");
+  const slots=new Set(),targets=[];
+  service.volumes=s.dirs.map(m=>{
+    exact(m,["slot","target","access"]);
+    requireApp(typeof m.slot==="string"&&/^[a-z][a-z0-9-]{0,30}$/.test(m.slot)&&!slots.has(m.slot)&&
+      ["ro","rw"].includes(m.access)&&typeof m.target==="string"&&m.target.length<=150&&
+      /^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(m.target)&&
+      !/^\/(dev|proc|sys|etc|boot|bin|sbin|lib64?|run|root|tmp|usr|var\/run)(\/|$)/.test(m.target)&&
+      !targets.some(t=>t===m.target||t.startsWith(m.target+"/")||m.target.startsWith(t+"/")),
+      "目录名称、挂载位置或访问权限无效，不能使用系统路径或重叠路径");
+    targets.push(m.target);slots.add(m.slot);
+    return {type:"bind",source:root+"/"+project+"/"+m.slot,target:m.target,read_only:m.access==="ro",
+      bind:{create_host_path:false,propagation:"rprivate"}};
+  });
+}
+
 export function compile(cat, s, uid, views=[]) {
   exact(s, [
     "name",
@@ -138,12 +204,13 @@ export function compile(cat, s, uid, views=[]) {
     "restart",
     "timezone",
     "mounts",
+    ...(s?.template==="custom"?["image","target","protocol","variables","extraPorts","dirs","user"]:[]),
   ]);
   requireApp(
     typeof s.name === "string" && name.test(s.name) && !s.name.endsWith("-"),
     "名称应以小写字母开头，只含小写字母、数字和短横线，最长 31 个字符",
   );
-  const t = cat.templates.find((t) => t.id === s.template);
+  const t = templateFor(cat,s);
   requireApp(t && /^[a-f0-9]{24}$/.test(uid), "模板未获批准");
   requireApp(
     Number.isInteger(s.port) && s.port >= cat.lo && s.port <= cat.hi,
@@ -156,8 +223,10 @@ export function compile(cat, s, uid, views=[]) {
     "访问范围不可用",
   );
   requireApp(
-    [0.25, 0.5, 1, 2].includes(s.cpu) &&
-      [128, 256, 512, 1024, 2048].includes(s.memory),
+    (s.template==="custom" ?
+      Number.isFinite(s.cpu)&&s.cpu>=0.25&&s.cpu<=4&&Number.isInteger(s.cpu*4)&&
+      Number.isInteger(s.memory)&&s.memory>=64&&s.memory<=4096 :
+      [0.25, 0.5, 1, 2].includes(s.cpu) && [128, 256, 512, 1024, 2048].includes(s.memory)),
     "CPU 或内存超过限制",
   );
   requireApp(
@@ -204,6 +273,7 @@ export function compile(cat, s, uid, views=[]) {
     },
     tmpfs: ["/tmp:size=32m,mode=1777"],
   };
+  if(s.template==="custom")customFields(cat,s,service,project);
   if (t.nginx) {
     service.entrypoint = ["nginx", "-g", "daemon off;"];
     service.tmpfs.push(

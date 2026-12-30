@@ -73,3 +73,9 @@ test("drive incidents, stale verification and completion deduplicate", (t) => {
   assert.equal(ops.summary().active, 0);
   assert.equal(ops.notices.filter((n) => n.state === "completed").length, 1);
 });
+
+test("dashboard retains selected order, rejects empty or repeated cards",async()=>{
+  const {dashboardLayout}=await import("../app/operations.mjs");
+  assert.deepEqual(dashboardLayout(["net","cpu","alerts"]),["net","cpu","alerts"]);
+  for(const v of [null,[],["cpu","cpu"],["future"]])assert.throws(()=>dashboardLayout(v));
+});

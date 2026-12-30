@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+import re
 from pathlib import Path
 import subprocess
 from volume_guard import require, mounted, opened
@@ -37,7 +38,7 @@ def guard(bindings):
 
 def prepare(plan, create=True):
     for row in plan['shares']:
-        require(row['mode']=='direct' and row['target'] in ('disk1','disk2'),'invalid placement')
+        require(row['mode']=='direct' and re.fullmatch(r'disk[1-9][0-9]*',row['target']),'invalid placement')
         p=ROOT/row['target']/row['name']
         if create and not os.path.lexists(p):
             p.mkdir(mode=0o700)
