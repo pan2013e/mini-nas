@@ -769,6 +769,45 @@ try {
         );
         console.log("touch layout", width, dims);
         await preview(width);
+        if(width>height){
+          const full=page.locator("#full");
+          await full.tap();
+          await page.waitForFunction(()=>document.fullscreenElement===document.getElementById("viewer"));
+          assert.equal(await full.getAttribute("aria-pressed"),"true");
+          assert(await dock.isVisible());
+          await full.tap();
+          await page.waitForFunction(()=>!document.fullscreenElement);
+          assert.equal(await full.getAttribute("aria-pressed"),"false");
+          // Safari without element fullscreen should explain the limitation,
+          // never replace the interactive viewer with a native video player.
+          await page.evaluate(()=>{
+            Object.defineProperty(document,"fullscreenEnabled",{configurable:true,value:false});
+            Object.defineProperty(document,"webkitFullscreenEnabled",{configurable:true,value:false});
+          });
+          await full.tap();
+          assert.match(await page.innerText("#touchNote"),/不支持网页全屏/);
+          await page.evaluate(()=>{
+            // Model a WebKit-only browser, including asynchronous state events.
+            Object.defineProperty(document,"webkitFullscreenElement",{configurable:true,writable:true,value:null});
+            Object.defineProperty(document,"webkitFullscreenEnabled",{configurable:true,value:true});
+            const change=element=>{
+              document.webkitFullscreenElement=element;
+              document.dispatchEvent(new Event("webkitfullscreenchange"));
+            };
+            document.getElementById("viewer").webkitRequestFullscreen=function(){change(this)};
+            document.webkitExitFullscreen=()=>change(null);
+          });
+          await full.tap();assert.equal(await full.getAttribute("aria-pressed"),"true");
+          await full.tap();assert.equal(await full.getAttribute("aria-pressed"),"false");
+          await page.evaluate(()=>{
+            delete document.fullscreenEnabled;
+            delete document.webkitFullscreenElement;
+            delete document.webkitFullscreenEnabled;
+            delete document.webkitExitFullscreen;
+            delete document.getElementById("viewer").webkitRequestFullscreen;
+          });
+          console.log("Landscape native fullscreen entry, exit, unavailable API passed");
+        }
         for (const row of dims)
           assert.ok(row.slice(0, 4).every(Boolean) && row[4] > 30);
       }

@@ -1,0 +1,31 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {ContactFrames} from "./frames.mjs";
+
+test("wire size, little-endian display mapping, two distinct fingers and release",()=>{
+  const d=new ContactFrames(0x1234);
+  const a={id:182,x:0,y:1}, b={id:513,x:0.5,y:0.25};
+  const start=d.frame([a,b]);
+  assert.equal(start.length,78);
+  assert.deepEqual([...start.slice(0,23)],[38,0,74,0,1,0,0,0,0,0,0,0,0,0,52,18,0,0,58,0,9,2,5]);
+  assert.deepEqual([...start.slice(23,33)],[192,0,0,255,255,193,0,128,0,64]);
+  assert(start.slice(33).every(n=>n===0));
+  const moved=d.frame([{...b,x:1},a]);
+  assert.deepEqual([...moved.slice(23,33)],[192,0,0,255,255,193,255,255,0,64]);
+  const lift=d.frame([b]);
+  assert.equal(lift[21],2);
+  assert.deepEqual([...lift.slice(23,33)],[0,0,0,255,255,193,0,128,0,64]);
+  const cancel=d.cancel();
+  assert.equal(cancel[21],1);
+  assert.deepEqual([...cancel.slice(23,28)],[1,0,128,0,64]);
+  assert.equal(d.cancel()[21],0);
+});
+test("invalid and excess contacts leave prior state intact",()=>{
+  const d=new ContactFrames(1);
+  const five=Array.from({length:5},(_,id)=>({id,x:0,y:1}));
+  assert.equal(d.frame(five)[21],5);
+  assert.throws(()=>d.frame([...five,{id:6,x:0,y:0}]));
+  assert.throws(()=>d.frame([five[0],five[0]]));
+  assert.throws(()=>d.frame([{id:2,x:-.01,y:0}]));
+  assert.equal(d.cancel()[21],5);
+});

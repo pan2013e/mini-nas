@@ -2612,7 +2612,6 @@ function touchControls(r) {
       '<svg viewBox="0 0 24 28" width="22" height="26" aria-hidden="true"><path d="M2 2 21 15l-9 1-5 8Z" fill="#fff" stroke="#141820" stroke-width="2" stroke-linejoin="round"/></svg>';
     viewer.append(dock, cursor);
     viewer.classList.add("touchViewer");
-    document.getElementById("full").disabled = !document.fullscreenEnabled;
     originalModeParent=mode.parentElement;originalModeNext=mode.nextElementSibling;
     modeLabel = document.createElement("label");
     modeLabel.textContent = "标点与全角输入";
@@ -3109,6 +3108,8 @@ function touchControls(r) {
     on(viewport, "scroll", resize);
   }
   on(window, "resize", resize);
+  for(const event of ["fullscreenchange","webkitfullscreenchange"])
+    on(document,event,()=>{reset();resize()});
   const ro = new ResizeObserver(() => {
     paint();
     r.positionVideo?.();
@@ -3125,7 +3126,6 @@ function touchControls(r) {
     ro.disconnect();
     field.value = "";
     viewer.classList.remove("touchViewer", "hasPad", "typingNow");
-    document.getElementById("full").disabled = false;
     viewer.style.removeProperty("--viewH");
     viewer.style.removeProperty("--viewY");
     dock.remove();

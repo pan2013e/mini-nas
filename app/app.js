@@ -2052,7 +2052,7 @@ function teardownViewer() {
   $("retryDesk").hidden = true;
   releaseDesktop();
 
-  if (document.fullscreenElement) document.exitFullscreen();
+  if (viewerFullscreen()) void exitViewerFullscreen().catch(()=>{});
   $("viewer").hidden = true;
   $("panel").hidden = false;
   scheduleLatency();
@@ -2297,10 +2297,46 @@ $("scale").onclick = () => {
     rfb.focus();
   }
 };
-$("full").onclick = () =>
-  document.fullscreenElement
-    ? document.exitFullscreen()
-    : $("viewer").requestFullscreen?.();
+// Request native element fullscreen synchronously from the user's tap.
+// Rotation alone provides no transient activation. Keep the controls and
+// the interactive canvas together, including when video replaces the pixels.
+const viewerFullscreen=()=> (document.fullscreenElement||document.webkitFullscreenElement)===$("viewer");
+async function exitViewerFullscreen(){
+  const exit=document.fullscreenElement ? document.exitFullscreen : document.webkitExitFullscreen;
+  if(exit&&viewerFullscreen())await exit.call(document);
+}
+function syncViewerFullscreen(){
+  const active=viewerFullscreen(),button=$("full");
+  button.setAttribute("aria-pressed",String(active));
+  button.title=active?"退出浏览器全屏":"进入浏览器全屏";
+  button.setAttribute("aria-label",button.title);
+  requestAnimationFrame(()=>rfb?.positionVideo?.());
+}
+function fullNotice(text){
+  if(rfb?.touchNotice)rfb.touchNotice(text);
+  else notify(text);
+}
+const fullFailed=()=>fullNotice("浏览器未允许全屏，请检查网站权限");
+for(const event of ["fullscreenchange","webkitfullscreenchange"])
+  document.addEventListener(event,syncViewerFullscreen);
+for(const event of ["fullscreenerror","webkitfullscreenerror"])
+  $("viewer").addEventListener(event,fullFailed);
+syncViewerFullscreen();
+$("full").onclick = async () => {
+  const viewer=$("viewer");
+  try {
+    if(viewerFullscreen())await exitViewerFullscreen();
+    else if(viewer.requestFullscreen && document.fullscreenEnabled!==false)
+      await viewer.requestFullscreen({navigationUI:"hide"});
+    else if(viewer.webkitRequestFullscreen && document.webkitFullscreenEnabled!==false)
+      await viewer.webkitRequestFullscreen();
+    else {
+      fullNotice("当前浏览器不支持网页全屏或已禁用此权限");
+      return;
+    }
+    syncViewerFullscreen();
+  }catch{fullFailed()}
+};
 
 async function restoreSession() {
   let id;
